@@ -1,0 +1,22 @@
+# Replace agent.example.com with your real domain. Caddy handles WebSocket
+# upgrade automatically and obtains a TLS certificate.
+agent.example.com {
+    encode zstd gzip
+
+    request_body {
+        max_size 64KB
+    }
+
+    reverse_proxy 127.0.0.1:8000
+
+    header {
+        Strict-Transport-Security "max-age=31536000; includeSubDomains"
+        X-Content-Type-Options "nosniff"
+        -Server
+    }
+}
+
+# LAN-only HTTP during bring-up:
+# :8000 {
+#     reverse_proxy 127.0.0.1:8000
+# }

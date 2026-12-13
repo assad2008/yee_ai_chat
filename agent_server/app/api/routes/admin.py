@@ -1,0 +1,635 @@
+"""Admin UI, runtime settings and TTS preview endpoints."""
+from __future__ import annotations
+
+import logging
+import time
+from dataclasses import replace
+from datetime import datetime, time as dt_time, timedelta, timezone
+from urllib.parse import urlsplit
+from zoneinfo import ZoneInfo
+
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi.responses import HTMLResponse, Response
+
+from ...core.admin_auth import AdminStore
+from ...core.audio import pcm_to_wav
+from ...core.paths import WEB_DIR
+from ...core.prompt_presets import (
+    PromptPresetError,
+    PromptPresetStore,
+)
+from ...core.runtime_settings import (
+    FIELD_MAP,
+    VOICE_IDS,
+    VOICES,
+    RuntimeSettingsError,
+    RuntimeSettingsStore,
+    infer_llm_provider,
+)
+from ...core.settings import Settings
+from ...core.store import SessionStore
+from ...core.version import SERVICE_VERSION
+from ...services.llm import LLMError, OpenAICompatibleLLM
+from ...services.tts import TTSError
+from ...services.voice.vad import webrtcvad_available
+from ..dependencies import (
+    get_admin_store,
+    get_prompt_presets,
+    get_settings,
+    get_store,
+    require_admin,
+)
+
+logger = logging.getLogger(__name__)
+
+router = APIRouter()
+
+
+def _mask(value: str) -> str:
+    if not value:
+        return ""
+    if len(value) <= 8:
+        return "***"
+    return f"{value[:4]}...{value[-4:]}"
+
+
+def _admin_timezone(name: str) -> ZoneInfo:
+    try:
+        return ZoneInfo(name)
+    except Exception:
+        return ZoneInfo("Asia/Shanghai")
+
+
+def _day_boundary(value: str | None, tz: ZoneInfo, *, next_day: bool = False) -> str:
+    """Convert a YYYY-MM-DD filter to an ISO UTC boundary (exclusive for until)."""
+    if not value:
+        return ""
+    try:
+        day = datetime.strptime(value, "%Y-%m-%d").date()
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=400, detail="日期格式应为 YYYY-MM-DD"
+        ) from exc
+    boundary = datetime.combine(day, dt_time.min, tzinfo=tz)
+    if next_day:
+        boundary += timedelta(days=1)
+    return boundary.astimezone(timezone.utc).isoformat(timespec="seconds")
+
+
+@router.get("/admin/api/config")
+async def admin_config(
+    request: Request,
+    settings: Settings = Depends(get_settings),
+    _: None = Depends(require_admin),
+):
+    devices = getattr(request.app.state, "devices", None)
+    return {
+        "ok": True,
+        "service": settings.service_name,
+        "mock_pipeline": settings.mock_pipeline,
+        "nls": {
+            "region": settings.nls_region,
+            "app_key": _mask(settings.nls_app_key),
+            "access_key_set": bool(settings.aliyun_access_key_id),
+            "access_secret_set": bool(settings.aliyun_access_key_secret),
+            "asr_url": settings.nls_asr_url,
+            "tts_url": settings.nls_tts_url,
+            "voice": settings.nls_tts_voice,
+            "speech_rate": settings.nls_tts_speed,
+            "volume": settings.nls_tts_volume,
+        },
+        "llm": {
+            "provider": settings.llm_provider,
+            "base_url": settings.llm_base_url,
+            "model": settings.llm_model,
+            "thinking": settings.llm_thinking,
+            "api_key_set": bool(settings.llm_api_key),
+        },
+        "tools": {
+            "enabled": settings.tools_enabled,
+            "timezone": settings.timezone,
+            "default_city": settings.default_city,
+            "web_search": settings.web_search_configured(),
+            "weather": "qweather" if settings.qweather_enabled else "open-meteo",
+        },
+        "vad": {
+            "provider": settings.vad_provider,
+            "webrtcvad": webrtcvad_available,
+            "energy_threshold": settings.vad_energy_threshold,
+            "start_ms": settings.vad_start_ms,
+            "end_ms": settings.vad_end_ms,
+            "short_end_ms": settings.vad_short_end_ms,
+            "slow_end_ms": settings.vad_slow_end_ms,
+            "min_speech_ms": settings.vad_min_speech_ms,
+            "text_assist": settings.vad_text_assist,
+        },
+        "device": {
+            "tokens_configured": len(settings.device_tokens),
+            "require_token": settings.require_device_token,
+            "registered": devices.count() if devices is not None else 0,
+            "enabled": devices.enabled_count() if devices is not None else 0,
+        },
+    }
+
+
+@router.get("/admin/api/settings")
+async def admin_settings_get(
+    request: Request,
+    settings: Settings = Depends(get_settings),
+    preset_store: PromptPresetStore = Depends(get_prompt_presets),
+    _: None = Depends(require_admin),
+):
+    runtime: RuntimeSettingsStore = request.app.state.runtime
+    pipeline = getattr(request.app.state, "pipeline", None)
+    tools = getattr(pipeline, "tools", None)
+    return {
+        "ok": True,
+        "settings": runtime.public_snapshot(settings),
+        "defaults": runtime.public_config(request.app.state.runtime_defaults),
+        "voices": VOICES,
+        "provider": settings.llm_provider,
+        "presets": preset_store.list(),
+        "tools": tools.catalog() if tools is not None else [],
+        "tools_available": tools is not None,
+    }
+
+
+@router.post("/admin/api/settings")
+async def admin_settings_post(
+    request: Request,
+    settings: Settings = Depends(get_settings),
+    admin: dict = Depends(require_admin),
+    admin_store: AdminStore = Depends(get_admin_store),
+):
+    try:
+        payload = await request.json()
+    except Exception:
+        raise HTTPException(status_code=400, detail="invalid JSON body")
+    if not isinstance(payload, dict):
+        raise HTTPException(status_code=400, detail="body must be a JSON object")
+    reset = payload.get("reset")
+    if reset is not None and not isinstance(reset, bool):
+        raise HTTPException(status_code=400, detail="reset must be a boolean")
+
+    runtime: RuntimeSettingsStore = request.app.state.runtime
+    try:
+        runtime.update(
+            settings,
+            payload,
+            defaults=request.app.state.runtime_defaults,
+        )
+    except RuntimeSettingsError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except OSError as exc:
+        logger.exception("failed to persist runtime settings")
+        raise HTTPException(status_code=500, detail="failed to save settings") from exc
+
+    # Some tool registries cache the timezone at construction.
+    pipeline = getattr(request.app.state, "pipeline", None)
+    if pipeline is not None:
+        pipeline.refresh_runtime()
+
+    # Fresh NLS credentials/region need a new CreateToken result.
+    nls_keys = {
+        "aliyun_access_key_id",
+        "aliyun_access_key_secret",
+        "nls_app_key",
+        "nls_region",
+    }
+    if reset or (nls_keys & set(payload.keys())):
+        tokens = getattr(request.app.state, "nls_tokens", None)
+        if tokens is not None:
+            tokens.invalidate()
+
+    if reset:
+        detail = "恢复默认设置"
+    else:
+        changed = sorted(key for key in payload if key in FIELD_MAP)
+        detail = "修改：" + ", ".join(changed) if changed else "无变更"
+    admin_store.audit(
+        "settings_reset" if reset else "settings_updated",
+        username=admin.get("username", ""),
+        role=admin.get("role", ""),
+        target="agent_settings",
+        detail=detail,
+        ip=request.client.host if request.client else "",
+    )
+    return {"ok": True, "settings": runtime.public_snapshot(settings)}
+
+
+@router.post("/admin/api/llm/test")
+async def admin_llm_test(
+    request: Request,
+    settings: Settings = Depends(get_settings),
+    _: None = Depends(require_admin),
+):
+    try:
+        payload = await request.json()
+    except Exception:
+        raise HTTPException(status_code=400, detail="请求体不是有效的 JSON")
+    if not isinstance(payload, dict):
+        raise HTTPException(status_code=400, detail="请求体必须是 JSON 对象")
+
+    base_url = str(payload.get("llm_base_url") or settings.llm_base_url).strip()
+    parsed = urlsplit(base_url)
+    if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+        raise HTTPException(status_code=400, detail="接口地址必须是 http(s) URL")
+    model = str(payload.get("llm_model") or settings.llm_model).strip()
+    if not model or len(model) > 80:
+        raise HTTPException(status_code=400, detail="模型名称不能为空且不超过 80 字")
+    provider = str(payload.get("llm_provider") or "").strip().lower()
+    if not provider:
+        provider = infer_llm_provider(base_url, model)
+    if provider not in {"dashscope", "deepseek", "openai", "ollama", "mock"}:
+        raise HTTPException(status_code=400, detail=f"不支持的接口类型：{provider}")
+    try:
+        temperature = float(
+            payload.get("llm_temperature", settings.llm_temperature)
+        )
+    except (TypeError, ValueError) as exc:
+        raise HTTPException(status_code=400, detail="温度必须是数字") from exc
+    if not 0.0 <= temperature <= 2.0:
+        raise HTTPException(status_code=400, detail="温度必须在 0 到 2 之间")
+    thinking = payload.get("thinking", settings.llm_thinking)
+    if not isinstance(thinking, bool):
+        raise HTTPException(status_code=400, detail="thinking 必须是布尔值")
+
+    api_key = str(payload.get("llm_api_key") or "").strip()
+    if "*" in api_key or "..." in api_key:
+        api_key = ""
+    test_settings = replace(
+        settings,
+        llm_provider=provider,
+        llm_base_url=base_url,
+        llm_model=model,
+        llm_temperature=temperature,
+        llm_api_key=api_key or settings.llm_api_key,
+        llm_thinking=thinking,
+    )
+    llm = OpenAICompatibleLLM(test_settings)
+    started = time.perf_counter()
+    try:
+        reply = await llm.chat(
+            [{"role": "user", "content": "请只回复：OK"}]
+        )
+    except LLMError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+    except Exception as exc:
+        logger.exception("LLM API test failed")
+        raise HTTPException(status_code=502, detail="大模型 API 测试失败") from exc
+    finally:
+        await llm.aclose()
+
+    latency_ms = int((time.perf_counter() - started) * 1000)
+    return {
+        "ok": True,
+        "provider": provider,
+        "base_url": base_url,
+        "model": model,
+        "temperature": temperature,
+        "thinking": thinking,
+        "latency_ms": latency_ms,
+        "reply": reply[:500],
+        "api_key_set": bool(test_settings.llm_api_key),
+    }
+
+
+@router.get("/admin/api/presets")
+async def admin_presets(
+    preset_store: PromptPresetStore = Depends(get_prompt_presets),
+    _: None = Depends(require_admin),
+):
+    return {"ok": True, "presets": preset_store.list()}
+
+
+@router.post("/admin/api/presets")
+async def admin_preset_create(
+    request: Request,
+    admin: dict = Depends(require_admin),
+    preset_store: PromptPresetStore = Depends(get_prompt_presets),
+    admin_store: AdminStore = Depends(get_admin_store),
+):
+    try:
+        payload = await request.json()
+    except Exception:
+        raise HTTPException(status_code=400, detail="请求体不是有效的 JSON")
+    if not isinstance(payload, dict):
+        raise HTTPException(status_code=400, detail="请求体必须是 JSON 对象")
+    try:
+        preset = preset_store.create(
+            payload.get("name"),
+            payload.get("prompt"),
+        )
+    except PromptPresetError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    admin_store.audit(
+        "prompt_preset_created",
+        username=admin.get("username", ""),
+        role=admin.get("role", ""),
+        target=preset["name"],
+        detail="创建自定义角色模板",
+        ip=request.client.host if request.client else "",
+    )
+    return {"ok": True, "preset": preset}
+
+
+@router.delete("/admin/api/presets/{preset_id}")
+async def admin_preset_delete(
+    preset_id: str,
+    request: Request,
+    admin: dict = Depends(require_admin),
+    preset_store: PromptPresetStore = Depends(get_prompt_presets),
+    admin_store: AdminStore = Depends(get_admin_store),
+):
+    if not preset_store.delete(preset_id):
+        raise HTTPException(
+            status_code=404,
+            detail="模板不存在或内置模板不可删除",
+        )
+    admin_store.audit(
+        "prompt_preset_deleted",
+        username=admin.get("username", ""),
+        role=admin.get("role", ""),
+        target=preset_id,
+        detail="删除自定义角色模板",
+        ip=request.client.host if request.client else "",
+    )
+    return {"ok": True}
+
+
+@router.post("/admin/api/tts/preview")
+async def admin_tts_preview(
+    request: Request,
+    settings: Settings = Depends(get_settings),
+    _: None = Depends(require_admin),
+):
+    try:
+        payload = await request.json()
+    except Exception:
+        payload = {}
+    if not isinstance(payload, dict):
+        payload = {}
+
+    text = str(payload.get("text") or "你好呀，我是小艾，很高兴见到你。").strip()
+    if not text:
+        raise HTTPException(status_code=400, detail="text must not be empty")
+    text = text[:100]
+
+    voice = str(payload.get("voice") or settings.nls_tts_voice)
+    if voice not in VOICE_IDS:
+        raise HTTPException(status_code=400, detail=f"unknown voice: {voice}")
+    try:
+        speech_rate = int(payload.get("speech_rate", settings.nls_tts_speed))
+        volume = int(payload.get("volume", settings.nls_tts_volume))
+    except (TypeError, ValueError):
+        raise HTTPException(
+            status_code=400,
+            detail="speech_rate and volume must be integers",
+        )
+    if not -500 <= speech_rate <= 500:
+        raise HTTPException(status_code=400, detail="speech_rate out of range")
+    if not 0 <= volume <= 100:
+        raise HTTPException(status_code=400, detail="volume out of range")
+
+    tts = request.app.state.pipeline.tts
+    try:
+        pcm = await tts.synthesize(
+            text,
+            voice=voice,
+            speech_rate=speech_rate,
+            volume=volume,
+        )
+    except TTSError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+    except Exception as exc:
+        logger.exception("TTS preview failed")
+        raise HTTPException(status_code=502, detail="TTS preview failed") from exc
+    if not pcm:
+        raise HTTPException(status_code=502, detail="TTS returned empty audio")
+
+    wav = pcm_to_wav(pcm, settings.sample_rate)
+    return Response(
+        content=wav,
+        media_type="audio/wav",
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+# Views served by the single-page admin console. Each one is a real URL so
+# refresh, deep links and browser back/forward all work. The JSON API lives
+# under /admin/api/* and is registered before these routes.
+ADMIN_PAGE_VIEWS = frozenset(
+    {
+        "overview",
+        "devices",
+        "llm",
+        "voice",
+        "prompt",
+        "sessions",
+        "audit",
+        "account",
+    }
+)
+
+
+def _render_admin_page() -> HTMLResponse:
+    page = WEB_DIR / "index.html"
+    try:
+        html = page.read_text(encoding="utf-8")
+    except OSError:
+        logger.exception("admin page is missing: %s", page)
+        raise HTTPException(status_code=500, detail="admin page is missing")
+    return HTMLResponse(html, headers={"Cache-Control": "no-store"})
+
+
+@router.get("/admin", response_class=HTMLResponse, include_in_schema=False)
+async def admin_page():
+    return _render_admin_page()
+
+
+@router.get(
+    "/admin/sessions/{session_id}",
+    response_class=HTMLResponse,
+    include_in_schema=False,
+)
+async def admin_session_page(session_id: str):
+    if not session_id.isdigit():
+        raise HTTPException(status_code=404, detail="页面不存在")
+    return _render_admin_page()
+
+
+@router.get(
+    "/admin/{view}",
+    response_class=HTMLResponse,
+    include_in_schema=False,
+)
+async def admin_view_page(view: str):
+    if view not in ADMIN_PAGE_VIEWS:
+        raise HTTPException(status_code=404, detail="页面不存在")
+    return _render_admin_page()
+
+
+
+@router.get("/admin/api/dashboard")
+async def admin_dashboard(
+    request: Request,
+    settings: Settings = Depends(get_settings),
+    store: SessionStore = Depends(get_store),
+    admin_store: AdminStore = Depends(get_admin_store),
+    admin: dict = Depends(require_admin),
+):
+    tz = _admin_timezone(settings.timezone)
+    today_start = (
+        datetime.now(tz)
+        .replace(hour=0, minute=0, second=0, microsecond=0)
+        .astimezone(timezone.utc)
+        .isoformat(timespec="seconds")
+    )
+    today = store.stats_since(today_start)
+    started_at = float(getattr(request.app.state, "started_at", time.time()))
+    uptime = max(0, int(time.time() - started_at))
+    tools = getattr(getattr(request.app.state, "pipeline", None), "tools", None)
+    devices = request.app.state.devices
+    live = getattr(request.app.state, "live_sessions", {})
+    online_devices = devices.presence(live)
+
+    return {
+        "ok": True,
+        "service": {
+            "name": settings.service_name,
+            "version": SERVICE_VERSION,
+            "started_at": datetime.fromtimestamp(
+                started_at, tz=timezone.utc
+            ).isoformat(timespec="seconds"),
+            "uptime_s": uptime,
+            "mock_pipeline": settings.mock_pipeline,
+        },
+        "config": {
+            "configured": settings.configured(),
+            "nls_configured": settings.nls_configured(),
+            "llm_configured": settings.llm_configured(),
+            "llm_provider": settings.llm_provider,
+            "llm_model": settings.llm_model,
+            "weather": "qweather" if settings.qweather_enabled else "open-meteo",
+            "web_search": settings.web_search_configured(),
+            "tools_available": bool(tools),
+            "tools_enabled": bool(settings.tools_enabled),
+            "device_token_required": settings.require_device_token,
+        },
+        "sessions": {
+            "active": int(getattr(request.app.state, "active_sessions", 0)),
+            "total": store.count(),
+            "today_sessions": today["sessions"],
+            "today_turns": today["turns"],
+        },
+        "devices": {
+            "total": devices.count(),
+            "enabled": devices.enabled_count(),
+            "online": len(online_devices),
+        },
+        "runtime": {
+            "voice": settings.nls_tts_voice,
+            "speech_rate": settings.nls_tts_speed,
+            "volume": settings.nls_tts_volume,
+            "thinking": settings.llm_thinking,
+            "model": settings.llm_model,
+            "llm_base_url": settings.llm_base_url,
+            "llm_temperature": settings.llm_temperature,
+            "nls_region": settings.nls_region,
+            "disabled_tools": list(settings.disabled_tools),
+            "greeting_text": settings.greeting_text,
+            "idle_timeout_s": settings.idle_timeout_s,
+            "max_history": settings.max_history,
+            "default_city": settings.default_city,
+            "timezone": settings.timezone,
+        },
+        "admin": {
+            "current": admin.get("username", ""),
+            "role": admin.get("role", ""),
+            "user_count": admin_store.user_count(),
+        },
+    }
+
+
+@router.get("/admin/api/sessions")
+async def admin_sessions(
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+    device_id: str = Query(default="", max_length=80),
+    since: str | None = Query(default=None),
+    until: str | None = Query(default=None),
+    settings: Settings = Depends(get_settings),
+    store: SessionStore = Depends(get_store),
+    _: None = Depends(require_admin),
+):
+    tz = _admin_timezone(settings.timezone)
+    since_iso = _day_boundary(since, tz)
+    until_iso = _day_boundary(until, tz, next_day=True)
+    sessions = store.list(
+        limit,
+        offset,
+        device_id=device_id.strip(),
+        since=since_iso,
+        until=until_iso,
+    )
+    total = store.count(
+        device_id=device_id.strip(),
+        since=since_iso,
+        until=until_iso,
+    )
+    return {
+        "ok": True,
+        "count": len(sessions),
+        "total": total,
+        "offset": offset,
+        "limit": limit,
+        "sessions": sessions,
+    }
+
+
+@router.get("/admin/api/sessions/{session_id}")
+async def admin_session_detail(
+    session_id: int,
+    store: SessionStore = Depends(get_store),
+    _: None = Depends(require_admin),
+):
+    session = store.get(session_id)
+    if session is None:
+        raise HTTPException(status_code=404, detail="会话不存在")
+    messages = store.messages(session_id)
+    return {
+        "ok": True,
+        "session": session,
+        "message_count": len(messages),
+        "messages": messages,
+    }
+
+
+@router.get("/admin/api/audit")
+async def admin_audit(
+    limit: int = Query(default=100, ge=1, le=500),
+    offset: int = Query(default=0, ge=0),
+    action: str = Query(default="", max_length=64),
+    username: str = Query(default="", max_length=64),
+    admin_store: AdminStore = Depends(get_admin_store),
+    _: None = Depends(require_admin),
+):
+    entries = admin_store.list_audit(
+        limit,
+        offset,
+        action=action.strip(),
+        username=username.strip(),
+    )
+    total = admin_store.count_audit(
+        action=action.strip(),
+        username=username.strip(),
+    )
+    return {
+        "ok": True,
+        "count": len(entries),
+        "total": total,
+        "offset": offset,
+        "limit": limit,
+        "entries": entries,
+    }

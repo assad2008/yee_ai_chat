@@ -1,0 +1,29 @@
+# Runtime data and secrets
+.env
+.env.*
+!.env.example
+data/
+*.db
+*.db-journal
+*.db-wal
+received.wav
+reply.wav
+*.log
+*.tmp
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# IDE / OS
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db

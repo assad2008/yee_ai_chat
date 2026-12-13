@@ -1,0 +1,687 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>YeeAI 管理后台</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="/admin/assets/css/tokens.css">
+<link rel="stylesheet" href="/admin/assets/css/base.css">
+<link rel="stylesheet" href="/admin/assets/css/layout.css">
+<script>
+  // Apply the saved theme before the first paint to avoid a white flash.
+  (function () {
+    var theme = 'light';
+    try {
+      theme = localStorage.getItem('bk_admin_theme') ||
+        (window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+    } catch (error) {
+      /* Storage blocked: keep the light theme. */
+    }
+    document.documentElement.dataset.theme = theme;
+  })();
+</script>
+</head>
+<body>
+<header class="topbar">
+  <div class="topbar-inner">
+    <div class="brand">
+      <span class="brand-mark" aria-hidden="true">Yee</span>
+      <div>
+        <h1>YeeAI 管理后台</h1>
+        <p class="sub" id="headerSub">设备 · AI 配置 · 会话 · 审计</p>
+      </div>
+    </div>
+    <div class="topbar-actions">
+      <div class="user-bar" id="userBar" hidden>
+        <span id="currentUser" class="tag"></span>
+        <button id="logout" class="ghost small" type="button">退出</button>
+      </div>
+      <button id="themeToggle" class="ghost icon-btn" type="button" title="切换深色或浅色主题" aria-label="切换深色或浅色主题">
+        <svg class="icon icon-moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></svg>
+        <svg class="icon icon-sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>
+      </button>
+    </div>
+  </div>
+</header>
+
+<main id="loginView" class="login-wrap" hidden>
+  <section class="card login-card">
+    <h2>管理员登录</h2>
+    <p class="hint">使用服务端账号登录。首次使用请先初始化管理员。</p>
+
+    <label class="field" for="loginUser">用户名</label>
+    <input id="loginUser" class="mono" autocomplete="username" spellcheck="false">
+
+    <label class="field" for="loginPass">密码</label>
+    <input id="loginPass" type="password" autocomplete="current-password">
+
+    <div class="actions login-actions">
+      <button id="loginBtn" type="button">登录</button>
+    </div>
+    <div id="loginStatus" class="status"></div>
+  </section>
+</main>
+
+<main id="setupView" class="login-wrap" hidden>
+  <section class="card login-card">
+    <h2>初始化管理员</h2>
+    <p class="hint">第一次使用，请创建超级管理员账号。创建后此页面自动关闭。</p>
+
+    <label class="field" for="setupUser">用户名</label>
+    <input id="setupUser" class="mono" autocomplete="username" spellcheck="false" placeholder="2-32 位字母、数字或下划线">
+
+    <label class="field" for="setupPass">密码（至少 8 位）</label>
+    <input id="setupPass" type="password" autocomplete="new-password">
+
+    <label class="field" for="setupPass2">确认密码</label>
+    <input id="setupPass2" type="password" autocomplete="new-password">
+
+    <div id="setupTokenRow" hidden>
+      <label class="field" for="setupToken">旧管理 Token</label>
+      <input id="setupToken" type="password" autocomplete="off" placeholder=".env 里的 ADMIN_TOKEN">
+      <p class="hint">检测到旧版 <code>ADMIN_TOKEN</code>，初始化时需要验证一次。</p>
+    </div>
+
+    <div class="actions login-actions">
+      <button id="setupBtn" type="button">创建并登录</button>
+    </div>
+    <div id="setupStatus" class="status"></div>
+  </section>
+</main>
+
+<main id="appView" hidden>
+  <div class="app-shell">
+    <nav class="tabs" id="tabs" aria-label="YeeAI 管理后台导航">
+      <p class="nav-group">状态</p>
+      <a class="tab active" data-tab="overview" href="/admin/overview">
+        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
+        <span>概览</span>
+      </a>
+      <a class="tab" data-tab="devices" href="/admin/devices">
+        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="16" height="12" rx="2"/><path d="M8 20h8M12 16v4"/><circle cx="12" cy="10" r="2"/></svg>
+        <span>设备</span>
+      </a>
+      <a class="tab" data-tab="sessions" href="/admin/sessions">
+        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>
+        <span>会话</span>
+      </a>
+      <a class="tab" data-tab="audit" href="/admin/audit">
+        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l7 3v6c0 4.5-3 8-7 9-4-1-7-4.5-7-9V6z"/><path d="M9 12l2 2 4-4"/></svg>
+        <span>审计</span>
+      </a>
+
+      <p class="nav-group">AI 配置</p>
+      <a class="tab" data-tab="llm" href="/admin/llm">
+        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2"/><path d="M9 2v4M15 2v4M9 18v4M15 18v4M2 9h4M2 15h4M18 9h4M18 15h4"/></svg>
+        <span>大模型</span>
+      </a>
+      <a class="tab" data-tab="voice" href="/admin/voice">
+        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 10v4M8 7v10M12 4v16M16 8v8M20 11v2"/></svg>
+        <span>音色与语音</span>
+      </a>
+      <a class="tab" data-tab="prompt" href="/admin/prompt">
+        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16v11H9l-5 4z"/></svg>
+        <span>提示词与工具</span>
+      </a>
+
+      <p class="nav-group">系统</p>
+      <a class="tab" data-tab="account" href="/admin/account">
+        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 21c1.5-4 4.5-6 8-6s6.5 2 8 6"/></svg>
+        <span>账号</span>
+      </a>
+    </nav>
+
+    <div class="content">
+      <div id="status" class="status"></div>
+
+      <section id="panel-overview" class="panel">
+        <header class="panel-head">
+          <h2>概览</h2>
+          <p>服务运行状态、配置完整性和当前生效的 AI 参数。</p>
+        </header>
+        <div class="stat-grid" id="statGrid"></div>
+        <section class="card">
+          <h2>运行配置</h2>
+          <p class="card-desc">服务启动时从 <code>.env</code> 读取的基础配置。</p>
+          <div class="kv" id="dashConfig"></div>
+        </section>
+        <section class="card">
+          <h2>当前 AI 参数</h2>
+          <p class="card-desc">管理后台保存后的实时设置，下一轮对话生效。</p>
+          <div class="kv" id="dashRuntime"></div>
+        </section>
+      </section>
+
+      <section id="panel-devices" class="panel" hidden>
+        <header class="panel-head">
+          <h2>设备</h2>
+          <p>每台设备使用独立 Token 接入，并可单独设置音色、人设和大模型参数。</p>
+        </header>
+
+        <section class="card">
+          <div class="card-head-row">
+            <div>
+              <h2>设备列表</h2>
+              <p class="card-desc">新设备默认继承“全局 AI 配置”；在设备配置里保存后只影响该设备。</p>
+            </div>
+            <button id="deviceAddBtn" type="button">添加设备</button>
+          </div>
+
+          <div id="deviceCreateBox" class="sub-panel" hidden>
+            <div class="form-grid">
+              <div>
+                <label class="field" for="deviceName">设备名称</label>
+                <input id="deviceName" maxlength="40" placeholder="例如：客厅小艾">
+              </div>
+              <div>
+                <label class="field" for="deviceId">设备 ID（可选）</label>
+                <input id="deviceId" class="mono" maxlength="64" spellcheck="false" placeholder="留空自动生成，例如 dev-1a2b3c4d">
+              </div>
+            </div>
+            <div class="actions">
+              <button id="deviceCreateBtn" type="button">生成 Token 并添加</button>
+              <button id="deviceCreateCancel" class="ghost" type="button">取消</button>
+            </div>
+            <div id="deviceCreateStatus" class="status"></div>
+          </div>
+
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>设备</th><th>Token</th><th>状态</th><th>最近在线</th><th>配置</th><th>操作</th>
+                </tr>
+              </thead>
+              <tbody id="deviceRows"></tbody>
+            </table>
+          </div>
+          <p id="deviceListHint" class="hint"></p>
+        </section>
+
+        <section id="deviceTokenCard" class="card" hidden>
+          <h2>设备 Token</h2>
+          <p class="card-desc">把完整 Token 填到设备网页的“设备 Token”一栏。重新生成后旧 Token 会立即失效。</p>
+          <div class="token-line">
+            <code id="deviceTokenValue" class="mono"></code>
+            <button id="deviceTokenShow" class="ghost small" type="button">显示</button>
+            <button id="deviceTokenCopy" class="ghost small" type="button">复制</button>
+            <button id="deviceTokenRegen" class="ghost small danger" type="button">重新生成</button>
+          </div>
+          <div id="deviceTokenStatus" class="status"></div>
+        </section>
+
+        <section id="deviceConfigCard" class="card" hidden>
+          <div class="card-head-row">
+            <div>
+              <h2 id="deviceConfigTitle">设备配置</h2>
+              <p id="deviceConfigDesc" class="card-desc"></p>
+            </div>
+            <span id="deviceConfigMode" class="tag"></span>
+          </div>
+
+          <div class="form-grid">
+            <div>
+              <label class="field" for="deviceVoice">音色</label>
+              <select id="deviceVoice"></select>
+              <p id="deviceVoiceDesc" class="hint"></p>
+            </div>
+            <div>
+              <label class="field" for="deviceRate">语速 <span id="deviceRateVal" class="value">0</span></label>
+              <div class="range-line">
+                <input id="deviceRate" type="range" min="-500" max="500" step="10" value="0">
+                <span id="deviceRateHint" class="hint"></span>
+              </div>
+            </div>
+            <div>
+              <label class="field" for="deviceVolume">TTS 音量 <span id="deviceVolumeVal" class="value">50</span></label>
+              <div class="range-line">
+                <input id="deviceVolume" type="range" min="0" max="100" step="5" value="50">
+                <span class="hint">0–100</span>
+              </div>
+            </div>
+            <div>
+              <label class="field" for="devicePitch">音调 <span id="devicePitchVal" class="value">0</span></label>
+              <div class="range-line">
+                <input id="devicePitch" type="range" min="-500" max="500" step="10" value="0">
+                <span class="hint">-500 ~ 500</span>
+              </div>
+            </div>
+          </div>
+
+          <label class="field" for="devicePrompt">系统提示词 / 角色</label>
+          <textarea id="devicePrompt" maxlength="4000" spellcheck="false"></textarea>
+          <p class="hint"><span id="devicePromptCount">0</span> / 4000 字。只影响这台设备。</p>
+
+          <div class="form-grid">
+            <div>
+              <label class="field" for="deviceGreeting">欢迎语</label>
+              <input id="deviceGreeting" maxlength="200" spellcheck="false">
+            </div>
+            <div>
+              <label class="field" for="deviceIdle">空闲结束（秒）</label>
+              <input id="deviceIdle" type="number" min="0" max="600" step="1">
+            </div>
+            <div>
+              <label class="field" for="deviceHistory">历史轮数</label>
+              <input id="deviceHistory" type="number" min="1" max="50" step="1">
+            </div>
+            <div>
+              <label class="field" for="deviceCity">默认城市</label>
+              <input id="deviceCity" maxlength="40" spellcheck="false">
+            </div>
+            <div>
+              <label class="field" for="deviceTimezone">时区</label>
+              <input id="deviceTimezone" class="mono" maxlength="64" spellcheck="false">
+            </div>
+            <div>
+              <label class="field" for="deviceModel">大模型名称</label>
+              <input id="deviceModel" class="mono" maxlength="80" spellcheck="false">
+            </div>
+            <div>
+              <label class="field" for="deviceTemperature">温度 <span id="deviceTemperatureVal" class="value">0.70</span></label>
+              <div class="range-line">
+                <input id="deviceTemperature" type="range" min="0" max="2" step="0.05" value="0.7">
+                <span class="hint">0–2</span>
+              </div>
+            </div>
+          </div>
+
+          <label class="check"><input id="deviceThinking" type="checkbox"> 开启模型思考模式（更慢、更严谨）</label>
+          <label class="check"><input id="deviceToolsEnabled" type="checkbox"> 启用工具调用</label>
+          <div id="deviceToolsList" class="tool-list"></div>
+          <p id="deviceToolsHint" class="hint"></p>
+
+          <div id="deviceConfigStatus" class="status"></div>
+          <div class="action-bar">
+            <div class="actions">
+              <button id="deviceSaveBtn" type="button">保存设备配置</button>
+              <button id="deviceResetBtn" class="ghost" type="button">恢复继承全局</button>
+              <button id="deviceReloadBtn" class="ghost" type="button">重新加载</button>
+              <button id="deviceToggleBtn" class="ghost" type="button">停用设备</button>
+              <button id="deviceDeleteBtn" class="ghost danger" type="button">删除设备</button>
+            </div>
+          </div>
+        </section>
+      </section>
+
+      <section id="panel-llm" class="panel" hidden>
+        <header class="panel-head">
+          <h2>大模型</h2>
+          <p>配置 OpenAI 兼容的 <code>chat/completions</code> 接口，保存后下一轮对话生效。</p>
+        </header>
+
+        <section class="card">
+          <h2>大模型接口</h2>
+          <p class="card-desc">接口类型固定为 OpenAI 兼容；系统会根据接口地址和模型名称自动识别 DeepSeek / 通义千问 / Ollama，以正确处理思考参数。</p>
+
+          <label class="field" for="llmBaseUrl">接口地址</label>
+          <input id="llmBaseUrl" class="mono" maxlength="400" spellcheck="false" placeholder="https://api.deepseek.com/chat/completions">
+          <p class="hint">填写完整的 chat/completions 地址，例如：
+            <code>https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions</code>、
+            <code>https://api.deepseek.com/chat/completions</code>。</p>
+
+          <label class="field" for="llmModel">模型名称</label>
+          <input id="llmModel" class="mono" maxlength="80" spellcheck="false" placeholder="deepseek-flash">
+
+          <label class="field" for="llmApiKey">调用 Key（API Key）</label>
+          <input id="llmApiKey" type="password" autocomplete="new-password" placeholder="留空保持不变">
+          <p id="llmApiKeyHint" class="hint"></p>
+
+          <label class="field" for="llmTemperature">温度 <span id="llmTempVal" class="value">0.70</span></label>
+          <div class="range-line">
+            <input id="llmTemperature" type="range" min="0" max="2" step="0.05" value="0.7">
+            <span class="hint">越低越稳定，越高越活泼；建议 0.5–0.9</span>
+          </div>
+
+          <label class="check"><input id="llmThinking" type="checkbox"> 开启模型思考模式（更慢、更严谨；默认关闭）</label>
+          <p class="hint">关闭思考能明显降低首句延迟。DeepSeek 会发送 <code>thinking: disabled</code>，通义千问会发送 <code>enable_thinking: false</code>。</p>
+
+          <div class="row">
+            <button id="llmTestBtn" class="ghost" type="button">测试大模型 API</button>
+            <span id="llmTestStatus" class="hint"></span>
+          </div>
+          <pre id="llmTestResult" class="test-result" hidden></pre>
+        </section>
+
+        <div class="action-bar">
+          <div class="actions">
+            <button id="llmSave" type="button">保存大模型配置</button>
+            <button id="llmReload" class="ghost" type="button">重新加载</button>
+            <button id="llmReset" class="ghost danger" type="button">恢复全部默认</button>
+          </div>
+          <div id="llmStatus" class="status"></div>
+        </div>
+        <p class="footer">大模型配置保存在服务端 <code>data/agent_settings.json</code>，保存后下一轮对话生效。</p>
+      </section>
+
+      <section id="panel-voice" class="panel" hidden>
+        <header class="panel-head">
+          <h2>音色与语音</h2>
+          <p>选择音色、语速和音量，并管理阿里云语音服务凭证。</p>
+        </header>
+
+        <section class="card">
+          <h2>音色与语速</h2>
+          <p class="card-desc">设备端语音合成使用的音色和参数，可先试听再保存。</p>
+
+          <label class="field" for="voice">音色</label>
+          <select id="voice"></select>
+          <p id="voiceDesc" class="hint"></p>
+
+          <label class="field" for="rate">语速 <span id="rateVal" class="value">0</span></label>
+          <div class="range-line">
+            <input id="rate" type="range" min="-500" max="500" step="10" value="0">
+            <span id="rateHint" class="hint">1.00x（正常）</span>
+          </div>
+
+          <label class="field" for="volume">TTS 合成音量 <span id="volumeVal" class="value">50</span></label>
+          <div class="range-line">
+            <input id="volume" type="range" min="0" max="100" step="5" value="50">
+            <span class="hint">0–100，仅影响服务端合成的音频</span>
+          </div>
+
+          <div class="row">
+            <button id="preview" class="ghost" type="button">试听当前音色</button>
+            <span id="previewHint" class="hint"></span>
+          </div>
+          <audio id="audio" controls hidden></audio>
+        </section>
+
+        <section class="card">
+          <h2>阿里云语音服务</h2>
+          <p class="card-desc">AccessKey Secret 只写不回显；AccessKey ID 和 AppKey 会显示掩码，留空表示保持原值。修改凭证或地域后会自动刷新 NLS Token。</p>
+
+          <label class="field" for="nlsAccessKeyId">AccessKey ID</label>
+          <input id="nlsAccessKeyId" class="mono" autocomplete="off" spellcheck="false" placeholder="留空保持不变">
+          <p id="nlsAccessKeyIdHint" class="hint"></p>
+
+          <label class="field" for="nlsAccessKeySecret">AccessKey Secret</label>
+          <input id="nlsAccessKeySecret" type="password" autocomplete="new-password" placeholder="留空保持不变">
+          <p id="nlsAccessKeySecretHint" class="hint"></p>
+
+          <label class="field" for="nlsAppKey">语音项目 AppKey</label>
+          <input id="nlsAppKey" class="mono" autocomplete="off" spellcheck="false" placeholder="留空保持不变">
+          <p id="nlsAppKeyHint" class="hint"></p>
+
+          <label class="field" for="nlsRegion">地域</label>
+          <input id="nlsRegion" class="mono" list="nlsRegionList" maxlength="64" spellcheck="false" placeholder="cn-shanghai">
+          <datalist id="nlsRegionList">
+            <option value="cn-shanghai"></option>
+            <option value="cn-beijing"></option>
+            <option value="cn-shenzhen"></option>
+            <option value="cn-hangzhou"></option>
+            <option value="ap-southeast-1"></option>
+          </datalist>
+          <p class="hint">中国内地一般用 <code>cn-shanghai</code>；国际地域使用 <code>nlsmeta.*</code> 域名。</p>
+
+          <label class="field" for="nlsPitch">TTS 音调 <span id="nlsPitchVal" class="value">0</span></label>
+          <div class="range-line">
+            <input id="nlsPitch" type="range" min="-500" max="500" step="10" value="0">
+            <span class="hint">-500 ~ 500，0 为默认音调</span>
+          </div>
+        </section>
+
+        <div class="action-bar">
+          <div class="actions">
+            <button id="voiceSave" type="button">保存音色与阿里云配置</button>
+            <button id="voiceReload" class="ghost" type="button">重新加载</button>
+            <button id="voiceReset" class="ghost danger" type="button">恢复全部默认</button>
+          </div>
+          <div id="voiceStatus" class="status"></div>
+        </div>
+        <p class="footer">语音配置保存在服务端 <code>data/agent_settings.json</code>；密钥不会通过接口返回。</p>
+      </section>
+
+      <section id="panel-prompt" class="panel" hidden>
+        <header class="panel-head">
+          <h2>提示词与工具</h2>
+          <p>设置角色提示词、可用工具和对话行为。</p>
+        </header>
+
+        <section class="card">
+          <h2>系统提示词 / 角色</h2>
+          <p class="card-desc">选择模板只预览内容；点击“生效”后才会替换当前系统提示词并立即保存。</p>
+
+          <label class="field" for="promptPreset">角色模板</label>
+          <div class="inline-row">
+            <select id="promptPreset"></select>
+            <button id="presetApplyBtn" class="ghost small" type="button">生效</button>
+            <button id="presetDeleteBtn" class="ghost small danger" type="button">删除自定义</button>
+          </div>
+          <p id="presetDesc" class="hint"></p>
+
+          <p class="field-label">模板预览</p>
+          <pre id="presetPreview" class="test-result preset-preview" hidden></pre>
+
+          <label class="field" for="prompt">当前系统提示词（可直接编辑）</label>
+          <textarea id="prompt" maxlength="4000" spellcheck="false"></textarea>
+          <p class="hint"><span id="promptCount">0</span> / 4000 字。编辑后点“保存提示词与工具”生效。</p>
+
+          <div class="inline-row">
+            <input id="presetName" maxlength="40" placeholder="新模板名称，例如：恐龙博士">
+            <button id="presetSaveBtn" class="ghost" type="button">保存为模板</button>
+          </div>
+          <p class="hint">“保存为模板”只保存当前提示词为角色模板，不会立刻切换；点击“保存提示词与工具”后才对对话生效。</p>
+        </section>
+
+        <section class="card">
+          <h2>工具选择</h2>
+          <p class="card-desc">未勾选的工具不会出现在模型的工具列表中；即使模型尝试调用，服务端也会拒绝执行。</p>
+          <label class="check"><input id="toolsEnabled" type="checkbox"> 启用工具调用</label>
+          <div id="toolsList" class="tool-list"></div>
+          <p id="toolsHint" class="hint"></p>
+          <div class="row">
+            <button id="toolsAllBtn" class="ghost small" type="button">全选</button>
+            <button id="toolsNoneBtn" class="ghost small" type="button">全不选</button>
+          </div>
+        </section>
+
+        <section class="card">
+          <h2>对话行为</h2>
+          <p class="card-desc">欢迎语、空闲结束时间、上下文轮数以及天气和时间的默认位置。</p>
+
+          <label class="field" for="greeting">欢迎语</label>
+          <input id="greeting" maxlength="200" spellcheck="false" placeholder="你好呀，我是小艾，很高兴见到你。">
+          <p class="hint">留空表示不播放欢迎语。下一轮对话开始生效。</p>
+
+          <div class="form-grid">
+            <div>
+              <label class="field" for="idleTimeout">空闲结束（秒）</label>
+              <input id="idleTimeout" type="number" min="0" max="600" step="1">
+              <p class="hint">0 表示不自动结束；建议 30。</p>
+            </div>
+            <div>
+              <label class="field" for="maxHistory">历史轮数</label>
+              <input id="maxHistory" type="number" min="1" max="50" step="1">
+              <p class="hint">发送给模型的最大对话轮数。</p>
+            </div>
+            <div>
+              <label class="field" for="defaultCity">默认城市</label>
+              <input id="defaultCity" maxlength="40" spellcheck="false" placeholder="西安">
+            </div>
+            <div>
+              <label class="field" for="timezone">时区</label>
+              <input id="timezone" class="mono" maxlength="64" spellcheck="false" placeholder="Asia/Shanghai">
+            </div>
+          </div>
+        </section>
+
+        <section class="card">
+          <h2>断句与收尾</h2>
+          <p class="card-desc">阶段 A 自适应端点检测。保存后从下一轮聆听生效；回退时选择 energy 恢复旧均方阈值。</p>
+
+          <div class="form-grid">
+            <div>
+              <label class="field" for="vadProvider">检测模式</label>
+              <select id="vadProvider">
+                <option value="adaptive">adaptive · 底噪自适应（推荐）</option>
+                <option value="webrtcvad">webrtcvad · 需要可选依赖</option>
+                <option value="energy">energy · 旧均方阈值</option>
+              </select>
+            </div>
+            <div>
+              <label class="field" for="vadEnd">普通句收尾（毫秒）</label>
+              <input id="vadEnd" type="number" min="150" max="2000" step="10">
+              <p class="hint">默认 400；慢速说话可试 500–600。</p>
+            </div>
+            <div>
+              <label class="field" for="vadShortEnd">短词收尾（毫秒）</label>
+              <input id="vadShortEnd" type="number" min="100" max="1000" step="10">
+              <p class="hint">默认 300，需先开启中间识别文字证据。</p>
+            </div>
+            <div>
+              <label class="field" for="vadSlowEnd">未完句保护（毫秒）</label>
+              <input id="vadSlowEnd" type="number" min="300" max="3000" step="10">
+              <p class="hint">默认 760；检测到“我想/然后”等停顿时延长。</p>
+            </div>
+            <div>
+              <label class="field" for="vadMinSpeech">有效人声下限（毫秒）</label>
+              <input id="vadMinSpeech" type="number" min="40" max="2000" step="10">
+              <p class="hint">默认 160；低于该值按噪声拒绝。</p>
+            </div>
+          </div>
+          <label class="check"><input id="vadTextAssist" type="checkbox"> 用云端中间文字辅助短词和未完句判断</label>
+          <p class="hint">需要同时设置 <code>NLS_ASR_INTERMEDIATE=1</code>；没有文字时仍按声学收尾。</p>
+          <label class="check"><input id="streamReply" type="checkbox"> 新协议首句就播（增量字幕 + 提前 PCM）</label>
+          <label class="check"><input id="toolRouting" type="checkbox"> 普通聊天/故事不挂工具，允许提前播放</label>
+        </section>
+
+        <div class="action-bar">
+          <div class="actions">
+            <button id="promptSave" type="button">保存提示词与工具</button>
+            <button id="promptReload" class="ghost" type="button">重新加载</button>
+            <button id="promptReset" class="ghost danger" type="button">恢复全部默认</button>
+          </div>
+          <div id="promptStatus" class="status"></div>
+        </div>
+        <p class="footer">提示词、工具和对话行为保存在服务端 <code>data/agent_settings.json</code>；自定义模板保存在 <code>data/prompt_presets.json</code>。</p>
+      </section>
+
+      <section id="panel-sessions" class="panel" hidden>
+        <header class="panel-head">
+          <h2>会话</h2>
+          <p>设备接入记录、对话轮次和最后一句内容。</p>
+        </header>
+        <section class="card">
+          <h2>会话记录</h2>
+          <div class="filters">
+            <label>设备 <input id="sessionDevice" class="mono" placeholder="设备 ID" spellcheck="false"></label>
+            <label>开始日期 <input id="sessionSince" type="date"></label>
+            <label>结束日期 <input id="sessionUntil" type="date"></label>
+            <button id="sessionFilterBtn" type="button">筛选</button>
+            <button id="sessionResetBtn" class="ghost" type="button">重置</button>
+          </div>
+
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>ID</th><th>设备</th><th>开始</th><th>结束</th><th>轮次</th><th>最后一句</th><th>对话</th>
+                </tr>
+              </thead>
+              <tbody id="sessionRows"></tbody>
+            </table>
+          </div>
+
+          <div class="pager">
+            <span id="sessionTotal" class="hint"></span>
+            <span class="spacer"></span>
+            <button id="sessionPrev" class="ghost small" type="button">上一页</button>
+            <span id="sessionPage" class="hint"></span>
+            <button id="sessionNext" class="ghost small" type="button">下一页</button>
+          </div>
+        </section>
+      </section>
+
+      <section id="panel-session" class="panel" hidden>
+        <header class="panel-head">
+          <p class="crumbs"><a href="/admin/sessions">&larr; 返回会话列表</a></p>
+          <h2>对话详情</h2>
+          <p id="sessionDetailSub">会话中用户和小艾的一来一往。</p>
+        </header>
+
+        <section class="card">
+          <h2>会话信息</h2>
+          <div class="kv" id="sessionDetailInfo"></div>
+          <div id="sessionDetailStatus" class="status"></div>
+        </section>
+
+        <section class="card">
+          <h2>对话内容</h2>
+          <div id="sessionMessages" class="chat-log"></div>
+        </section>
+      </section>
+
+      <section id="panel-audit" class="panel" hidden>
+        <header class="panel-head">
+          <h2>审计</h2>
+          <p>管理员登录、设置修改等操作记录。</p>
+        </header>
+        <section class="card">
+          <h2>审计日志</h2>
+          <div class="filters">
+            <label>动作 <input id="auditAction" class="mono" placeholder="如 login_success" spellcheck="false"></label>
+            <label>用户 <input id="auditUser" placeholder="用户名" spellcheck="false"></label>
+            <button id="auditFilterBtn" type="button">筛选</button>
+            <button id="auditResetBtn" class="ghost" type="button">重置</button>
+          </div>
+
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>时间</th><th>用户</th><th>动作</th><th>目标</th><th>详情</th><th>IP</th>
+                </tr>
+              </thead>
+              <tbody id="auditRows"></tbody>
+            </table>
+          </div>
+
+          <div class="pager">
+            <span id="auditTotal" class="hint"></span>
+            <span class="spacer"></span>
+            <button id="auditPrev" class="ghost small" type="button">上一页</button>
+            <span id="auditPage" class="hint"></span>
+            <button id="auditNext" class="ghost small" type="button">下一页</button>
+          </div>
+        </section>
+      </section>
+
+      <section id="panel-account" class="panel" hidden>
+        <header class="panel-head">
+          <h2>账号</h2>
+          <p>当前登录账号信息和密码修改。</p>
+        </header>
+
+        <section class="card">
+          <h2>当前账号</h2>
+          <div class="kv" id="accountInfo"></div>
+          <p class="hint" id="accountHint"></p>
+        </section>
+
+        <section class="card">
+          <h2>修改密码</h2>
+          <p class="card-desc">修改密码后，其他浏览器/设备上的登录会话会失效。</p>
+
+          <label class="field" for="oldPassword">原密码</label>
+          <input id="oldPassword" type="password" autocomplete="current-password">
+
+          <label class="field" for="newPassword">新密码（至少 8 位）</label>
+          <input id="newPassword" type="password" autocomplete="new-password">
+
+          <label class="field" for="newPassword2">确认新密码</label>
+          <input id="newPassword2" type="password" autocomplete="new-password">
+
+          <div class="actions">
+            <button id="changePasswordBtn" type="button">修改密码</button>
+          </div>
+        </section>
+      </section>
+    </div>
+  </div>
+</main>
+
+<script type="module" src="/admin/assets/js/main.js"></script>
+</body>
+</html>

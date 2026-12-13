@@ -1,0 +1,1690 @@
+"""VAD and the voice pipeline: VAD -> ASR -> LLM -> TTS -> PCM frames."""
+from __future__ import annotations
+
+import asyncio
+import logging
+import struct
+import time
+from dataclasses import dataclass, field
+from uuid import uuid4
+
+from ..agent.intent import INTENT_END, INTENT_SHOW_DISPLAY, detect_intent
+from ..agent.router import needs_tools
+from ..agent.tools import ToolContext
+from ..core.devices import BOARD_CONFIG_FIELDS, DeviceError
+from ..core.protocol import (
+    SERVER_CAPABILITIES,
+    agent_activity,
+    agent_command,
+    hello_response,
+    pack_frame,
+    reply_text,
+    request_text,
+    response_audio_done,
+    turn_cancelled,
+    turn_done,
+    turn_error,
+    turn_state,
+)
+from ..core.runtime_settings import RuntimeSettingsError
+from ..core.settings import Settings
+from .llm import OpenAICompatibleLLM
+from .tts import TTSError
+from .voice.reply_stream import StreamingReply
+from .voice.turn_manager import TurnState
+from .voice.vad import AdaptiveVAD, VADResult, webrtcvad_available
+from .voice_stream import VoiceStream
+
+logger = logging.getLogger(__name__)
+
+# A short first clause lets TTS start while the model is still generating the
+# rest of the answer. Measured prefix latency dropped from ~500-700 ms to
+# ~300-390 ms with this hint; it is applied per request and not persisted.
+FAST_REPLY_HINT = "\n请先用一句不超过15个字的话直接回应，再补充细节。"
+
+
+@dataclass(slots=True)
+class StreamResult:
+    text: str = ""
+    streamed: bool = False
+    handled: bool = False
+
+
+class EnergyVAD:
+    """Legacy mean-square VAD with pre-roll and hangover.
+
+    Kept for rollback (``VAD_PROVIDER=energy``).  New deployments use
+    :class:`AdaptiveVAD`, which removes DC, learns the noise floor and counts
+    effective voiced milliseconds.  The threshold semantics here stay in mean
+    square units so an old ``.env`` behaves as before.
+    """
+
+    actual_provider = "energy"
+
+    def __init__(self, settings: Settings):
+        self._settings = settings
+        self._frame_ms = settings.frame_ms
+        self._threshold = settings.vad_energy_threshold
+        self._start_frames = max(1, settings.vad_start_ms // self._frame_ms)
+        self._end_frames = max(1, settings.vad_end_ms // self._frame_ms)
+        self._min_speech_ms = max(1, settings.vad_min_speech_ms)
+        self._max_bytes = settings.vad_max_speech_ms * settings.sample_rate * 2 // 1000
+        self._pre_roll_frames = max(1, 200 // self._frame_ms)
+
+        self._pre: list[bytes] = []
+        self._buffer = bytearray()
+        self._in_speech = False
+        self._speech_frames = 0
+        self._silence_frames = 0
+        self._voiced_frames = 0
+        self._last_voice_seq = -1
+
+    def _is_speech(self, frame: bytes) -> bool:
+        if len(frame) < 2:
+            return False
+        count = len(frame) // 2
+        samples = struct.unpack_from(f"<{count}h", frame)
+        energy = sum(sample * sample for sample in samples) / count
+        return energy >= self._threshold
+
+    def process(self, frame: bytes, sequence: int | None = None) -> VADResult:
+        speech = self._is_speech(frame)
+        if speech and sequence is not None:
+            self._last_voice_seq = sequence
+
+        if not self._in_speech:
+            if speech:
+                self._pre.append(frame)
+                if len(self._pre) > self._pre_roll_frames:
+                    self._pre.pop(0)
+                self._speech_frames += 1
+                if self._speech_frames >= self._start_frames:
+                    self._in_speech = True
+                    self._buffer = bytearray(b"".join(self._pre))
+                    self._voiced_frames = len(self._pre)
+                    self._pre.clear()
+                    self._speech_frames = 0
+                    self._silence_frames = 0
+                    return VADResult(
+                        event="start",
+                        voiced_ms=self._voiced_frames * self._frame_ms,
+                    )
+            else:
+                self._pre.clear()
+                self._speech_frames = 0
+            return VADResult()
+
+        self._buffer.extend(frame)
+        if speech:
+            self._silence_frames = 0
+            self._voiced_frames += 1
+        else:
+            self._silence_frames += 1
+
+        if self._silence_frames >= self._end_frames:
+            return self._finish("silence", forced=False)
+        if len(self._buffer) >= self._max_bytes:
+            logger.info("VAD max utterance length reached, cutting")
+            return self._finish("max_duration", forced=True)
+        return VADResult()
+
+    def _finish(self, reason: str, *, forced: bool) -> VADResult:
+        # Keep a short acoustic tail for the recognizer. Do not upload the
+        # entire VAD waiting window, or trim voiced audio at a length cutoff.
+        silence_ms = self._silence_frames * self._frame_ms
+        trim = max(0, silence_ms - 120) * self._settings.sample_rate * 2 // 1000
+        utterance = bytes(self._buffer[:len(self._buffer) - trim])
+        voiced_ms = self._voiced_frames * self._frame_ms
+        last_voice_seq = self._last_voice_seq
+        self._buffer = bytearray()
+        self._in_speech = False
+        self._speech_frames = 0
+        self._silence_frames = 0
+        self._voiced_frames = 0
+        self._last_voice_seq = -1
+        self._pre.clear()
+        minimum = self._settings.sample_rate * 2 * self._min_speech_ms // 1000
+        if len(utterance) < minimum or voiced_ms < self._min_speech_ms:
+            return VADResult(
+                event="reject",
+                silence_ms=silence_ms,
+                reason="noise_rejected",
+                voiced_ms=voiced_ms,
+            )
+        logger.info("VAD utterance: %.2f s", len(utterance) / (self._settings.sample_rate * 2))
+        return VADResult(
+            event="end",
+            utterance=utterance,
+            silence_ms=silence_ms,
+            reason=reason,
+            forced=forced,
+            voiced_ms=voiced_ms,
+            last_voice_seq=last_voice_seq,
+        )
+
+    @property
+    def in_speech(self) -> bool:
+        return self._in_speech
+
+    def force_end(self, reason: str = "interrupted") -> VADResult:
+        if not self._in_speech:
+            return VADResult()
+        return self._finish(reason, forced=False)
+
+    def audio(self) -> bytes:
+        """Audio captured since the last start, including the 200 ms pre-roll."""
+        return bytes(self._buffer)
+
+    def note_text(self, text: str, sentence_end: bool = False) -> None:
+        """Legacy VAD ignores transcript evidence."""
+
+    @property
+    def diagnostics(self) -> dict[str, object]:
+        return {
+            "requested_provider": self._settings.vad_provider,
+            "actual_provider": self.actual_provider,
+            "degraded_reason": "",
+            "in_speech": self._in_speech,
+            "voiced_ms": self._voiced_frames * self._frame_ms,
+        }
+
+
+class AgentPipeline:
+    def __init__(
+        self,
+        settings: Settings,
+        asr,
+        llm,
+        tts,
+        store=None,
+        runtime=None,
+        runtime_defaults=None,
+        tools=None,
+        devices=None,
+    ):
+        self.settings = settings
+        self.asr = asr
+        self.llm = llm
+        self.tts = tts
+        self.store = store
+        self.runtime = runtime
+        self.runtime_defaults = runtime_defaults
+        self.tools = tools
+        self.devices = devices
+
+    def new_vad(self, settings: Settings | None = None):
+        current = settings or self.settings
+        provider = (current.vad_provider or "adaptive").lower()
+        if provider in {"energy", "legacy"}:
+            return EnergyVAD(current)
+        if provider not in {"adaptive", "auto", "webrtcvad"}:
+            logger.warning("unknown VAD provider %r; using adaptive", provider)
+        vad = AdaptiveVAD(current)
+        if provider == "webrtcvad" and not webrtcvad_available:
+            vad.degraded_reason = "请求 webrtcvad，但依赖未安装，已降级为能量+底噪自适应"
+            logger.warning(vad.degraded_reason)
+        return vad
+
+    def refresh_runtime(self) -> None:
+        """Apply settings that tool registries cache at construction time."""
+        tools = self.tools
+        if tools is not None:
+            refresh = getattr(tools, "refresh_runtime", None)
+            if refresh is not None:
+                refresh()
+
+
+@dataclass
+class ConnectionSession:
+    websocket: object
+    pipeline: AgentPipeline
+    device_id: str = "unknown"
+    device: dict | None = None
+    settings: Settings | None = None
+    session_key: str = field(default_factory=lambda: uuid4().hex)
+    vad: object = None
+    history: list[dict] = field(default_factory=list)
+    sequence: int = 0
+    capabilities: frozenset[str] = field(default_factory=frozenset)
+    _send_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    _tts_task: asyncio.Task | None = None
+    _process_task: asyncio.Task | None = None
+    _idle_task: asyncio.Task | None = None
+    _prepare_task: asyncio.Task | None = None
+    _asr_stream: object = None
+    _asr_start: asyncio.Task | None = None
+    _asr_idle: bool = True
+    # Monotonic marks for the VOICE_TRACE summary.
+    _uplink_at: float = 0.0
+    _vad_start_at: float = 0.0
+    _asr_open_started: float = 0.0
+    _asr_ready_at: float = 0.0
+    _store_task: asyncio.Task | None = None
+    _close_task: asyncio.Task | None = None
+    _closed: bool = False
+    _ending: bool = False
+    _processing: bool = False
+    _active_turns: int = 0
+    _last_activity: float = 0.0
+    _turn: int = 0
+    _session_row: int | None = None
+    # Stage A turn isolation: after a commit the old board may still upload a
+    # few residual frames.  They must not start a second turn.
+    _input_gate_open: bool = True
+    _gate_owner_turn: int = 0
+    _isolated_frames: int = 0
+    _turns: dict[int, TurnState] = field(default_factory=dict)
+    _background: set[asyncio.Task] = field(default_factory=set)
+    _vad_key: tuple | None = None
+    _last_uplink_seq: int | None = None
+    _uplink_missing: int = 0
+    _last_uplink_mono: float = 0.0
+    _pending_turn: int = 0
+
+    def __post_init__(self):
+        self.refresh_settings()
+        if self.vad is None:
+            self.vad = self.pipeline.new_vad(self.settings)
+        self._vad_key = self._settings_key(self.settings)
+        self.history = [
+            {"role": "system", "content": self.settings.system_prompt}
+        ]
+
+    def refresh_settings(self) -> Settings:
+        """Re-read this device's effective settings.
+
+        Called at connection start and again before each turn so admin or
+        device-side config changes apply without reconnecting.  Global changes
+        also reach devices that inherit the global defaults.
+        """
+        devices = self.pipeline.devices
+        base = self.pipeline.settings
+        if devices is not None and self.device is not None:
+            self.settings = devices.effective_settings(self.device, base)
+        else:
+            self.settings = base
+        return self.settings
+
+    @property
+    def supports_turn(self) -> bool:
+        return "turn_v1" in self.capabilities
+
+    @property
+    def supports_text_delta(self) -> bool:
+        return "text_delta_v1" in self.capabilities
+
+    @property
+    def supports_cancel(self) -> bool:
+        return "cancel_v1" in self.capabilities
+
+    async def _send_state(self, turn_id: int, state: str) -> None:
+        if not self.supports_turn:
+            return
+        try:
+            await self.send_text(turn_state(turn_id, state))
+        except Exception:
+            logger.exception("failed to send turn.state %s", state)
+
+    def _turn_extra(self, turn_id: int) -> int | None:
+        return turn_id if self.supports_turn else None
+
+    @staticmethod
+    def _settings_key(settings: Settings) -> tuple:
+        return (
+            settings.vad_provider,
+            settings.vad_energy_threshold,
+            settings.vad_start_ms,
+            settings.vad_end_ms,
+            settings.vad_min_speech_ms,
+            settings.vad_max_speech_ms,
+            settings.vad_short_end_ms,
+            settings.vad_slow_end_ms,
+            settings.vad_preroll_ms,
+            settings.vad_onset_window_ms,
+            settings.vad_onset_hits,
+            settings.vad_text_assist,
+            settings.sample_rate,
+            settings.frame_ms,
+        )
+
+    def _ensure_vad(self) -> None:
+        """Lock one VAD configuration per listening turn.
+
+        Admin changes take effect at the next listening cycle; replacing the
+        detector while it is in speech would lose the current candidate.
+        """
+        key = self._settings_key(self.settings)
+        if key == self._vad_key:
+            return
+        if getattr(self.vad, "in_speech", False):
+            return
+        self.vad = self.pipeline.new_vad(self.settings)
+        self._vad_key = key
+        logger.info(
+            "VAD config refreshed: provider=%s actual=%s",
+            self.settings.vad_provider,
+            getattr(self.vad, "actual_provider", type(self.vad).__name__),
+        )
+
+    def _schedule_background(self, coro) -> asyncio.Task:
+        async def guarded():
+            try:
+                await asyncio.wait_for(coro, timeout=3.0)
+            except asyncio.TimeoutError:
+                logger.warning("background voice cleanup timed out")
+
+        task = asyncio.create_task(guarded())
+        self._background.add(task)
+
+        def done(completed: asyncio.Task) -> None:
+            self._background.discard(completed)
+            if completed.cancelled():
+                return
+            try:
+                error = completed.exception()
+            except Exception:  # pragma: no cover - defensive
+                error = None
+            if error is not None:
+                logger.warning("background voice cleanup failed: %s", error)
+
+        task.add_done_callback(done)
+        return task
+
+    def _open_input_gate(self, turn_id: int) -> None:
+        if self._ending or self._gate_owner_turn != turn_id:
+            return
+        if not self._input_gate_open:
+            self._input_gate_open = True
+            if self._isolated_frames:
+                logger.info(
+                    "input gate reopened after turn=%d: isolated_frames=%d",
+                    turn_id,
+                    self._isolated_frames,
+                )
+            self._isolated_frames = 0
+            self._uplink_at = 0.0
+            self._last_uplink_seq = None
+            self._uplink_missing = 0
+            self._last_uplink_mono = 0.0
+
+    async def run(self) -> None:
+        from ..core import protocol
+
+        settings = self.refresh_settings()
+        if self.pipeline.store is not None:
+            try:
+                self._session_row = self.pipeline.store.start(self.device_id)
+            except Exception:
+                logger.exception("failed to record session start")
+
+        try:
+            first = await self.websocket.receive_text()
+            hello = protocol.parse_hello(first)
+            logger.info(
+                "device hello: format=%s rate=%s channels=%s frame=%sms capabilities=%s",
+                hello.encoding,
+                hello.sample_rate,
+                hello.channels,
+                hello.frame_duration,
+                ",".join(hello.capabilities) or "-",
+            )
+            if hello.sample_rate != settings.sample_rate or hello.frame_duration != settings.frame_ms:
+                logger.warning(
+                    "device audio is %s Hz/%s ms, server expects %s Hz/%s ms",
+                    hello.sample_rate,
+                    hello.frame_duration,
+                    settings.sample_rate,
+                    settings.frame_ms,
+                )
+            self.capabilities = frozenset(
+                capability
+                for capability in SERVER_CAPABILITIES
+                if capability in hello.capabilities
+            )
+            await self.send_text(
+                protocol.hello_response(
+                    capabilities=tuple(
+                        capability
+                        for capability in SERVER_CAPABILITIES
+                        if capability in self.capabilities
+                    ),
+                    send_greeting=settings.send_greeting and bool(settings.greeting_text),
+                    idle_timeout_s=settings.idle_timeout_s,
+                )
+            )
+            self.touch()
+            if hasattr(self.pipeline.asr, "prepare"):
+                # Fetch the NLS token while the user gets ready. The streaming
+                # ASR then opens on the first audio frame without a token stall.
+                self._prepare_task = asyncio.create_task(self._prepare_asr())
+
+            if settings.send_greeting and settings.greeting_text:
+                if self.supports_turn:
+                    self._turn += 1
+                    greeting_turn = TurnState(id=self._turn)
+                else:
+                    greeting_turn = TurnState(id=0)
+                self._tts_task = asyncio.create_task(
+                    self.speak(
+                        settings.greeting_text,
+                        add_to_history=False,
+                        turn=greeting_turn,
+                    )
+                )
+
+            # Always run the watcher: the timeout may differ per device and
+            # can be changed while the session is connected.  A timeout of 0
+            # simply disables the server-side idle end.
+            self._idle_task = asyncio.create_task(self.idle_watch())
+            while not self._closed:
+                message = await self.websocket.receive()
+                if message["type"] == "websocket.disconnect":
+                    break
+                if message.get("bytes") is not None:
+                    await self.on_audio(message["bytes"])
+                elif message.get("text") is not None:
+                    await self.on_text(message["text"])
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.exception("websocket session error")
+        finally:
+            self._closed = True
+            await self.cancel_tasks()
+            if self._store_task:
+                await self._store_task
+            if self.pipeline.tools is not None:
+                clear = getattr(self.pipeline.tools, "clear_session", None)
+                if clear is not None:
+                    clear(self.session_key)
+            if self.pipeline.store is not None and self._session_row is not None:
+                try:
+                    self.pipeline.store.end(self._session_row)
+                except Exception:
+                    logger.exception("failed to record session end")
+
+    async def send_text(self, text: str) -> None:
+        async with self._send_lock:
+            await self.websocket.send_text(text)
+
+    async def send_bytes(self, data: bytes) -> None:
+        async with self._send_lock:
+            await self.websocket.send_bytes(data)
+
+    async def _send_voice(
+        self,
+        text: str,
+        voice: VoiceStream,
+        started: float,
+        silence_ms: int,
+        turn: TurnState | None = None,
+    ) -> None:
+        """One pacing clock for the entire reply, including all TTS segments."""
+        turn = turn or TurnState(id=0)
+        settings = self.settings
+        loop = asyncio.get_running_loop()
+        frame_ms = settings.frame_ms
+        pre_roll = max(1, settings.tts_prebuffer_ms // frame_ms)
+        burst = max(1, settings.tts_burst_ms // frame_ms)
+        low = max(0, settings.tts_buffer_low_ms)
+        tick = max(0.001, settings.tts_send_tick_ms / 1000)
+        sent = 0
+        queued_until = loop.time()
+        credit = pre_roll
+        try:
+            async for frame in voice.frames(text):
+                if self._closed or self._ending or turn.cancelled:
+                    return
+                if not sent:
+                    await self.send_text(
+                        reply_text(text, turn_id=self._turn_extra(turn.id))
+                    )
+                    turn.reply_text_at = time.monotonic()
+                if not credit:
+                    while (delay := queued_until - loop.time() - low / 1000) > 0:
+                        await asyncio.sleep(min(tick, delay))
+                    credit = burst
+                if self._closed or self._ending or turn.cancelled:
+                    return
+                self.sequence = (self.sequence + 1) & 0xFFFF
+                await self.send_bytes(pack_frame(frame, self.sequence))
+                if not sent:
+                    now = time.monotonic()
+                    turn.first_frame_at = now
+                    await self._send_state(turn.id, "speaking")
+                    if turn.committed_at:
+                        logger.info(
+                            "voice_first session=%s turn=%d tts_wait_ms=%d after_vad_ms=%d est_end_to_send_ms=%d",
+                            self.session_key[:8], turn.id, round((now - started) * 1000),
+                            round((now - turn.committed_at) * 1000),
+                            round((now - turn.committed_at) * 1000) + silence_ms,
+                        )
+                # A slow producer drains the buffer. Never accumulate a backlog
+                # of credits during a gap and then overflow the board's FIFO.
+                queued_until = max(queued_until, loop.time()) + frame_ms / 1000
+                sent += 1
+                credit -= 1
+        except TTSError:
+            logger.exception("Voice output failed after %d frames", sent)
+        if self._closed or self._ending or turn.cancelled:
+            return
+        if not sent:
+            # Preserve the text even when the TTS backend fails.
+            await self.send_text(reply_text(text, turn_id=self._turn_extra(turn.id)))
+            turn.reply_text_at = time.monotonic()
+        await self.send_text(
+            response_audio_done(turn_id=self._turn_extra(turn.id))
+        )
+        turn.frames_sent = sent
+        turn.send_done_at = time.monotonic()
+        self.touch()
+        if self.supports_turn:
+            await self.send_text(turn_done(turn.id))
+            await self._send_state(turn.id, "listening")
+        if turn.input_gate_closed:
+            self._open_input_gate(turn.id)
+        self._prewarm_next_asr()
+
+    def touch(self) -> None:
+        """Mark the conversation as active (new utterance / reply)."""
+        self._last_activity = time.monotonic()
+
+    async def ping_activity(self) -> None:
+        """Reset the firmware's local idle fallback while a tool is running."""
+        try:
+            await self.send_text(agent_activity())
+        except Exception:
+            logger.exception("failed to send activity ping")
+
+    async def idle_watch(self) -> None:
+        """End the conversation after ``idle_timeout_s`` seconds of silence."""
+        while not self._closed and not self._ending:
+            await asyncio.sleep(0.5)
+            if self._closed or self._ending:
+                return
+            # Uplink stalled mid-utterance: do not mistake packet loss for a
+            # longer silence.  Submit the captured voice (or reject noise) and
+            # let the normal turn/cleanup path recover.
+            if (
+                getattr(self.vad, "in_speech", False)
+                and self._last_uplink_mono
+                and self.settings.vad_stall_timeout_s > 0
+            ):
+                stalled = time.monotonic() - self._last_uplink_mono
+                if stalled >= self.settings.vad_stall_timeout_s:
+                    logger.warning(
+                        "uplink stalled for %.1f s during speech; forcing endpoint",
+                        stalled,
+                    )
+                    result = self.vad.force_end("interrupted")
+                    self._last_uplink_mono = time.monotonic()
+                    if result.event == "end" and result.utterance:
+                        self._commit_utterance(result, b"", 0)
+                    else:
+                        await self._drop_asr_stream()
+                        self._asr_idle = True
+                    continue
+            # An utterance, ASR/LLM call or TTS stream is in progress.
+            if self._active_turns > 0:
+                continue
+            if getattr(self.vad, "in_speech", False):
+                continue
+            if self._tts_task and not self._tts_task.done():
+                continue
+            timeout = self.settings.idle_timeout_s
+            if timeout > 0 and time.monotonic() - self._last_activity >= timeout:
+                logger.info(
+                    "conversation idle for %.1f s, ending session",
+                    timeout,
+                )
+                await self.end_session("idle_timeout", silent=True)
+                return
+
+    async def end_session(
+        self,
+        reason: str,
+        silent: bool,
+        action: str = "end_session",
+    ) -> None:
+        """Tell the firmware to leave the conversation and stop the stream."""
+        if self._ending:
+            return
+        self._ending = True
+        logger.info("end conversation: reason=%s action=%s silent=%s", reason, action, silent)
+
+        await self.barge_in()
+        try:
+            await self.send_text(
+                agent_command(action, reason=reason, silent=silent)
+            )
+        except Exception:
+            logger.exception("failed to send %s command", action)
+
+        # Do not close the socket immediately.  The firmware stops the session
+        # and closes its side first; closing first would make it report a
+        # "connection lost" event (and play the error prompt).
+        self._close_task = asyncio.create_task(self._close_after(5.0))
+
+    async def _close_after(self, delay: float) -> None:
+        await asyncio.sleep(delay)
+        if self._closed:
+            return
+        self._closed = True
+        try:
+            await self.websocket.close()
+        except Exception:
+            pass
+
+    async def on_text(self, text: str) -> None:
+        import json
+
+        try:
+            root = json.loads(text)
+        except json.JSONDecodeError:
+            logger.warning("ignoring non-JSON text message")
+            return
+        msg_type = root.get("type")
+        if msg_type == "hello":
+            await self.send_text(hello_response())
+        elif msg_type in {"input_audio_buffer.commit", "input_audio_buffer.clear"}:
+            # The PSRAM build uses cloud VAD and usually doesn't send these;
+            # acknowledge them for the NOPSRAM variant.
+            if msg_type.endswith("commit"):
+                await self.send_text(
+                    json.dumps({"type": "input_audio_buffer.committed"})
+                )
+        elif msg_type == "response.create":
+            await self.send_text(json.dumps({"type": "response.created"}))
+        elif msg_type == "agent.config":
+            await self.apply_agent_config(root.get("config"))
+        elif msg_type == "interrupt":
+            await self.barge_in()
+        elif msg_type == "turn.cancel":
+            await self._handle_turn_cancel(root.get("turn_id"))
+        elif msg_type == "playback.report":
+            # Device timing is useful for later calibration; do not log full
+            # payloads here to keep the audio path quiet.
+            logger.info(
+                "playback report: session=%s turn=%s first_play=%s underruns=%s",
+                self.session_key[:8],
+                root.get("turn_id"),
+                root.get("first_play_ms"),
+                root.get("underruns"),
+            )
+        elif msg_type == "ping":
+            await self.send_text(json.dumps({"type": "pong"}))
+
+    async def apply_agent_config(self, config) -> None:
+        """Apply the sound/persona settings sent by the device at wake-up.
+
+        With multi-device support these values are stored as *that device's*
+        overrides, so saving on one board's web page does not change other
+        devices.  Legacy anonymous connections keep updating global settings.
+        """
+        if not isinstance(config, dict):
+            logger.warning("ignoring agent.config without an object")
+            return
+
+        devices = self.pipeline.devices
+        if devices is not None and self.device is not None:
+            payload = {
+                key: config[key]
+                for key in BOARD_CONFIG_FIELDS
+                if key in config
+            }
+            if not payload:
+                logger.warning("agent.config contained no device fields")
+                return
+            try:
+                self.device = devices.update_config(
+                    int(self.device["id"]),
+                    payload,
+                    base=self.pipeline.settings,
+                )
+            except (DeviceError, RuntimeSettingsError, OSError):
+                logger.exception("invalid agent.config from device")
+                return
+            updated = self.refresh_settings()
+            voice = updated.nls_tts_voice
+            rate = updated.nls_tts_speed
+            volume = updated.nls_tts_volume
+            thinking = updated.llm_thinking
+            model = updated.llm_model
+        else:
+            runtime = self.pipeline.runtime
+            if runtime is None:
+                logger.warning("agent.config received but runtime store is disabled")
+                return
+            try:
+                updated_config = runtime.update(
+                    self.pipeline.settings,
+                    config,
+                    defaults=self.pipeline.runtime_defaults,
+                )
+            except (RuntimeSettingsError, OSError):
+                logger.exception("invalid agent.config from device")
+                return
+            self.settings = self.pipeline.settings
+            voice = updated_config["voice"]
+            rate = updated_config["speech_rate"]
+            volume = updated_config["volume"]
+            thinking = updated_config["thinking"]
+            model = updated_config["llm_model"]
+
+        self.pipeline.refresh_runtime()
+        if self.history:
+            self.history[0]["content"] = self.settings.system_prompt
+        logger.info(
+            "device agent config applied: voice=%s rate=%s volume=%s thinking=%s model=%s",
+            voice,
+            rate,
+            volume,
+            thinking,
+            model,
+        )
+
+    async def _prepare_asr(self) -> None:
+        try:
+            await self.pipeline.asr.prepare()
+        except Exception as exc:
+            # transcribe() obtains the token normally if preheating failed.
+            logger.warning("ASR preparation skipped: %s", type(exc).__name__)
+
+    def _prewarm_next_asr(self) -> None:
+        """Refresh the ASR token after playback; never feed residual audio."""
+        if self._ending or not hasattr(self.pipeline.asr, "prepare"):
+            return
+        if self._prepare_task is None or self._prepare_task.done():
+            self._prepare_task = asyncio.create_task(self._prepare_asr())
+
+    def _record(self, role: str, text: str) -> None:
+        """Keep SQLite commits off the audio loop. Preserve per-session ordering."""
+        store, row = self.pipeline.store, self._session_row
+        if store is None or row is None:
+            return
+        previous = self._store_task
+
+        async def write() -> None:
+            if previous:
+                await previous
+            try:
+                await asyncio.to_thread(store.add_message, row, role, text)
+            except Exception:
+                logger.exception("failed to record %s message", role)
+
+        self._store_task = asyncio.create_task(write())
+
+    async def on_audio(self, data: bytes) -> None:
+        from ..core import protocol
+
+        if self._ending:
+            return
+
+        try:
+            frames = protocol.unpack_frames(data)
+        except protocol.ProtocolError as exc:
+            logger.warning("bad audio frame: %s", exc)
+            return
+
+        for index, frame in enumerate(frames):
+            if self._ending:
+                return
+            if not self._input_gate_open:
+                # The previous turn was committed.  A half-duplex board can
+                # still upload residual frames until it receives request_text,
+                # so drop them instead of letting them open a second turn.
+                self._isolated_frames += 1
+                owner = self._turns.get(self._gate_owner_turn)
+                if owner is not None:
+                    owner.isolated_frames += 1
+                continue
+
+            if self._uplink_at == 0.0:
+                # Lock this listening turn's configuration.  Global admin
+                # changes take effect here, not mid-utterance.
+                self.refresh_settings()
+                self._ensure_vad()
+                self._uplink_at = time.monotonic()
+                self._vad_start_at = 0.0
+                self._asr_open_started = 0.0
+                self._asr_ready_at = 0.0
+            else:
+                self._ensure_vad()
+            self._count_uplink(frame.sequence)
+            self._last_uplink_mono = time.monotonic()
+            if (
+                self._asr_stream is None
+                and getattr(self.pipeline.asr, "new_stream", None) is not None
+            ):
+                await self._open_asr_stream()
+                self._asr_idle = False
+
+            was_speaking = self.vad.in_speech
+            result = self.vad.process(frame.payload, sequence=frame.sequence)
+            fed_pre_roll = False
+            if result.event == "start":
+                self._vad_start_at = time.monotonic()
+                self.touch()
+                if self.supports_turn:
+                    self._turn += 1
+                    self._pending_turn = self._turn
+                    asyncio.create_task(
+                        self._send_state(self._pending_turn, "speech_started")
+                    )
+                if hasattr(self.pipeline.asr, "prepare") and (
+                    self._prepare_task is None or self._prepare_task.done()
+                ):
+                    self._prepare_task = asyncio.create_task(self._prepare_asr())
+                try:
+                    await self.send_text(agent_activity())
+                except Exception:
+                    logger.exception("failed to send activity message")
+                await self.barge_in()
+                if self._asr_stream is not None and not getattr(
+                    self._asr_stream, "healthy", True
+                ):
+                    # A noise-only period may have completed the NLS task.
+                    # Replace it before feeding this real utterance.
+                    await self._drop_asr_stream()
+                if self._asr_stream is not None:
+                    self._asr_stream.reset()
+                if self._asr_stream is None:
+                    await self._open_asr_stream()
+                    self._asr_idle = False
+                    if self._asr_stream is not None:
+                        # Include the VAD pre-roll so the first syllable is not lost.
+                        self._asr_stream.feed(self.vad.audio())
+                        fed_pre_roll = True
+            elif result.event == "end" and result.utterance:
+                self.touch()
+                self._commit_utterance(
+                    result, frame.payload, len(frames) - index - 1
+                )
+                return
+            elif result.event == "reject":
+                self.touch()
+                await self._drop_asr_stream()
+                self._asr_idle = True
+                logger.info(
+                    "vad rejected candidate: reason=%s voiced_ms=%d silence_ms=%d",
+                    result.reason,
+                    result.voiced_ms,
+                    result.silence_ms,
+                )
+                fed_pre_roll = True
+            else:
+                if was_speaking and not self.vad.in_speech and result.event is None:
+                    # The VAD discarded a too-short/noise utterance without an
+                    # end event; release its stream instead of feeding forever.
+                    await self._drop_asr_stream()
+                    self._asr_idle = True
+
+            if result.event not in {"end", "reject"} and self._asr_stream is not None and not fed_pre_roll:
+                self._asr_stream.feed(frame.payload)
+
+    def _count_uplink(self, sequence: int) -> None:
+        if self._last_uplink_seq is not None:
+            expected = (self._last_uplink_seq + 1) & 0xFFFF
+            if sequence != expected:
+                gap = (sequence - expected) & 0xFFFF
+                # A small forward gap is a lost frame.  A large jump is more
+                # likely a device sequence reset than thousands of losses.
+                if 0 < gap <= 50:
+                    self._uplink_missing += gap
+        self._last_uplink_seq = sequence
+
+    def _commit_utterance(
+        self,
+        result: VADResult,
+        last_frame: bytes,
+        remaining_frames: int,
+    ) -> None:
+        """Atomically turn the acoustic endpoint into a new turn."""
+        if self._pending_turn:
+            turn_id = self._pending_turn
+            self._pending_turn = 0
+        else:
+            self._turn += 1
+            turn_id = self._turn
+        self._turn = max(self._turn, turn_id)
+        stream, start = self._asr_stream, self._asr_start
+        self._asr_stream = self._asr_start = None
+        if stream is not None:
+            stream.feed(last_frame)
+
+        turn = TurnState(
+            id=turn_id,
+            committed_at=time.monotonic(),
+            speech_started_at=self._vad_start_at,
+            uplink_at=self._uplink_at or self._vad_start_at,
+            pcm=result.utterance or b"",
+            silence_ms=result.silence_ms,
+            reason=result.reason,
+            forced=result.forced,
+            voiced_ms=result.voiced_ms,
+            noise_floor_dbfs=result.noise_floor_dbfs,
+            speech_rms_dbfs=result.speech_rms_dbfs,
+            clip_ratio=result.clip_ratio,
+            isolated_frames=remaining_frames,
+            vad_provider=str(getattr(self.vad, "actual_provider", type(self.vad).__name__)),
+            vad_degraded=str(getattr(self.vad, "degraded_reason", "") or ""),
+            last_voice_seq=result.last_voice_seq,
+            uplink_missing=self._uplink_missing,
+            asr_stream=stream,
+            asr_start=start,
+            asr_open_started=self._asr_open_started,
+            asr_ready_at=self._asr_ready_at,
+            input_gate_closed=True,
+        )
+        if self.supports_turn:
+            asyncio.create_task(self._send_state(turn.id, "finalizing"))
+        self._turns[turn.id] = turn
+        self._input_gate_open = False
+        self._gate_owner_turn = turn.id
+        self._isolated_frames += remaining_frames
+        self._uplink_at = 0.0
+        self._vad_start_at = 0.0
+
+        task = asyncio.create_task(
+            self.process_utterance(
+                turn.pcm,
+                turn.silence_ms,
+                stream,
+                start,
+                turn=turn,
+            )
+        )
+        turn.process_task = task
+        self._process_task = task
+
+        def finished(done: asyncio.Task, turn_id: int = turn.id) -> None:
+            current = self._turns.get(turn_id)
+            if current is not None and current.process_task is done:
+                current.process_task = None
+
+        task.add_done_callback(finished)
+        logger.info(
+            "turn committed: turn=%d voiced_ms=%d silence_ms=%d reason=%s "
+            "forced=%s isolated_frames=%d",
+            turn.id,
+            turn.voiced_ms,
+            turn.silence_ms,
+            turn.reason,
+            turn.forced,
+            remaining_frames,
+        )
+
+    async def _open_asr_stream(self) -> None:
+        await self._drop_asr_stream()
+        factory = getattr(self.pipeline.asr, "new_stream", None)
+        if factory is None:
+            return
+        try:
+            stream = factory(self.settings)
+        except Exception:
+            logger.exception("failed to create streaming ASR")
+            return
+        if stream is None:
+            return
+        if hasattr(stream, "on_partial"):
+            stream.on_partial = self._on_asr_partial
+        self._asr_stream = stream
+        self._asr_open_started = time.monotonic()
+        self._asr_ready_at = 0.0
+        self._asr_start = asyncio.create_task(self._warm_asr(stream))
+
+    def _on_asr_partial(self, text: str, sentence_end: bool) -> None:
+        try:
+            self.vad.note_text(text, sentence_end)
+        except AttributeError:
+            pass
+
+    async def _drop_asr_stream(self) -> None:
+        stream, start = self._asr_stream, self._asr_start
+        self._asr_stream = self._asr_start = None
+        if start is not None and not start.done():
+            start.cancel()
+        if stream is not None:
+            # Do not await the NLS close handshake on the audio path; the next
+            # listening turn must be free to open immediately.
+            closer = getattr(stream, "close", None)
+            if closer is not None:
+                self._schedule_background(closer())
+
+    async def _warm_asr(self, stream) -> None:
+        try:
+            await stream.start()
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.warning("streaming ASR start failed", exc_info=True)
+        finally:
+            self._asr_ready_at = time.monotonic()
+
+    async def process_utterance(
+        self,
+        pcm: bytes,
+        silence_ms: int = 0,
+        asr_stream=None,
+        asr_start=None,
+        turn: TurnState | None = None,
+    ) -> None:
+        if turn is None:
+            self._turn += 1
+            turn = TurnState(
+                id=self._turn,
+                committed_at=time.monotonic(),
+                speech_started_at=self._vad_start_at,
+                uplink_at=self._uplink_at or self._vad_start_at,
+                pcm=pcm,
+                silence_ms=silence_ms,
+            )
+            self._turns[turn.id] = turn
+        else:
+            self._turn = max(self._turn, turn.id)
+        turn.asr_stream = asr_stream
+        turn.asr_start = asr_start
+
+        settings = self.refresh_settings()
+        tts = self.pipeline.tts
+        factory = getattr(tts, "new_session", None)
+        tts_session = factory(settings) if factory is not None else tts
+        voice = VoiceStream(tts_session, settings)
+        warm = None
+        if tts_session is not tts and hasattr(tts_session, "open"):
+            # Overlap the TTS WebSocket handshake with ASR and the model call.
+            warm = asyncio.create_task(self._warm_tts(turn, tts_session))
+        self._active_turns += 1
+        self._processing = True
+        try:
+            if turn.cancelled:
+                return
+            try:
+                text = await self._recognize(pcm, settings, turn)
+            except Exception:
+                logger.exception("ASR failed")
+                await self._speak_fallback(
+                    voice, "抱歉，我没听清，请再说一遍。", silence_ms, turn
+                )
+                return
+
+            if not text:
+                logger.info("ASR returned empty text")
+                await self._speak_fallback(
+                    voice, "抱歉，我没听清，请再说一遍。", silence_ms, turn
+                )
+                return
+            if turn.cancelled:
+                return
+
+            turn.asr_at = time.monotonic()
+            logger.info("user: %s", text)
+            await self.send_text(
+                request_text(text, turn_id=self._turn_extra(turn.id))
+            )
+            if self.supports_turn:
+                await self._send_state(turn.id, "thinking")
+            self._record("user", text)
+
+            intent = detect_intent(text)
+            if intent == INTENT_END:
+                logger.info("voice command: end conversation")
+                await self.end_session("user_end", silent=False)
+                return
+            if intent == INTENT_SHOW_DISPLAY:
+                logger.info("voice command: show weather/clock page")
+                await self.end_session(
+                    "user_show_display",
+                    silent=True,
+                    action="show_weather",
+                )
+                return
+
+            self.history.append({"role": "user", "content": text})
+            if len(self.history) > 1 + settings.max_history * 2:
+                self.history = [self.history[0]] + self.history[-(settings.max_history * 2):]
+
+            # Pick up persona changes from the admin page without reconnecting.
+            if self.history:
+                self.history[0]["content"] = settings.system_prompt
+
+            tools = self.pipeline.tools if settings.tools_enabled else None
+            tool_specs = tools.specs(settings=settings) if tools is not None else []
+            if (
+                tool_specs
+                and settings.tool_routing
+                and not needs_tools(text)
+            ):
+                # Ordinary chat/stories can start speaking before the model
+                # finishes; any tool-like keyword keeps the safe tool path.
+                tool_specs = []
+            # The date in the tool hint is rebuilt every turn so answers and
+            # searches stay correct across midnight; neither hint is persisted.
+            system = self.history[0]["content"] + FAST_REPLY_HINT
+            if tool_specs:
+                system = f"{system}\n{tools.system_hint(settings=settings)}"
+            messages = [
+                {"role": "system", "content": system},
+                *self.history[1:],
+            ]
+
+            reasoning: str | None = None
+            turn.llm_at = time.monotonic()
+            if tool_specs and self.supports_turn:
+                await self._send_state(turn.id, "tool")
+            early = (
+                settings.voice_stream_reply
+                and self.supports_text_delta
+                and not tool_specs
+                and isinstance(self.pipeline.llm, OpenAICompatibleLLM)
+                and hasattr(tts_session, "stream")
+            )
+            streamed = False
+            if early:
+                try:
+                    result = await self._stream_answer(
+                        messages, settings, turn, tts_session
+                    )
+                except Exception:
+                    logger.exception("LLM failed")
+                    reply = "抱歉，我刚才走神了，可以再说一遍吗？"
+                    reasoning = None
+                    result = None
+                if result is not None:
+                    if result.handled:
+                        return
+                    reply = result.text
+                    streamed = result.streamed
+            else:
+                prefetch = (
+                    settings.voice_prefetch
+                    and isinstance(self.pipeline.llm, OpenAICompatibleLLM)
+                    and hasattr(self.pipeline.tts, "stream")
+                )
+                try:
+                    if tool_specs or prefetch:
+                        async def run_tool(name: str, arguments: str | dict | None):
+                            return await tools.execute(
+                                name,
+                                arguments,
+                                ToolContext(
+                                    session_key=self.session_key,
+                                    settings=settings,
+                                ),
+                            )
+
+                        answer = await self.pipeline.llm.chat_with_tools(
+                            messages,
+                            tool_specs,
+                            run_tool,
+                            activity_callback=self.ping_activity,
+                            settings=settings,
+                            **({"on_prefix": voice.prefetch} if prefetch else {}),
+                        )
+                        reply = answer.text
+                        reasoning = answer.reasoning_content
+                    else:
+                        reply = await self.pipeline.llm.chat(
+                            messages, settings=settings
+                        )
+                except Exception:
+                    logger.exception("LLM failed")
+                    reply = "抱歉，我刚才走神了，可以再说一遍吗？"
+                    reasoning = None
+
+            if not turn.answer_at:
+                turn.answer_at = time.monotonic()
+            logger.info(
+                "voice_turn session=%s turn=%d vad_tail_ms=%d vad_reason=%s "
+                "voiced_ms=%d asr_ms=%d setup_ms=%d llm_tools_ms=%d prefetched=%s streamed=%s",
+                self.session_key[:8],
+                turn.id,
+                silence_ms,
+                turn.reason or "unknown",
+                turn.voiced_ms,
+                round((turn.asr_at - turn.committed_at) * 1000),
+                round((turn.llm_at - turn.asr_at) * 1000),
+                round((turn.answer_at - turn.llm_at) * 1000),
+                bool(voice.prefix and reply.startswith(voice.prefix)),
+                streamed,
+            )
+            logger.info("assistant: %s", reply)
+            self._record("assistant", reply)
+            assistant_message: dict = {"role": "assistant", "content": reply}
+            if tool_specs and reasoning:
+                # DeepSeek/Qwen with tools require the previous turn's reasoning
+                # content to be passed back on later requests.
+                assistant_message["reasoning_content"] = reasoning
+            self.history.append(assistant_message)
+
+            if streamed:
+                if self.supports_turn:
+                    await self._send_state(turn.id, "listening")
+                return
+
+            # Run TTS as a cancellable task so a new speech start can barge in.
+            turn.tts_task = asyncio.create_task(
+                self._send_voice(reply, voice, turn.answer_at, silence_ms, turn)
+            )
+            self._tts_task = turn.tts_task
+            try:
+                await turn.tts_task
+            except asyncio.CancelledError:
+                return
+            finally:
+                if self._tts_task is turn.tts_task:
+                    self._tts_task = None
+        finally:
+            self._log_turn_trace(turn, voice, settings)
+            await voice.close()
+            if warm is not None:
+                try:
+                    await asyncio.wait_for(warm, timeout=2.0)
+                except (asyncio.TimeoutError, Exception):
+                    if not warm.done():
+                        warm.cancel()
+                    await asyncio.gather(warm, return_exceptions=True)
+            if tts_session is not tts:
+                closer = getattr(tts_session, "close", None)
+                if closer is not None:
+                    # Old-session cleanup must not block the next utterance.
+                    self._schedule_background(closer())
+            self._turns.pop(turn.id, None)
+            self._active_turns = max(0, self._active_turns - 1)
+            self._processing = self._active_turns > 0
+            if not self._ending and turn.input_gate_closed and not turn.cancelled:
+                self._open_input_gate(turn.id)
+            self._prewarm_next_asr()
+            self.touch()
+
+    async def _stream_answer(
+        self,
+        messages: list[dict],
+        settings: Settings,
+        turn: TurnState,
+        tts_session,
+    ) -> StreamResult:
+        reply = StreamingReply(
+            self,
+            turn,
+            settings,
+            tts_session,
+            first_frame_callback=lambda: self._send_state(turn.id, "speaking"),
+        )
+        turn.reply_stream = reply
+        reply.start()
+        answer = None
+        try:
+            turn.llm_task = asyncio.create_task(
+                self.pipeline.llm.chat_with_tools(
+                    messages,
+                    [],
+                    None,
+                    activity_callback=self.ping_activity,
+                    settings=settings,
+                    on_text=reply.on_delta,
+                )
+            )
+            try:
+                answer = await turn.llm_task
+            finally:
+                turn.llm_task = None
+            turn.answer_at = time.monotonic()
+            await reply.finish()
+        except asyncio.CancelledError:
+            await reply.abort()
+            raise
+        except Exception:
+            logger.exception("streaming reply failed")
+            await reply.abort()
+            if reply.sent_any and not turn.cancelled:
+                await self.send_text(
+                    response_audio_done(turn_id=self._turn_extra(turn.id))
+                )
+                await self.send_text(
+                    turn_error(turn.id, "回答生成中断，请再说一次。", retryable=True)
+                )
+                await self._send_state(turn.id, "listening")
+                return StreamResult(handled=True)
+            raise
+        finally:
+            turn.reply_stream = None
+        if turn.cancelled:
+            return StreamResult(handled=True)
+        text = answer.text if answer is not None else ""
+        if reply.text_seq == 0:
+            return StreamResult(text=text, streamed=False)
+        return StreamResult(text=text, streamed=True)
+
+    async def _recognize(self, pcm: bytes, settings: Settings, turn: TurnState) -> str:
+        """Streaming recognition with bounded waits and one REST fallback."""
+        stream, start = turn.asr_stream, turn.asr_start
+        if stream is not None:
+            try:
+                deadline = time.monotonic() + settings.asr_finish_timeout_s
+                if start is not None:
+                    await asyncio.wait_for(
+                        start,
+                        timeout=max(
+                            0.05,
+                            min(
+                                settings.asr_start_timeout_s,
+                                deadline - time.monotonic(),
+                            ),
+                        ),
+                    )
+                remaining = max(0.05, deadline - time.monotonic())
+                text = await asyncio.wait_for(stream.finish(), timeout=remaining)
+                turn.asr_drain_at = getattr(stream, "drain_at", 0.0)
+                turn.asr_stop_at = getattr(stream, "send_stop_at", 0.0)
+                turn.asr_final_at = getattr(stream, "final_at", 0.0)
+                turn.asr_queue_peak = getattr(stream, "queue_peak", 0)
+                turn.asr_dropped_bytes = getattr(stream, "dropped_bytes", 0)
+                return text
+            except Exception as exc:
+                logger.warning(
+                    "streaming ASR failed (%s); retrying one-shot",
+                    type(exc).__name__,
+                )
+                turn.asr_fallback_used = True
+                turn.asr_fallback_reason = str(exc)[:160]
+                turn.asr_queue_peak = getattr(stream, "queue_peak", 0)
+                turn.asr_dropped_bytes = getattr(stream, "dropped_bytes", 0)
+            finally:
+                if start is not None and not start.done():
+                    start.cancel()
+                closer = getattr(stream, "close", None)
+                if closer is not None:
+                    self._schedule_background(closer())
+
+        transcribe = getattr(self.pipeline.asr, "transcribe", None)
+        if transcribe is None:
+            raise RuntimeError("ASR has no fallback transcriber")
+        return await asyncio.wait_for(
+            transcribe(pcm, settings=settings),
+            timeout=settings.asr_fallback_timeout_s,
+        )
+
+    def _log_turn_trace(
+        self,
+        turn: TurnState,
+        voice: VoiceStream,
+        settings: Settings,
+    ) -> None:
+        """One compact summary plus a full monotonic timeline per voice turn."""
+        if not getattr(settings, "voice_trace", True):
+            return
+        now = time.monotonic()
+        vad_end = turn.committed_at or now
+        forced = bool(turn.forced or turn.reason == "max_duration")
+        # With a forced cut there is no trustworthy "last speech" mark.  Keep
+        # it empty instead of pretending the 832 ms after-cut time was the
+        # complete user wait.
+        last_speech = 0.0 if forced else vad_end - turn.silence_ms / 1000.0
+        first_frame = turn.first_frame_at or 0.0
+        done = turn.send_done_at or 0.0
+        origin = turn.uplink_at or turn.speech_started_at or last_speech or now
+        first_content = voice.first_content_at or turn.first_content_at
+        tts_request = voice.tts_request_at or turn.tts_request_at
+        tts_first = voice.first_block_at or turn.tts_first_block_at
+        streamed = bool(first_frame and turn.answer_at and first_frame < turn.answer_at)
+
+        def delta(mark: float, base: float = 0.0) -> int:
+            if not mark:
+                return -1
+            return round((mark - (base or origin)) * 1000)
+
+        logger.info(
+            "VOICE_TRACE session=%s turn=%d speech_to_first_frame_ms=%d "
+            "vad_tail_ms=%d vad_reason=%s forced_cut=%d voiced_ms=%d "
+            "vad_provider=%s vad_degraded=%s "
+            "noise_floor_dbfs=%.1f speech_rms_dbfs=%.1f clip_ratio=%.3f "
+            "isolated_frames=%d last_voice_seq=%d uplink_missing=%d "
+            "asr_fallback=%d asr_queue_peak=%d asr_dropped_bytes=%d "
+            "asr_fallback_reason=%s "
+            "asr_final_ms=%d asr_drain_ms=%d asr_final_event_ms=%d "
+            "llm_first_content_ms=%d llm_first_prefix_ms=%d llm_full_ms=%d "
+            "streamed=%d first_frame_from_llm_ms=%d "
+            "tts_first_audio_ms=%d answer_to_first_frame_ms=%d "
+            "after_cut_to_first_frame_ms=%d audio_done_ms=%d frames=%d "
+            "send_wall_ms=%d asr_open_ms=%d tts_open_ms=%d "
+            "uplink_to_vad_start_ms=%d",
+            self.session_key[:8],
+            turn.id,
+            delta(first_frame, last_speech) if first_frame and last_speech else -1,
+            turn.silence_ms,
+            turn.reason or "unknown",
+            1 if forced else 0,
+            turn.voiced_ms,
+            turn.vad_provider or "unknown",
+            turn.vad_degraded or "-",
+            turn.noise_floor_dbfs,
+            turn.speech_rms_dbfs,
+            turn.clip_ratio,
+            turn.isolated_frames,
+            turn.last_voice_seq,
+            turn.uplink_missing,
+            1 if turn.asr_fallback_used else 0,
+            turn.asr_queue_peak,
+            turn.asr_dropped_bytes,
+            turn.asr_fallback_reason or "-",
+            delta(turn.asr_at, vad_end) if turn.asr_at else -1,
+            delta(turn.asr_drain_at, vad_end) if turn.asr_drain_at else -1,
+            delta(turn.asr_final_at, vad_end) if turn.asr_final_at else -1,
+            delta(first_content, turn.llm_at) if turn.llm_at and first_content else -1,
+            delta(voice.prefetch_at, turn.llm_at) if turn.llm_at and voice.prefetch_at else -1,
+            delta(turn.answer_at, turn.llm_at) if turn.llm_at and turn.answer_at else -1,
+            1 if streamed else 0,
+            delta(first_frame, turn.llm_at) if first_frame and turn.llm_at else -1,
+            (
+                delta(tts_first, tts_request)
+                if tts_first and tts_request
+                else -1
+            ),
+            delta(first_frame, turn.answer_at) if first_frame and turn.answer_at and not streamed else -1,
+            delta(first_frame, vad_end) if first_frame and forced else -1,
+            delta(done, last_speech) if done and last_speech else -1,
+            turn.frames_sent,
+            delta(done, first_frame) if done and first_frame else -1,
+            (
+                delta(turn.asr_ready_at, turn.asr_open_started)
+                if turn.asr_ready_at and turn.asr_open_started
+                else -1
+            ),
+            (
+                delta(turn.tts_open_done, turn.tts_open_started)
+                if turn.tts_open_done and turn.tts_open_started
+                else -1
+            ),
+            (
+                delta(turn.speech_started_at, turn.uplink_at)
+                if turn.speech_started_at and turn.uplink_at
+                else -1
+            ),
+        )
+        logger.info(
+            "VOICE_TRACE timeline session=%s turn=%d first_uplink=%d "
+            "vad_start=%d last_speech=%d vad_end=%d asr_ready=%d "
+            "asr_drain=%d asr_stop=%d asr_final=%d "
+            "llm_start=%d llm_first_content=%d llm_prefix=%d llm_done=%d "
+            "reply_text=%d tts_first_audio=%d first_frame=%d done=%d",
+            self.session_key[:8],
+            turn.id,
+            delta(turn.uplink_at),
+            delta(turn.speech_started_at),
+            delta(last_speech),
+            delta(vad_end),
+            delta(turn.asr_ready_at),
+            delta(turn.asr_drain_at),
+            delta(turn.asr_stop_at),
+            delta(turn.asr_final_at),
+            delta(turn.llm_at),
+            delta(first_content),
+            delta(voice.prefetch_at),
+            delta(turn.answer_at),
+            delta(turn.reply_text_at),
+            delta(tts_first),
+            delta(first_frame),
+            delta(done),
+        )
+
+    async def _warm_tts(self, turn: TurnState, tts_session) -> None:
+        turn.tts_open_started = time.monotonic()
+        try:
+            await tts_session.open()
+        except Exception:
+            logger.warning("TTS preconnect failed", exc_info=True)
+        finally:
+            turn.tts_open_done = time.monotonic()
+
+    async def _speak_fallback(
+        self,
+        voice: VoiceStream,
+        text: str,
+        silence_ms: int = 0,
+        turn: TurnState | None = None,
+    ) -> None:
+        """Return a spoken prompt after an ASR miss instead of silence."""
+        try:
+            await self._send_voice(text, voice, time.monotonic(), silence_ms, turn)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.exception("fallback speech failed")
+
+    async def speak(
+        self, text: str, add_to_history: bool = True, turn: TurnState | None = None
+    ) -> None:
+        self.touch()
+        settings = self.refresh_settings()
+        tts = self.pipeline.tts
+        factory = getattr(tts, "new_session", None)
+        tts_session = factory(settings) if factory is not None else tts
+        voice = VoiceStream(tts_session, settings)
+        turn = turn or TurnState(id=0)
+        try:
+            await self._send_voice(
+                text, voice, time.monotonic(), 0, turn
+            )
+        finally:
+            await voice.close()
+            if tts_session is not tts:
+                closer = getattr(tts_session, "close", None)
+                if closer is not None:
+                    await closer()
+
+    async def barge_in(self) -> None:
+        if self._tts_task and not self._tts_task.done():
+            logger.info("barge-in: cancel current TTS")
+            self._tts_task.cancel()
+            self._tts_task = None
+        for turn in list(self._turns.values()):
+            if turn.reply_stream is not None:
+                if turn.llm_task is not None and not turn.llm_task.done():
+                    turn.llm_task.cancel()
+                await turn.reply_stream.abort()
+
+    async def _handle_turn_cancel(self, requested_turn) -> None:
+        turn = None
+        if requested_turn is not None:
+            try:
+                turn = self._turns.get(int(requested_turn))
+            except (TypeError, ValueError):
+                turn = None
+        if turn is None and self._turns:
+            turn = max(self._turns.values(), key=lambda item: item.id)
+        if turn is None:
+            turn_id = int(requested_turn) if requested_turn is not None else self._turn
+            if self._tts_task is not None and not self._tts_task.done():
+                await self.barge_in()
+            await self.send_text(turn_cancelled(turn_id))
+            return
+        if turn.cancelled:
+            await self.send_text(turn_cancelled(turn.id))
+            return
+
+        logger.info(
+            "turn.cancel: session=%s turn=%d", self.session_key[:8], turn.id
+        )
+        turn.cancelled = True
+        if turn.reply_stream is not None:
+            await turn.reply_stream.abort()
+        for task in (turn.llm_task, turn.tts_task):
+            if task is not None and not task.done():
+                task.cancel()
+        self._schedule_background(self._finish_cancel(turn))
+
+    async def _finish_cancel(self, turn: TurnState) -> None:
+        task = turn.process_task
+        if task is not None and not task.done():
+            try:
+                await asyncio.wait_for(asyncio.shield(task), timeout=1.5)
+            except asyncio.TimeoutError:
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+            except asyncio.CancelledError:
+                pass
+            except Exception:
+                pass
+        if not self._ending:
+            try:
+                await self.send_text(turn_cancelled(turn.id))
+            except Exception:
+                logger.exception("failed to send turn.cancelled")
+            self._open_input_gate(turn.id)
+            self._prewarm_next_asr()
+
+    async def cancel_tasks(self) -> None:
+        stream, self._asr_stream = self._asr_stream, None
+        if stream is not None:
+            closer = getattr(stream, "close", None)
+            if closer is not None:
+                self._schedule_background(closer())
+        start, self._asr_start = self._asr_start, None
+        if start is not None and not start.done():
+            start.cancel()
+
+        tasks: set[asyncio.Task] = set()
+        for turn in list(self._turns.values()):
+            for task in (turn.tts_task, turn.process_task):
+                if task is not None:
+                    if not task.done():
+                        task.cancel()
+                    tasks.add(task)
+        for task in (
+            self._tts_task,
+            self._process_task,
+            self._idle_task,
+            self._close_task,
+            self._prepare_task,
+        ):
+            if task is not None:
+                if not task.done():
+                    task.cancel()
+                tasks.add(task)
+        if start is not None:
+            tasks.add(start)
+
+        for task in tasks:
+            try:
+                await task
+            except (asyncio.CancelledError, Exception):
+                pass
+
+        # Let cleanup coroutines scheduled by the turn's finally blocks finish,
+        # but never let a dead provider hold the session open indefinitely.
+        for _ in range(2):
+            pending = [task for task in self._background if not task.done()]
+            if not pending:
+                break
+            try:
+                await asyncio.wait_for(
+                    asyncio.gather(*pending, return_exceptions=True), timeout=3.0
+                )
+            except asyncio.TimeoutError:
+                for task in pending:
+                    if not task.done():
+                        task.cancel()
+                await asyncio.gather(*pending, return_exceptions=True)
+        self._turns.clear()
+        self._background.clear()

@@ -1,0 +1,73 @@
+/* Design tokens shared by every stylesheet. */
+
+:root {
+  color-scheme: light;
+
+  /* Surfaces */
+  --bg: #f6f4ef;
+  --bg-accent: #fff8ee;
+  --card: #fffdf9;
+  --surface: #ffffff;
+  --surface-2: #f7f3ec;
+  --hover: #f3eee6;
+
+  /* Text and lines */
+  --ink: #2d2a26;
+  --muted: #7b746b;
+  --line: #e6e0d6;
+  --line-strong: #d5cbbc;
+
+  /* Brand */
+  --accent: #d97745;
+  --accent-dark: #b85f32;
+  --accent-soft: #fbeade;
+
+  /* States */
+  --ok: #2f7d5b;
+  --ok-soft: #e4f2ea;
+  --err: #b23b3b;
+  --err-soft: #f8e4e4;
+  --busy: #a06a1f;
+  --busy-soft: #fbefd9;
+
+  --code-bg: #f1ece4;
+
+  /* Shape and depth */
+  --radius: 16px;
+  --radius-sm: 10px;
+  --shadow-sm: 0 1px 2px rgba(60, 45, 25, .06);
+  --shadow: 0 10px 30px rgba(90, 70, 40, .09);
+  --ring: 0 0 0 3px var(--accent-soft);
+}
+
+[data-theme="dark"] {
+  color-scheme: dark;
+
+  --bg: #15171a;
+  --bg-accent: #1d2025;
+  --card: #1e2126;
+  --surface: #24282e;
+  --surface-2: #2a2f36;
+  --hover: #2e343c;
+
+  --ink: #ece8e2;
+  --muted: #a19b92;
+  --line: #323841;
+  --line-strong: #454d58;
+
+  --accent: #e08a5a;
+  --accent-dark: #f0a278;
+  --accent-soft: #382a22;
+
+  --ok: #62c397;
+  --ok-soft: #1e3329;
+  --err: #e57777;
+  --err-soft: #382323;
+  --busy: #dba85c;
+  --busy-soft: #382f1e;
+
+  --code-bg: #2a2f36;
+
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, .35);
+  --shadow: 0 12px 32px rgba(0, 0, 0, .4);
+}

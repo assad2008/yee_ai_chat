@@ -1,0 +1,244 @@
+"""Stage A regressions R1-R3: noise, spikes and short words."""
+from __future__ import annotations
+
+import math
+import random
+import struct
+
+from app.core.settings import Settings
+from app.services.voice.endpoint_detector import decide_end, is_incomplete, is_short_word
+from app.services.voice.vad import AdaptiveVAD
+
+FRAME_SAMPLES = 320
+
+
+def tone_frame(amplitude: int = 8000, frequency: float = 440.0, index: int = 0) -> bytes:
+    samples = [
+        int(amplitude * math.sin(2 * math.pi * frequency * (index + i) / 16000))
+        for i in range(FRAME_SAMPLES)
+    ]
+    return struct.pack(f"<{FRAME_SAMPLES}h", *samples)
+
+
+def tone_frames(ms: int, amplitude: int = 8000) -> list[bytes]:
+    return [
+        tone_frame(amplitude=amplitude, index=index * FRAME_SAMPLES)
+        for index in range(ms // 20)
+    ]
+
+
+def silence_frames(ms: int) -> list[bytes]:
+    return [bytes(FRAME_SAMPLES * 2) for _ in range(ms // 20)]
+
+
+def white_noise_frames(ms: int, rms: float = 30.0, seed: int = 7) -> list[bytes]:
+    rnd = random.Random(seed)
+    frames = []
+    for _ in range(ms // 20):
+        samples = [
+            max(-32768, min(32767, int(rnd.gauss(0, rms))))
+            for _ in range(FRAME_SAMPLES)
+        ]
+        frames.append(struct.pack(f"<{FRAME_SAMPLES}h", *samples))
+    return frames
+
+
+def dc_frames(ms: int, value: int = 25) -> list[bytes]:
+    return [
+        struct.pack(f"<{FRAME_SAMPLES}h", *([value] * FRAME_SAMPLES))
+        for _ in range(ms // 20)
+    ]
+
+
+def feed(vad: AdaptiveVAD, frames: list[bytes]):
+    events = []
+    for frame in frames:
+        result = vad.process(frame)
+        if result.event:
+            events.append(result)
+    return events
+
+
+def test_r1_white_noise_and_dc_offset_never_hit_the_ceiling() -> None:
+    """The现场 fan/ADC bias used to produce a 15 s forced cut."""
+    vad = AdaptiveVAD(Settings())
+
+    assert feed(vad, white_noise_frames(16_000, rms=30)) == []
+    assert not vad.in_speech
+
+    assert feed(vad, dc_frames(16_000, value=25)) == []
+    assert not vad.in_speech
+
+    # A real voice after the noise must still be detected quickly.
+    events = feed(vad, tone_frames(1000) + silence_frames(600))
+    ends = [event for event in events if event.event == "end"]
+    assert len(ends) == 1
+    assert ends[0].reason == "silence"
+    assert ends[0].voiced_ms >= 900
+    assert ends[0].forced is False
+
+
+def test_r1_normal_sentence_ends_well_before_old_ceiling() -> None:
+    vad = AdaptiveVAD(Settings())
+    events = feed(vad, tone_frames(1000) + silence_frames(600))
+    end = next(event for event in events if event.event == "end")
+    assert end.silence_ms == 400
+    assert end.voiced_ms == 1000
+    # 1 s speech + 0.4 s endpoint, nowhere near the 15 s cap.
+    assert len(end.utterance or b"") <= 16000 * 2 * 2
+
+
+def test_forced_cut_is_marked_and_keeps_the_voiced_tail() -> None:
+    vad = AdaptiveVAD(
+        Settings(
+            vad_max_speech_ms=1000,
+            vad_end_ms=3000,
+            vad_slow_end_ms=3000,
+        )
+    )
+    events = feed(vad, tone_frames(1600))
+    ends = [event for event in events if event.event == "end"]
+    assert len(ends) == 1
+    assert ends[0].forced is True
+    assert ends[0].reason == "max_duration"
+    assert ends[0].voiced_ms >= 900
+
+
+def test_interrupted_uplink_can_end_without_a_silence_window() -> None:
+    vad = AdaptiveVAD(Settings())
+    for frame in tone_frames(500):
+        vad.process(frame)
+    assert vad.in_speech
+    result = vad.force_end("interrupted")
+    assert result.event == "end"
+    assert result.reason == "interrupted"
+    assert result.utterance
+    assert not vad.in_speech
+
+
+def test_steady_level_is_rejected_before_the_ceiling() -> None:
+    vad = AdaptiveVAD(Settings(vad_stationary_reject_ms=1000))
+    events = feed(vad, tone_frames(2500))
+    rejects = [event for event in events if event.event == "reject"]
+    assert rejects
+    assert rejects[0].reason == "noise_rejected"
+    assert not vad.in_speech
+
+
+def test_r2_isolated_spikes_do_not_hold_the_detector_open() -> None:
+    vad = AdaptiveVAD(Settings())
+    # Let the noise floor calibrate on low-level room noise first.
+    assert feed(vad, white_noise_frames(2000, rms=20, seed=11)) == []
+
+    spikes: list[bytes] = []
+    for _ in range(40):  # 16 s, which used to hit VAD_MAX_SPEECH_MS
+        spikes.extend(silence_frames(400))
+        spikes.extend(tone_frames(20))
+    spikes.extend(silence_frames(1000))
+
+    assert feed(vad, spikes) == []
+    assert not vad.in_speech
+
+
+def test_r3_short_words_use_effective_voiced_ms() -> None:
+    vad = AdaptiveVAD(Settings())
+    events = feed(vad, tone_frames(120) + silence_frames(1000))
+    assert not [event for event in events if event.event == "end"]
+    rejects = [event for event in events if event.event == "reject"]
+    assert rejects and rejects[0].reason == "noise_rejected"
+    assert rejects[0].voiced_ms == 120
+
+    vad = AdaptiveVAD(Settings())
+    events = feed(vad, tone_frames(180) + silence_frames(1000))
+    ends = [event for event in events if event.event == "end"]
+    assert len(ends) == 1
+    assert ends[0].voiced_ms == 180
+
+
+def test_r3_three_short_segments_merge_into_one_utterance() -> None:
+    vad = AdaptiveVAD(Settings())
+    frames = (
+        tone_frames(160)
+        + silence_frames(20)
+        + tone_frames(160)
+        + silence_frames(20)
+        + tone_frames(160)
+        + silence_frames(1000)
+    )
+    events = feed(vad, frames)
+    ends = [event for event in events if event.event == "end"]
+    assert len(ends) == 1
+    assert ends[0].voiced_ms == 480
+
+
+def test_r3_min_speech_ms_is_not_interpreted_as_frames() -> None:
+    # 1000 ms must reject a 200 ms tone; the old code compared frames/1000.
+    vad = AdaptiveVAD(Settings(vad_min_speech_ms=1000))
+    events = feed(vad, tone_frames(200) + silence_frames(1200))
+    assert not [event for event in events if event.event == "end"]
+    assert any(event.event == "reject" for event in events)
+
+
+def test_short_word_and_incomplete_pause_rules() -> None:
+    settings = Settings()
+    short = decide_end(
+        silence_ms=300,
+        voiced_ms=300,
+        text="你好",
+        sentence_end=False,
+        min_speech_ms=settings.vad_min_speech_ms,
+        short_end_ms=settings.vad_short_end_ms,
+        end_ms=settings.vad_end_ms,
+        slow_end_ms=settings.vad_slow_end_ms,
+        text_assist=True,
+    )
+    assert short.should_end and short.reason == "short_word"
+
+    incomplete = decide_end(
+        silence_ms=400,
+        voiced_ms=500,
+        text="我想",
+        sentence_end=False,
+        min_speech_ms=settings.vad_min_speech_ms,
+        short_end_ms=settings.vad_short_end_ms,
+        end_ms=settings.vad_end_ms,
+        slow_end_ms=settings.vad_slow_end_ms,
+        text_assist=True,
+    )
+    assert not incomplete.should_end
+
+    timeout = decide_end(
+        silence_ms=760,
+        voiced_ms=500,
+        text="我想",
+        sentence_end=False,
+        min_speech_ms=settings.vad_min_speech_ms,
+        short_end_ms=settings.vad_short_end_ms,
+        end_ms=settings.vad_end_ms,
+        slow_end_ms=settings.vad_slow_end_ms,
+        text_assist=True,
+    )
+    assert timeout.should_end and timeout.reason == "silence_slow"
+
+    normal = decide_end(
+        silence_ms=400,
+        voiced_ms=500,
+        text="今天西安天气怎么样",
+        sentence_end=False,
+        min_speech_ms=settings.vad_min_speech_ms,
+        short_end_ms=settings.vad_short_end_ms,
+        end_ms=settings.vad_end_ms,
+        slow_end_ms=settings.vad_slow_end_ms,
+        text_assist=True,
+    )
+    assert normal.should_end and normal.reason == "silence"
+
+
+def test_transcript_helpers() -> None:
+    assert is_short_word("你好。")
+    assert is_short_word("啊")
+    assert not is_short_word("我")
+    assert is_incomplete("我想……")
+    assert is_incomplete("然后")
+    assert is_incomplete("我")
+    assert not is_incomplete("今天西安天气怎么样")

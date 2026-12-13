@@ -1,0 +1,337 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="light">
+<title>Yee · 设备管理</title>
+<style>
+:root{--ink:#132b36;--muted:#587080;--teal:#006c62;--line:#dbe5e8;--bg:#f3f7f8}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.55 "Segoe UI","Microsoft YaHei",sans-serif}
+[hidden]{display:none!important}h1,h2,p,dl,dd{margin:0}h1{font-size:clamp(24px,3vw,30px);line-height:1.3}h2{font-size:18px}
+p,small,dt{color:var(--muted)}small,dt{font-size:13px}button,input,textarea,select{font:inherit;color:inherit;border:1px solid #c7d6db;border-radius:10px;padding:11px 13px;background:white;min-width:0}
+input:not([type=checkbox]),textarea,select{display:block;width:100%;margin-top:6px;font-size:16px}textarea{resize:vertical;min-height:172px}input[type=checkbox]{width:17px;height:17px;accent-color:var(--teal);vertical-align:-3px}
+label{display:block;font-size:14px;font-weight:600}label small{font-weight:400}label input,label select,label textarea{font-weight:400}
+button{font-weight:600;cursor:pointer;transition:background .15s}button:hover{background:#eff8f7}button:disabled{opacity:.55;cursor:default}
+.primary,.primary:hover{background:var(--teal);color:white;border-color:var(--teal)}.primary:hover{background:#00574e}
+:focus-visible{outline:3px solid #35bcaa;outline-offset:2px}.row,.brand,header,.actions{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+.brand{font-size:21px;letter-spacing:.3px;font-weight:700}.brand svg{width:38px;height:38px;color:white;background:#008579;border-radius:12px}
+#gate{min-height:100vh;min-height:100dvh;display:grid;place-items:center;padding:22px;background:radial-gradient(ellipse at 20% 0,#dbf4ed,transparent 54%),var(--bg)}
+.card,#login{background:white;border:1px solid var(--line);border-radius:18px;padding:clamp(18px,3vw,30px)}
+#login{width:min(100%,412px);box-shadow:0 24px 64px #133a4512;display:grid;gap:19px;padding:clamp(24px,4vw,38px)}
+#login h1{margin:10px 0 7px}output{display:block;font-size:14px;color:var(--teal);overflow-wrap:anywhere}
+output:empty{display:none}output.bad{color:#a53120}#app{width:min(1200px,94%);margin:auto;padding:26px 0 48px}
+header{justify-content:space-between;padding-bottom:22px;border-bottom:1px solid var(--line)}header button{background:transparent;font-size:14px;padding:7px 13px}
+.layout{display:grid;grid-template-columns:204px minmax(0,1fr);gap:clamp(18px,4vw,54px);margin-top:30px}
+#app.portal .layout{grid-template-columns:1fr}#app.portal nav{display:none}
+nav{display:grid;gap:6px;align-content:start}nav button{background:transparent;border-color:transparent;text-align:left;color:#526977;padding:12px 16px}
+nav button[aria-current=page]{background:#d8eee9;color:#005d54}nav b{font:600 12px monospace;margin-right:13px;opacity:.7}
+main{min-width:0}.spread{justify-content:space-between}.card,.tiles,#message{margin-top:18px}.tiles{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px}
+.tile{padding:18px 20px;background:white;border:1px solid var(--line);border-radius:15px}.tile strong{display:block;font-size:20px;margin:7px 0;overflow-wrap:anywhere}
+.tile:first-child{background:#103e40;color:white;border-color:transparent}.tile:first-child small{color:#c1e4df}
+.tag{font-size:13px;padding:5px 11px;background:#d8eee9;color:var(--teal);border-radius:20px}.warn{color:#984715;background:#fff0df}
+.grid,dl{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:18px}.grid{margin-top:21px}.all{grid-column:1/-1}
+dl{gap:0 26px;margin-top:10px}dl div{display:flex;align-items:baseline;justify-content:space-between;gap:8px;padding:12px 0;border-bottom:1px solid #eff3f5}
+dt{flex-shrink:0}dd{overflow-wrap:anywhere;text-align:right;font-size:14px;font-variant-numeric:tabular-nums}.actions{margin-top:22px}#message{padding:12px 16px;border-left:3px solid currentColor;background:white}
+.danger{border-color:#eccfc7}.danger h2{color:#a53120}button.danger{background:#a53120;color:white;border-color:#a53120}button.danger:hover{background:#8c2819}
+.card p{font-size:14px;margin-top:7px}#scan{padding:8px 12px}#networks{margin-top:16px}#report{margin-top:12px}
+@media(max-width:840px){.layout{grid-template-columns:1fr;margin-top:12px}nav{grid-template-columns:repeat(4,1fr);gap:2px}nav button{text-align:center;padding:10px 0;font-size:14px}nav b{display:none}#app{padding-top:15px}header{padding-bottom:15px}}
+@media(max-width:620px){.grid,dl{grid-template-columns:1fr}.tiles{grid-template-columns:1fr 1fr;gap:10px}.tile:first-child{grid-column:1/-1}.tile{padding:14px}.tile strong{font-size:17px}.actions button{flex:1}.brand{font-size:18px}#app{width:92%}#title{font-size:22px}#updated{font-size:12px}.card,.tiles{margin-top:14px}.brand svg{width:33px;height:33px}.actions{align-items:stretch}.actions small{flex-basis:100%}}
+</style>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true"><symbol id="wave" viewBox="0 0 40 40"><path d="M8 18v5m6-10v14m6-19v24m6-18v12m6-9v6" stroke="currentColor" stroke-width="3" stroke-linecap="round"/></symbol></svg>
+<div id="gate"><form id="login">
+<div class="brand"><svg aria-hidden="true"><use href="#wave"/></svg>Yee <small>Xmini-C3</small></div>
+<div><h1>登录设备管理</h1><p>使用这台语音助手的管理账号登录</p></div>
+<label>管理账号<input id="user" autocomplete="username" required maxlength="23" value="admin"></label>
+<label>管理密码<input id="password" type="password" autocomplete="current-password" required maxlength="64"></label>
+<output id="loginError" class="bad" role="alert"></output>
+<button class="primary" id="signIn">登录</button>
+<small>仅限可信网络使用，登录在 1 小时后失效。</small>
+</form></div>
+<div id="app" hidden>
+<header><div class="brand"><svg aria-hidden="true"><use href="#wave"/></svg>Yee · 设备管理</div><div class="row"><span class="tag" id="mode"></span><button id="logout">退出</button></div></header>
+<div class="layout"><nav id="tabs" aria-label="设备管理">
+<button id="tab0"><b>01</b>设备状态</button><button id="tab1"><b>02</b>网络配置</button>
+<button id="tab2"><b>03</b>服务连接</button><button id="tab3"><b>04</b>角色音色</button>
+</nav><main>
+<div class="row spread"><h1 id="title">设备状态</h1><small id="updated"></small></div>
+<output id="message" aria-live="polite"></output>
+<section id="page0">
+<div class="tiles">
+<div class="tile"><small>Xmini-C3 · 语音助手</small><strong id="phase"></strong><small id="audio"></small></div>
+<div class="tile"><small>Wi-Fi</small><strong id="wifi"></strong><small id="signal"></small></div>
+<div class="tile"><small>AgentServer</small><strong id="agent"></strong><small id="last"></small></div>
+</div>
+<div class="card"><div class="row spread"><h2>硬件与系统</h2><button id="refresh">刷新状态</button></div><dl id="hardware"></dl></div>
+<div class="card"><h2>对话诊断</h2><dl id="metrics"></dl><p>首帧与首播均从收到识别字幕开始计时。</p></div>
+<div class="card danger"><h2>恢复出厂设置</h2>
+<p>清除本机保存的 Wi-Fi、AgentServer 地址和设备令牌，重启后进入配网热点。AgentServer 上的设备记录不受影响。</p>
+<div class="actions"><button class="danger" id="factory">恢复出厂设置</button><small>此操作不可撤销</small></div>
+</div>
+</section>
+<section id="page1" hidden>
+<form id="network" class="card">
+<div class="row spread"><h2>连接 Wi-Fi</h2><button type="button" id="scan">扫描附近网络</button></div>
+<p>支持 2.4 GHz 加密网络，可手动输入隐藏的网络名称。</p>
+<select id="networks" aria-label="扫描到的网络" hidden></select>
+<div class="grid">
+<label>网络名称<input id="ssid" required maxlength="32" autocomplete="off"></label>
+<label>Wi-Fi 密码<input id="wifiPass" type="password" minlength="8" maxlength="63" autocomplete="new-password"></label>
+</div>
+<p>保存后重启试连。新网络失败时自动尝试旧网络，均不可用时开启配网热点。请按屏幕显示的 IP 重新登录。</p>
+<div class="actions"><button class="primary" id="saveWifi">保存并试连</button><small>保留设备的 Agent 配置</small></div>
+</form></section>
+<section id="page2" hidden>
+<form id="connection" class="card">
+<div class="row spread"><h2>AgentServer</h2><button type="button" id="probe">检测已保存的连接</button></div>
+<output id="report" aria-live="polite"></output>
+<div class="grid">
+<label class="all">服务地址<input id="root" type="url" required maxlength="192" placeholder="https://agent.example.net"></label>
+<label class="all">设备令牌<input id="token" type="password" maxlength="256" autocomplete="new-password"></label>
+<label>本机喇叭音量（0–80）<input id="speaker" type="number" required min="0" max="80"></label>
+<label>实际对话地址<input id="socket" readonly></label>
+<label class="all"><input type="checkbox" id="greeting"> 等待服务端欢迎语，最多等待 3 秒</label>
+<label class="all"><input type="checkbox" id="plain"> 允许 HTTP / WS 明文连接，仅用于隔离的测试网络</label>
+</div>
+<p>建议使用 HTTPS。明文连接会暴露令牌与语音。服务端可能保存识别文本及回复。</p>
+<div class="actions"><button class="primary" id="saveService">保存并重启</button></div>
+</form></section>
+<section id="page3" hidden>
+<div class="card"><div class="row spread"><h2>本机专属 AI 设置</h2><button id="readAi">重新读取</button></div>
+<p id="aiHint">从已绑定的 AgentServer 读取。只保存本次修改的字段，不影响其他设备。</p>
+<form id="ai" hidden>
+<div class="grid">
+<label class="all">角色提示词 <small id="count"></small><textarea id="prompt" rows="7" required placeholder="描述助手的身份、回答风格和偏好"></textarea></label>
+<label>合成音色<select id="voice" required></select></label>
+<label>语速（−500 至 500）<input id="rate" type="number" required min="-500" max="500"></label>
+<label>合成音量（0–100）<input id="volume" type="number" required min="0" max="100"></label>
+<label>大模型名称<input id="model" required maxlength="80" autocomplete="off"></label>
+<label class="all"><input id="thinking" type="checkbox"> 开启模型思考 <small>可能延长回答等待时间</small></label>
+</div>
+<div class="actions"><button class="primary" id="saveAi">应用到此设备</button><small>保存到服务端，下轮对话生效，无需重启</small></div>
+</form></div></section>
+</main></div></div>
+<script>
+'use strict';
+const $=id=>document.getElementById(id);
+const titles=['设备状态','网络配置','服务连接','角色与音色'];
+const tabNames=['view-status','view-network','view-service','view-ai'];
+const phases={READY:'待机',CONNECTING:'正在连接',RECONNECTING:'重新连接',GREETING:'等待欢迎语',LISTENING:'正在聆听',THINKING:'正在思考',BUFFERING:'音频缓冲',SPEAKING:'正在播报',DRAIN:'播放尾段',TAIL:'等待尾音',CLOSED:'会话结束',ERROR:'对话异常'};
+const checks={untested:'尚未检测',running:'正在检测',ready:'服务正常',mock:'模拟模式',offline:'网络未连接',clock:'等待校时',network:'服务无法连接',auth:'令牌无效或已停用',http:'接口异常',format:'响应格式错误',storage:'服务存储异常',unconfigured:'服务配置不完整',too_large:'响应过长'};
+let session='',state=null,timer=0,revision=0,base=null,active=0,loadingAi=false,saving=false,portalMode=false;
+const sessionKey='yee-session';
+function setSession(value=''){
+ session=value;
+ try{value?sessionStorage.setItem(sessionKey,value):sessionStorage.removeItem(sessionKey)}catch(e){}
+}
+try{session=sessionStorage.getItem(sessionKey)||''}catch(e){}
+const text=(id,value)=>{$(id).textContent=value};
+function notice(msg='',bad=false){text('message',msg);$('message').className=bad?'bad':''}
+function reset(reason=''){
+ clearTimeout(timer);revision++;setSession('');state=base=null;loadingAi=saving=false;
+ for(const id of ['network','connection','ai','login'])$(id).reset();
+ $('app').hidden=true;$('gate').hidden=false;$('ai').hidden=true;
+ $('voice').replaceChildren();$('networks').hidden=true;notice();text('loginError',reason);
+ try{history.replaceState(null,'',location.pathname+location.search)}catch(e){}
+}
+function applyPortal(){
+ portalMode=true;
+ $('app').className='portal';$('tabs').hidden=true;$('logout').hidden=true;
+}
+async function api(path,data,auth){
+ const key=session;
+ const headers=auth||{'X-Yee-Session':key};
+ if(data!==undefined)headers['Content-Type']='application/json';
+ const ctl=new AbortController(),timeout=setTimeout(()=>ctl.abort(),15000);
+ try{
+  const r=await fetch('/api/'+path,{method:data===undefined?'GET':'POST',headers,cache:'no-store',
+    signal:ctl.signal,body:data===undefined?undefined:data===null?null:JSON.stringify(data)});
+  if(!auth&&session!==key)throw Error('会话已结束');
+  if(r.status===401){reset('登录已失效，请重新登录');throw Error('请重新登录')}
+  const result=await r.json();
+  if(!r.ok)throw Error(result.error||'操作失败，HTTP '+r.status);
+  return result;
+ }catch(e){if(e.name==='AbortError'||e instanceof TypeError)throw Error('无法连接设备，请检查网络和屏幕 IP');throw e}
+ finally{clearTimeout(timeout)}
+}
+function rows(id,items){
+ const list=$(id);list.replaceChildren();
+ for(const [k,v] of items){
+  const cell=document.createElement('div'),dt=document.createElement('dt'),dd=document.createElement('dd');
+  dt.textContent=k;dd.textContent=v??'—';cell.append(dt,dd);list.append(cell);
+ }
+}
+const kb=n=>n?Math.round(n/1024)+' KiB':'—',ms=n=>n?n+' ms':'—';
+function render(s,initial){
+ state=s;
+ text('mode',s.provisioning?'配网热点':s.online?'局域网':'网络断开');
+ text('updated','更新于 '+new Date().toLocaleTimeString('zh-CN',{hour12:false}));
+ text('phase',s.provisioning?'等待配网':!s.service?'请配置服务':phases[s.phase]||s.phase);
+ text('audio',s.audio?'音频已就绪 · 音量 '+s.volume:'音频未就绪');
+ text('wifi',s.online?s.ssid:'未联网');text('signal',s.online?s.rssi+' dBm · '+s.ip:s.ip||'请检查路由器');
+ const check=s.service?(checks[s.check]||'尚未检测'):'尚未配置';
+ text('agent',check); text('last',s.heartbeat?'上次报到 '+s.checked_ago+' 秒前':s.service?'未确认设备心跳':'请设置连接');
+ text('report',check+(s.http?' · HTTP '+s.http:'')+(s.device_ok?' · 语音'+(s.nls?'已配置':'未配置')+' · 模型'+(s.llm?'已配置':'未配置'):''));
+ $('report').className=s.check==='ready'?'':'bad';
+ rows('hardware',[['设备型号',s.board],['固件版本',s.version],['处理器','ESP32-C3 · '+s.cores+' 核'],['芯片修订版',Math.floor(s.revision/100)+'.'+s.revision%100],
+ ['Flash',s.flash?s.flash/1048576+' MiB':'—'],['ESP-IDF',s.idf],['本机 IP',s.ip||'—'],['MAC 地址',s.mac],
+ ['运行时间',Math.floor(s.uptime_s/3600)+' 小时 '+Math.floor(s.uptime_s/60)%60+' 分钟'],['时间同步',s.clock?'已同步':'等待中'],
+ ['可用 / 最低内存',kb(s.heap)+' / '+kb(s.heap_min)],['最大连续内存',kb(s.largest)],['显示屏','SSD1306 · 128 × 64'],['音频','ES8311 · 16 kHz']]);
+ rows('metrics',[['最近错误',s.failure||'—'],['Wi-Fi 原因码',s.wifi_reason],['对话轮数 / 重试',s.turns+' / '+s.retries],['播放缓存 / 峰值',s.buffered+' / '+s.high_water+' 帧'],
+ ['下行 / 缺序 / CRC',s.frames+' / '+s.gaps+' / '+s.crc],['欠载 / 下行丢帧 / 上行丢帧',s.underruns+' / '+s.down_drops+' / '+s.drops],['首帧 / 首播',ms(s.first_audio_ms)+' / '+ms(s.first_play_ms)],['尾音 / DMA 清理 / 输入增益',s.tail_ms+' ms / '+s.stale+' 帧 / '+s.input_gain_db+' dB'],['Wi-Fi 重试',s.wifi_failures]]);
+ $('tab2').disabled=!s.can_service;$('tab3').disabled=!s.can_service||!s.service;
+ $('probe').disabled=s.busy||s.check==='running'||!s.service;$('scan').disabled=!s.can_net||s.busy;
+ if(initial){
+  $('ssid').value=s.ssid||'';$('wifiPass').placeholder=s.ssid?'网络未变时留空保留原密码':'请输入网络密码';
+  $('root').value=s.root||'';$('speaker').value=s.volume??60;$('greeting').checked=s.greeting??true;
+  $('plain').checked=!!s.allow_http;$('token').placeholder=s.service?'地址未变时留空保留原令牌':'填入设备专属令牌';
+  preview();
+ }
+}
+async function refresh(initial=false){
+ if(!session&&!portalMode)return;
+ clearTimeout(timer);const id=++revision;
+ try{
+  const s=await api('status');
+  if(id!==revision)return;
+  render(s,initial);
+  if(initial){$('app').hidden=false;$('gate').hidden=true;
+   const page=tabNames.indexOf(location.hash.slice(1));
+   openPage(page>=0?page:s.provisioning?1:!s.service&&s.can_service?2:0)}
+ }catch(e){
+  if(initial){reset(e.message);return}
+  text('updated','连接中断，正在重试');
+ }finally{
+  if((session||portalMode)&&id===revision&&!document.hidden&&!saving)
+   timer=setTimeout(()=>refresh(),state?.check==='running'?1000:4000);
+ }
+}
+function openPage(i){
+ if(portalMode)i=1;
+ if($('tab'+i).disabled)i=0;
+ if($('tab'+i).disabled)return;
+ active=i;notice();text('title',portalMode?'首次配网':titles[i]);
+ titles.forEach((_,j)=>{$('page'+j).hidden=j!==i;$('tab'+j).setAttribute('aria-current',i===j?'page':'false')});
+ if(i===3&&!base)readAi();
+ try{ if(location.hash!=='#'+tabNames[i])history.replaceState(null,'','#'+tabNames[i])}catch(e){}
+}
+titles.forEach((_,i)=>$('tab'+i).onclick=()=>openPage(i));
+window.addEventListener('hashchange',()=>{
+ if((!session&&!portalMode)||$('app').hidden)return;
+ const i=tabNames.indexOf(location.hash.slice(1));
+ if(i>=0&&!$('tab'+i).disabled)openPage(i);
+});
+$('login').onsubmit=async e=>{
+ e.preventDefault();$('signIn').disabled=true;text('loginError','');
+ try{
+  const r=await api('login',null,{'X-Yee-User':$('user').value.trim(),'X-Yee-Pass':$('password').value});
+  setSession(r.session);$('password').value='';await refresh(true);
+ }catch(err){text('loginError',err.message)}
+ finally{$('signIn').disabled=false}
+};
+$('logout').onclick=()=>{api('logout',null).catch(()=>{});reset()};
+$('factory').onclick=async()=>{
+ if(!confirm('恢复出厂设置会清除 Wi-Fi 和 AgentServer 配置并重启设备。确定继续吗？'))return;
+ $('factory').disabled=true;notice('正在恢复出厂设置…');
+ try{
+  await api('factory-reset',null);
+  reset('已恢复出厂设置，设备正在重启。请连接设备热点重新配网。');
+ }catch(e){$('factory').disabled=false;notice(e.message,true)}
+};
+$('refresh').onclick=()=>refresh();
+document.addEventListener('visibilitychange',()=>{clearTimeout(timer);if(!document.hidden&&(session||portalMode)&&!saving)refresh()});
+$('scan').onclick=async()=>{
+ $('scan').disabled=true;notice('正在扫描附近网络…');
+ try{
+  const result=await api('networks'),list=$('networks');
+  list.replaceChildren(new Option('请选择附近的网络',''));
+  for(const a of result)list.add(new Option(a.ssid+'  ·  '+a.rssi+' dBm',a.ssid));
+  list.hidden=!result.length;notice(result.length?'':'未发现可用网络，请手动输入网络名称');
+ }catch(e){notice(e.message,true)}
+ finally{$('scan').disabled=false}
+};
+$('networks').onchange=()=>{if($('networks').value)$('ssid').value=$('networks').value};
+function preview(){
+ const root=$('root').value.trim();
+ $('socket').value=root?root.replace(/^http/,'ws').replace(/(?:\/ws)*\/*$/,'')+'/ws':'';
+}
+$('root').oninput=preview;
+$('probe').onclick=async()=>{
+ $('probe').disabled=true;notice();
+ try{await api('check',null);await refresh()}
+ catch(e){notice(e.message,true);$('probe').disabled=false}
+};
+async function save(path,body){
+ if(saving)return;saving=true;clearTimeout(timer);revision++;notice('正在保存…');
+ try{
+  await api(path,body);
+  if(portalMode){
+   $('saveWifi').disabled=true;$('scan').disabled=true;
+   notice('网络配置已保存，设备正在重启并尝试连接。请按屏幕提示操作。');
+   return;
+  }
+  reset(path==='wifi'?'已暂存网络，设备正在重启试连。请按屏幕提示访问新 IP。':'配置已保存，设备正在重启，请稍后重新登录。');
+ }catch(e){saving=false;notice(e.message,true);refresh()}
+}
+$('network').onsubmit=e=>{
+ e.preventDefault();const ssid=$('ssid').value,pass=$('wifiPass').value;
+ if(ssid!==state.ssid&&!pass)return notice('更换网络时请填写密码',true);
+ return save('wifi',{ssid,pass});
+};
+$('connection').onsubmit=e=>{
+ e.preventDefault();const root=$('root').value.trim(),token=$('token').value.trim();
+ if((root!==state.root||!state.service)&&!token)return notice('请为当前服务地址填写设备令牌',true);
+ if(!/^(https|wss):\/\//.test(root)&&!$('plain').checked)return notice('请使用 HTTPS 或 WSS 地址',true);
+ return save('config',{root,token,volume:Number($('speaker').value),greeting:$('greeting').checked,allow_http:$('plain').checked});
+};
+$('prompt').oninput=()=>text('count',Array.from($('prompt').value).length+' / 4000');
+function aiValues(){
+ return {system_prompt:$('prompt').value.trim(),voice:$('voice').value,speech_rate:Number($('rate').value),
+ volume:Number($('volume').value),llm_model:$('model').value.trim(),thinking:$('thinking').checked};
+}
+function changes(){return Object.fromEntries(Object.entries(aiValues()).filter(([k,v])=>v!==base[k]))}
+function displayAi(d){
+ if(!d.ok||d.scope!=='device'||!Array.isArray(d.voices))throw Error('请先升级 AgentServer，并使用独立设备令牌');
+ const voice=$('voice');voice.replaceChildren();
+ for(const v of d.voices)voice.add(new Option(v.name+' · '+v.desc,v.id));
+ $('prompt').value=d.system_prompt;voice.value=d.voice;$('rate').value=d.speech_rate;$('volume').value=d.volume;
+ $('model').value=d.llm_model;$('thinking').checked=!!d.thinking;$('prompt').oninput();
+ base=d;$('ai').hidden=false;
+}
+async function readAi(){
+ if(loadingAi)return;
+ if(base&&Object.keys(changes()).length&&!confirm('放弃未保存的修改，重新读取服务端设置？'))return;
+ loadingAi=true;$('readAi').disabled=true;notice('正在读取此设备的配置…');
+ try{displayAi(await api('agent'));notice()}
+ catch(e){if(active===3)notice(e.message,true)}
+ finally{loadingAi=false;$('readAi').disabled=false}
+}
+$('readAi').onclick=readAi;
+$('ai').onsubmit=async e=>{
+ e.preventDefault();if(!base||loadingAi)return;
+ const patch=changes(),keys=Object.keys(patch);
+ if(!keys.length)return notice('当前没有修改');
+ const v=aiValues();
+ if(!v.system_prompt||Array.from(v.system_prompt).length>4000)return notice('提示词长度应为 1–4000 字',true);
+ loadingAi=true;$('saveAi').disabled=$('readAi').disabled=true;notice('正在核对并保存…');
+ try{
+  const current=await api('agent');
+  if(current.scope!=='device'||keys.some(k=>current[k]!==base[k]))throw Error('服务端配置已变化，请重新读取后再编辑');
+  const saved=await api('agent',patch);
+  if(!saved.ok||keys.some(k=>saved[k]!==patch[k]))throw Error('保存结果不一致，请重新读取核对');
+  base={...base,...patch};notice('此设备的设置已保存，下轮对话生效');
+ }catch(err){notice(err.message,true)}
+ finally{loadingAi=false;$('saveAi').disabled=$('readAi').disabled=false}
+};
+async function boot(){
+ if(session){refresh(true);return}
+ try{
+  const p=await api('portal');
+  if(p.provisioning){applyPortal();await refresh(true)}
+ }catch(e){}
+}
+boot();
+</script>
+</body></html>

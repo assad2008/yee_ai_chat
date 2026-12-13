@@ -1,0 +1,12 @@
+build*/
+out/
+managed_components/
+sdkconfig
+sdkconfig.old
+*.bin
+*.elf
+*.map
+__pycache__/
+.env
+.local/
+components/ui/generated/

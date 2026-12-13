@@ -1,0 +1,142 @@
+#include "ws_client.hpp"
+#include "esp_crt_bundle.h"
+#include "esp_websocket_client.h"
+#include "esp_timer.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+
+namespace yee {
+uint32_t now_ms() { return uint32_t(esp_timer_get_time()/1000); }
+namespace {
+void socket_event(void* arg,esp_event_base_t,int32_t id,void* data) {
+    auto& link=*static_cast<Link*>(arg);
+    Lock lock(link.mutex);
+    auto& call=link.call;
+    if (!call.active()) return;
+    if (id==WEBSOCKET_EVENT_CONNECTED) { link.connected=true; return; }
+    if (id==WEBSOCKET_EVENT_DISCONNECTED || id==WEBSOCKET_EVENT_CLOSED || id==WEBSOCKET_EVENT_ERROR) {
+        link.connected=false;
+        call.fail(call.session.phase()==Phase::Hello?Failure::Connect:Failure::Lost,now_ms());
+        return;
+    }
+    if (id!=WEBSOCKET_EVENT_DATA) return;
+    auto* e=static_cast<esp_websocket_event_data_t*>(data);
+    if (!e || e->data_len<0 || (e->data_len && !e->data_ptr) || e->payload_offset<0 ||
+        e->payload_len<e->data_len || e->payload_offset>e->payload_len-e->data_len) {
+        call.fail(Failure::Protocol,now_ms());
+        return;
+    }
+    if (e->op_code==8) {
+        // A peer close (including policy refusal) must not reopen the microphone.
+        if (e->data_len>=2 && uint8_t(e->data_ptr[0])==3 && uint8_t(e->data_ptr[1])==232)
+            call.cancel();
+        else call.fail(Failure::Connect,now_ms());
+        return;
+    }
+    if (e->op_code>=8) return;
+    const bool end=e->fin && e->payload_offset+e->data_len==e->payload_len;
+    call.receive(e->payload_offset?0:e->op_code,
+        reinterpret_cast<const uint8_t*>(e->data_ptr),e->data_len,end,now_ms());
+}
+} // namespace
+
+void run_socket(Link& link,const std::string& uri,const std::string& headers,bool (*online)()) {
+    auto fail=[&](Failure reason) {
+        Lock lock(link.mutex);
+        link.call.fail(reason,now_ms());
+    };
+    {
+        Lock lock(link.mutex);
+        if (!link.call.active()) return;
+        link.connected=false;
+    }
+    esp_websocket_client_config_t cfg{};
+    cfg.uri=uri.c_str();
+    cfg.headers=headers.c_str();
+    cfg.disable_auto_reconnect=true;
+    cfg.network_timeout_ms=5000;
+    cfg.ping_interval_sec=10;
+    cfg.pingpong_timeout_sec=15;
+    cfg.buffer_size=1536;
+    cfg.task_stack=8192;
+    cfg.task_prio=6;
+    if (uri.rfind("wss://",0)==0) cfg.crt_bundle_attach=esp_crt_bundle_attach;
+    auto client=esp_websocket_client_init(&cfg);
+    if (!client) { fail(Failure::Connect); return; }
+    if (esp_websocket_register_events(client,WEBSOCKET_EVENT_ANY,socket_event,&link)!=ESP_OK ||
+        esp_websocket_client_start(client)!=ESP_OK) {
+        esp_websocket_client_destroy(client);
+        fail(Failure::Connect);
+        return;
+    }
+    bool sent_hello=false;
+    uint16_t sequence=0;
+    uint32_t last_send=0;
+    bool pacing=false;
+    Packet packet;
+    Pcm pcm;
+    for (;;) {
+        if (!online()) { fail(Failure::Offline); break; }
+        bool hello=false,send=false,cancel=false;
+        uint32_t time=0, epoch=0;
+        {
+            Lock lock(link.mutex);
+            auto& call=link.call;
+            call.tick(now_ms());
+            if (!call.active()) break;
+            cancel=call.session.cancel_pending();
+            hello=link.connected && !sent_hello;
+            epoch=call.epoch();
+            // Never burst a backlog of old samples after a slow network write.
+            const auto current=now_ms();
+            if (!call.session.listening()) pacing=false;
+            else if (sent_hello && (!pacing || current-last_send>=kFrameMs-2))
+                send=call.mic.take(pcm,current,time);
+        }
+        if (cancel) {
+            constexpr char message[]=R"({"type":"turn.cancel"})";
+            if (esp_websocket_client_send_text(client,message,sizeof(message)-1,
+                                               pdMS_TO_TICKS(200))!=int(sizeof(message)-1)) {
+                fail(Failure::Lost); break;
+            }
+            {
+                Lock lock(link.mutex);
+                link.call.session.cancel_sent();
+            }
+            continue;
+        }
+        if (hello) {
+            constexpr int n=sizeof(kHello)-1;
+            if (esp_websocket_client_send_text(client,kHello,n,pdMS_TO_TICKS(1000))!=n) {
+                fail(Failure::Connect); break;
+            }
+            sent_hello=true;
+        } else if (send) {
+            encode(packet,pcm,uint16_t(sequence+1),time);
+            {
+                Lock lock(link.mutex);
+                if (link.call.epoch()!=epoch || !link.call.session.listening()) continue;
+            }
+            ++sequence;
+            pacing=true;
+            last_send=now_ms();
+            int n=esp_websocket_client_send_bin(client,reinterpret_cast<const char*>(packet.data()),
+                                               packet.size(),pdMS_TO_TICKS(120));
+            if (n!=int(packet.size())) { fail(Failure::Lost); break; }
+        } else vTaskDelay(pdMS_TO_TICKS(pacing?2:5));
+    }
+    bool interrupted;
+    {
+        Lock lock(link.mutex);
+        interrupted=link.call.interrupted();
+    }
+    if (esp_websocket_client_is_connected(client)) {
+        constexpr char stop[]=R"({"type":"interrupt"})";
+        if (interrupted && sent_hello)
+            esp_websocket_client_send_text(client,stop,sizeof(stop)-1,pdMS_TO_TICKS(100));
+        esp_websocket_client_close(client,pdMS_TO_TICKS(500));
+    }
+    // A new connection is not scheduled until all old callbacks have stopped.
+    esp_websocket_client_destroy(client);
+}
+} // namespace yee

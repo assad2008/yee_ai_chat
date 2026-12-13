@@ -1,0 +1,23 @@
+[Unit]
+Description=BK7258 Self-hosted WebSocket Voice Agent
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=agent
+Group=agent
+WorkingDirectory=/opt/bk7258-wss-agent
+EnvironmentFile=-/opt/bk7258-wss-agent/.env
+ExecStart=/opt/bk7258-wss-agent/.venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8000 --proxy-headers --forwarded-allow-ips=127.0.0.1
+Restart=always
+RestartSec=3
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/opt/bk7258-wss-agent/data
+LimitNOFILE=65536
+
+[Install]
+WantedBy=multi-user.target

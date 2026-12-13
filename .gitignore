@@ -1,0 +1,55 @@
+# 仓库根目录规则
+# YeeC3-Agent/ 与 agent_server/ 下另有各自的 .gitignore，此处补充跨项目内容。
+
+# 密钥与本机配置
+.env
+.env.*
+!.env.example
+
+# 运行时数据与数据库
+/agent_server/data/
+*.db
+*.db-journal
+*.db-wal
+*.sqlite
+*.sqlite3
+received.wav
+reply.wav
+*.log
+*.tmp
+
+# 整片 Flash 备份（含设备凭据，整个目录不提交）
+/firmware-backup/
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# ESP-IDF / CMake 构建产物
+/YeeC3-Agent/build/
+/YeeC3-Agent/build-*/
+/YeeC3-Agent/managed_components/
+/YeeC3-Agent/sdkconfig
+/YeeC3-Agent/sdkconfig.old
+/YeeC3-Agent/components/ui/generated/
+*.elf
+*.map
+
+# 发布包
+/agent_server/dist/
+
+# 编辑器与系统文件
+.idea/
+.vscode/
+*.swp
+*~
+.DS_Store
+Thumbs.db
+desktop.ini

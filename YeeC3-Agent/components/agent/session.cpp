@@ -1,0 +1,283 @@
+#include "session.hpp"
+#include "cJSON.h"
+#include <algorithm>
+#include <cstring>
+#include <memory>
+
+namespace yee {
+#ifndef YEE_TAIL_QUIET_MS
+#define YEE_TAIL_QUIET_MS 120
+#endif
+#ifndef YEE_TAIL_LOUD_MS
+#define YEE_TAIL_LOUD_MS 160
+#endif
+const char* name(Phase phase) {
+    static const char* labels[] = {"READY","CONNECTING","GREETING","LISTENING","THINKING","BUFFERING",
+                                   "SPEAKING","DRAIN","TAIL","CANCEL","CLOSED","ERROR"};
+    return labels[static_cast<unsigned>(phase)];
+}
+
+void Session::start(uint32_t now, bool expect_greeting) {
+    expect_greeting_ = expect_greeting;
+    stop();
+    stats_ = {};
+    played_ms_=0;
+    decoder_.crc_errors=0;
+    timed_=waiting_audio_=waiting_play_=false;
+    prev_ = 0;
+    weather_ = false;
+    question_.clear();
+    reply_.clear();
+    turn_v1_ = text_delta_v1_ = cancel_v1_ = false;
+    cancel_pending_ = false;
+    peak_ = 0;
+    tail_ms_ = YEE_TAIL_QUIET_MS;
+    phase_ = Phase::Hello;
+    last_ = now;
+}
+
+void Session::stop(bool fault) {
+    phase_ = fault ? Phase::Fault : Phase::Closed;
+    decoder_.reset();
+    frames_.clear();
+    opcode_ = 0;
+    used_ = 0;
+    cancel_pending_ = false;
+}
+
+bool Session::request_cancel(uint32_t now) {
+    if (!cancel_v1_ || cancel_pending_) return false;
+    if (phase_==Phase::Idle || phase_==Phase::Hello || phase_==Phase::Greeting ||
+        phase_==Phase::Listen || phase_==Phase::Cancel || phase_==Phase::Closed ||
+        phase_==Phase::Fault) return false;
+    decoder_.reset();
+    frames_.clear();
+    opcode_ = 0;
+    used_ = 0;
+    played_ms_ = 0;
+    timed_ = waiting_audio_ = waiting_play_ = false;
+    question_.clear();
+    reply_.clear();
+    cancel_pending_ = true;
+    phase_ = Phase::Cancel;
+    last_ = now;
+    return true;
+}
+
+static const char* field(const cJSON* root, const char* key) {
+    return cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(root,key));
+}
+Result Session::control(uint32_t now) {
+    text_[used_] = 0;
+    const char* end = nullptr;
+    std::unique_ptr<cJSON,decltype(&cJSON_Delete)> root(
+        cJSON_ParseWithLengthOpts(text_.data(),used_+1,&end,true),cJSON_Delete);
+    if (!root || end != text_.data()+used_ || !cJSON_IsObject(root.get())) return Result::BadControl;
+    const char* type = field(root.get(),"type");
+    if (!type) return Result::BadControl;
+    if (phase_==Phase::Cancel && std::strcmp(type,"turn.cancelled") &&
+        std::strcmp(type,"turn.error")) {
+        // Old audio/subtitle events in flight must not fault the cancel path.
+        last_ = now;
+        return Result::Ok;
+    }
+    if (phase_==Phase::Hello) {
+        auto* code = cJSON_GetObjectItemCaseSensitive(root.get(),"code");
+        if (std::strcmp(type,"hello_response") || !cJSON_IsNumber(code) || code->valuedouble!=200)
+            return Result::BadControl;
+        auto* caps = cJSON_GetObjectItemCaseSensitive(root.get(),"capabilities");
+        if (cJSON_IsArray(caps)) {
+            cJSON* item = nullptr;
+            cJSON_ArrayForEach(item, caps) {
+                const char* capability = cJSON_GetStringValue(item);
+                if (!capability) continue;
+                if (!std::strcmp(capability,"turn_v1")) turn_v1_ = true;
+                else if (!std::strcmp(capability,"text_delta_v1")) text_delta_v1_ = true;
+                else if (!std::strcmp(capability,"cancel_v1")) cancel_v1_ = true;
+            }
+        }
+        bool greeting = expect_greeting_;
+        auto* send_greeting = cJSON_GetObjectItemCaseSensitive(root.get(),"send_greeting");
+        if (cJSON_IsBool(send_greeting)) greeting = cJSON_IsTrue(send_greeting);
+        phase_ = greeting ? Phase::Greeting : Phase::Listen;
+    } else if (!std::strcmp(type,"request_text") || !std::strcmp(type,"reply_text")) {
+        const char* line = field(root.get(),"text");
+        if (!line || phase_==Phase::Play || phase_==Phase::Drain || phase_==Phase::Tail ||
+            frames_.size()!=0) return Result::BadControl;
+        if (!std::strcmp(type,"request_text")) {
+            question_ = line;
+            request_at_=now;
+            timed_=waiting_audio_=waiting_play_=true;
+            stats_.first_audio_ms=stats_.first_play_ms=0;
+            reply_.clear();
+            phase_ = Phase::Thinking;
+        } else {
+            const size_t length = std::strlen(line);
+            reply_.assign(line, length < 4096 ? length : 4096);
+            played_ms_=0;
+            phase_ = Phase::Buffer;
+        }
+    } else if (!std::strcmp(type,"response.text.delta")) {
+        const char* line = field(root.get(),"text");
+        if (!line || phase_==Phase::Hello || phase_==Phase::Idle ||
+            phase_==Phase::Closed || phase_==Phase::Fault) return Result::BadControl;
+        if (phase_==Phase::Thinking || phase_==Phase::Listen) {
+            reply_.clear();
+            played_ms_=0;
+            phase_ = Phase::Buffer;
+        }
+        if (reply_.size() < 4096) {
+            const size_t room = 4096 - reply_.size();
+            const size_t length = std::strlen(line);
+            reply_.append(line, length < room ? length : room);
+        }
+    } else if (!std::strcmp(type,"response.text.done") ||
+               !std::strcmp(type,"turn.state") ||
+               !std::strcmp(type,"turn.done")) {
+        // Subtitle completion, state hints and normal terminal events do not
+        // change playback; the binary stream and response.audio.done remain
+        // the authoritative audio boundary.
+    } else if (!std::strcmp(type,"turn.error")) {
+        frames_.clear();
+        decoder_.reset();
+        played_ms_=0;
+        timed_=waiting_audio_=waiting_play_=false;
+        cancel_pending_=false;
+        question_.clear();
+        reply_.clear();
+        phase_ = Phase::Listen;
+    } else if (!std::strcmp(type,"turn.cancelled")) {
+        frames_.clear();
+        decoder_.reset();
+        played_ms_=0;
+        timed_=waiting_audio_=waiting_play_=false;
+        cancel_pending_=false;
+        question_.clear();
+        reply_.clear();
+        phase_ = Phase::Listen;
+    } else if (!std::strcmp(type,"response.audio.done")) {
+        if (phase_!=Phase::Play && phase_!=Phase::Buffer) return Result::BadControl;
+        if (timed_) ++stats_.turns;
+        timed_=false;
+        tail_ms_ = peak_ >= 6000 ? YEE_TAIL_LOUD_MS : YEE_TAIL_QUIET_MS;
+        phase_ = Phase::Drain;
+    } else if (!std::strcmp(type,"agent.command")) {
+        const char* action = field(root.get(),"action");
+        if (!action) return Result::BadControl;
+        if (!std::strcmp(action,"show_weather") || !std::strcmp(action,"end_session")) {
+            weather_ = !std::strcmp(action,"show_weather");
+            stop();
+        }
+    } else if (std::strcmp(type,"agent.activity")) {
+        return Result::Ok; // pong and unknown optional events are not user activity
+    }
+    last_ = now;
+    return Result::Ok;
+}
+
+bool Session::accept(void* ctx, const Pcm& block, uint16_t seq) {
+    auto& self = *static_cast<Session*>(ctx);
+    auto& stats = self.stats_;
+    for (int16_t sample:block) {
+        const int magnitude=sample<0?-int(sample):int(sample);
+        if (uint32_t(magnitude)>self.peak_) self.peak_=uint32_t(magnitude);
+    }
+    if (self.phase_==Phase::Thinking) self.phase_=Phase::Buffer;
+    if (!self.frames_.push(block)) {
+        // The server aims for a 200-350 ms lead, but Wi-Fi, TLS and task
+        // scheduling can still deliver a burst. Drop the oldest queued frame
+        // instead of ending the whole turn: playback stays at real time and
+        // catches up after the burst. A sustained rate error still shows up
+        // as dropped frames in the status page.
+        ++stats.dropped;
+        self.frames_.drop_oldest();
+        if (!self.frames_.push(block)) return false;
+    }
+    if (stats.received && uint16_t(self.prev_+1)!=seq) ++stats.gaps;
+    self.prev_ = seq;
+    ++stats.received;
+    stats.high_water = std::max(stats.high_water,uint32_t(self.frames_.size()));
+    // The server already keeps ~200-350 ms queued. Waiting for only two
+    // frames saves 40 ms of first-audio latency without risking starvation.
+    if (self.frames_.size()>=2) self.phase_ = Phase::Play;
+    return true;
+}
+
+Result Session::receive(uint8_t op, const uint8_t* data, size_t n, bool end, uint32_t now) {
+    if (op>=8) return Result::Ok; // transport handles ping, pong and close
+    if (phase_==Phase::Idle || phase_==Phase::Closed || phase_==Phase::Fault)
+        return Result::BadControl;
+    Result rc = Result::Ok;
+    if (op!=0) {
+        if (opcode_!=0 || op>2) rc = Result::BadControl;
+        else opcode_=op;
+    }
+    if (rc==Result::Ok && opcode_==1) {
+        if (n>text_.size()-1-used_) rc = Result::Overflow;
+        else {
+            if (n) std::memcpy(text_.data()+used_,data,n);
+            used_ += n;
+            if (end) rc=control(now);
+        }
+    } else if (rc==Result::Ok && opcode_==2 &&
+               (phase_==Phase::Buffer || phase_==Phase::Play || phase_==Phase::Thinking)) {
+        const auto before=stats_.received;
+        rc = decoder_.feed(data,n,end,accept,this);
+        stats_.crc_errors=decoder_.crc_errors;
+        if (waiting_audio_ && stats_.received!=before) {
+            stats_.first_audio_ms=now-request_at_;
+            waiting_audio_=false;
+        }
+        if (n) last_=now;
+    } else if (rc==Result::Ok && opcode_==2 && phase_==Phase::Cancel) {
+        // Frames already in flight from the cancelled turn are discarded until
+        // turn.cancelled establishes the new boundary on this socket.
+        if (n) last_=now;
+    } else rc=Result::BadControl;
+    if (end) { used_=0; opcode_=0; }
+    if (rc!=Result::Ok) stop(true);
+    return rc;
+}
+
+bool Session::playback(Pcm& block, uint32_t now) {
+    if (phase_!=Phase::Play && phase_!=Phase::Drain) return false;
+    if (frames_.pop(block)) {
+        played_ms_+=kFrameMs;
+        if (waiting_play_) {
+            stats_.first_play_ms=now-request_at_;
+            waiting_play_=false;
+        }
+        return true;
+    }
+    if (phase_==Phase::Drain) {
+        phase_=Phase::Tail;
+        last_=now;
+        return false;
+    }
+    ++stats_.underruns;
+    phase_=Phase::Buffer;
+    block.fill(0);
+    return true;
+}
+
+void Session::tick(uint32_t now) {
+    const uint32_t dt=now-last_;
+    switch (phase_) {
+        case Phase::Hello: if (dt>12000) stop(true); break;
+        case Phase::Greeting:
+            if (dt>=3000) { phase_=Phase::Listen; last_=now; }
+            break;
+        case Phase::Listen: if (dt>35000) stop(); break;
+        case Phase::Thinking: if (dt>45000) stop(true); break;
+        case Phase::Cancel: if (dt>5000) stop(true); break;
+        case Phase::Drain: case Phase::Play: case Phase::Buffer:
+            if (dt>5000) stop(true);
+            break;
+        case Phase::Tail:
+            // Dynamic tail: quiet replies need 120 ms, loud ones 160 ms.
+            if (dt>=tail_ms_) { phase_=Phase::Listen; last_=now; }
+            break;
+        default: break;
+    }
+}
+}  // namespace yee

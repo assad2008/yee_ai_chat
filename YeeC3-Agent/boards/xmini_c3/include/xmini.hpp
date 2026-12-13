@@ -1,0 +1,26 @@
+#pragma once
+#include "pcm.hpp"
+#include "driver/i2c_master.h"
+#include "driver/gpio.h"
+#include "sdkconfig.h"
+#if !CONFIG_IDF_TARGET_ESP32C3
+#error This board requires ESP32-C3
+#endif
+namespace xmini {
+constexpr gpio_num_t sda=GPIO_NUM_3, scl=GPIO_NUM_4, boot=GPIO_NUM_9;
+constexpr gpio_num_t mclk=GPIO_NUM_10, bclk=GPIO_NUM_8, lrck=GPIO_NUM_6;
+constexpr gpio_num_t dout=GPIO_NUM_5, din=GPIO_NUM_7, pa=GPIO_NUM_11;
+struct Board {
+    i2c_master_bus_handle_t bus = nullptr;
+    i2c_master_dev_handle_t oled = nullptr;
+    bool codec_present = false;
+    bool pa_allowed = false;
+};
+bool init(Board& board);
+bool key_pressed();
+bool codec_open(const Board& board, int volume);
+bool capture(yee::Pcm& samples);
+bool play(yee::Pcm& samples);
+void speaker(bool on);
+float input_gain_db();
+}  // namespace xmini
