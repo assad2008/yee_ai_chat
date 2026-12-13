@@ -19,6 +19,11 @@ struct Board {
 bool init(Board& board);
 bool key_pressed();
 bool codec_open(const Board& board, int volume);
+// Suspend stops I2S channels and puts ES8311 into its low-power state while
+// keeping the driver handles for a later resume.  resume() reapplies the
+// saved volume and gain.
+bool codec_resume();
+bool codec_suspend();
 bool capture(yee::Pcm& samples);
 bool play(yee::Pcm& samples);
 void speaker(bool on);

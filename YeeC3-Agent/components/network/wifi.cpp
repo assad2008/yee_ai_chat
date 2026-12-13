@@ -18,6 +18,7 @@ static esp_netif_t* sta;
 static EventGroupHandle_t events;
 static esp_timer_handle_t timer;
 static std::atomic<bool> reconnect{false}, ap_client{false};
+static std::atomic<int> current_ps{int(WIFI_PS_NONE)};
 bool portal_connected() { return ap_client.load(); }
 static std::atomic<unsigned> failures{0}, reason{0};
 static void schedule_retry() {
@@ -80,6 +81,23 @@ void network_init() {
     ESP_ERROR_CHECK(esp_event_handler_register(IP_EVENT,ESP_EVENT_ANY_ID,event,nullptr));
     ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_STA));
 }
+bool apply_wifi_ps(WifiPs mode) {
+    const wifi_ps_type_t target=mode==WifiPs::MinModem?WIFI_PS_MIN_MODEM:WIFI_PS_NONE;
+    // set_ps is cheap, but the worker calls this every 20 ms.  Skip the driver
+    // round trip while the requested mode is already the confirmed one.
+    if (current_ps.load()==int(target)) return true;
+    wifi_ps_type_t actual=WIFI_PS_NONE;
+    if (esp_wifi_get_ps(&actual)!=ESP_OK) return false;
+    if (actual!=target) {
+        if (esp_wifi_set_ps(target)!=ESP_OK) return false;
+        if (esp_wifi_get_ps(&actual)!=ESP_OK || actual!=target) return false;
+    }
+    current_ps.store(int(actual));
+    return true;
+}
+WifiPs wifi_ps() {
+    return current_ps.load()==int(WIFI_PS_MIN_MODEM)?WifiPs::MinModem:WifiPs::None;
+}
 unsigned wifi_failures() { return failures.load(); }
 bool retry_exhausted() { return (xEventGroupGetBits(events)&4)!=0; }
 bool online() { return (xEventGroupGetBits(events)&1)!=0; }
@@ -97,6 +115,9 @@ static bool stop_station() {
     if (esp_wifi_stop()!=ESP_OK) return false;
     if (!(xEventGroupWaitBits(events,2,pdTRUE,pdFALSE,pdMS_TO_TICKS(2000))&2)) return false;
     started=false;
+    // A stopped/restarted STA may fall back to its default PS mode.  Force the
+    // next apply_wifi_ps() call to read the driver instead of trusting the cache.
+    current_ps.store(-1);
     return true;
 }
 bool connect(const Settings& cfg) {
@@ -111,10 +132,10 @@ bool connect(const Settings& cfg) {
     if (esp_wifi_set_config(WIFI_IF_STA,&wifi)!=ESP_OK) return false;
     if (esp_wifi_start()!=ESP_OK) return false;
     started=true;
-    // This board runs from USB/mains. Low latency and a steady downlink matter
-    // more than saving power: modem sleep makes the AP hold audio until DTIM
-    // and delivers it in bursts, which can overrun the 800 ms playback FIFO.
-    esp_wifi_set_ps(WIFI_PS_NONE);
+    // Start a conversation at full performance.  The network worker switches
+    // to MIN_MODEM once the link is idle; see apply_wifi_ps().
+    current_ps.store(-1);
+    apply_wifi_ps(WifiPs::None);
     reconnect=true;
     if (esp_wifi_connect()!=ESP_OK) schedule_retry();
     bool ok=xEventGroupWaitBits(events,5,pdFALSE,pdFALSE,pdMS_TO_TICKS(30000))&1;
@@ -137,6 +158,9 @@ void start_ap(const char* ssid, const char* pass) {
     ap.ap.max_connection=1;
     ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_AP,&ap));
     ESP_ERROR_CHECK(esp_wifi_start());
+    // AP provisioning is interactive; keep the STA awake for fast page loads.
+    current_ps.store(-1);
+    apply_wifi_ps(WifiPs::None);
 }
 unsigned wifi_reason() { return reason.load(); }
 int wifi_signal() {

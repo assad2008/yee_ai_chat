@@ -167,7 +167,10 @@ static esp_err_t status(httpd_req_t* r) {
     flag("online",online());
     flag("clock",std::time(nullptr)>=1700000000);
     flag("audio",d.ready);
+    flag("audio_open",d.audio_open);
+    flag("audio_fault",d.audio_fault);
     num("rssi",wifi_signal());
+    str("wifi_ps",wifi_ps()==WifiPs::MinModem?"min_modem":"none");
     num("wifi_reason",wifi_reason());
     num("heap",esp_get_free_heap_size());
     num("heap_min",esp_get_minimum_free_heap_size());

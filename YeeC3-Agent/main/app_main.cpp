@@ -7,6 +7,9 @@
 #include "esp_random.h"
 #include "esp_system.h"
 #include "esp_timer.h"
+#include "esp_pm.h"
+#include "esp_sleep.h"
+#include "driver/gpio.h"
 #include "nvs_flash.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -21,6 +24,61 @@ using ui::View;
 uint32_t now_ms() { return uint32_t(esp_timer_get_time()/1000); }
 void wait_ms(unsigned ms) { vTaskDelay(pdMS_TO_TICKS(ms)); }
 bool configured=false;
+
+// Display policy: desktop clock.  Dim after 60 s and keep the clock visible;
+// auto-off is intentionally disabled so the device can double as a clock.
+constexpr uint32_t kDimAfterMs=60000;
+uint32_t active_at=0;
+Failure last_error=Failure::None;
+
+void wake_display(uint32_t now) {
+    active_at=now;
+}
+
+TaskHandle_t ui_task=nullptr;
+bool key_wake=false;
+volatile bool key_pending=false;
+volatile uint32_t key_at=0;
+void IRAM_ATTR key_isr(void*) {
+    // Keep a held BOOT from producing a low-level interrupt storm.  The main
+    // task re-arms the pin after the release is handled.
+    key_at=now_ms();
+    key_pending=true;
+    gpio_intr_disable(xmini::boot);
+    BaseType_t higher=pdFALSE;
+    if (ui_task) vTaskNotifyGiveFromISR(ui_task,&higher);
+    if (higher) portYIELD_FROM_ISR();
+}
+bool install_key_wake() {
+    esp_err_t err=gpio_install_isr_service(0);
+    if (err!=ESP_OK && err!=ESP_ERR_INVALID_STATE) return false;
+    if (gpio_isr_handler_add(xmini::boot,key_isr,nullptr)!=ESP_OK) return false;
+    if (gpio_wakeup_enable(xmini::boot,GPIO_INTR_LOW_LEVEL)!=ESP_OK) return false;
+    if (esp_sleep_enable_gpio_wakeup()!=ESP_OK) return false;
+    return true;
+}
+void rearm_key() {
+    if (!key_wake) return;
+    gpio_wakeup_enable(xmini::boot,GPIO_INTR_LOW_LEVEL);
+    gpio_intr_enable(xmini::boot);
+}
+void power_init(bool wake_ok) {
+    esp_pm_config_t cfg{};
+    cfg.max_freq_mhz=160;
+    cfg.min_freq_mhz=40;
+    cfg.light_sleep_enable=wake_ok;
+    esp_err_t err=esp_pm_configure(&cfg);
+    if (err!=ESP_OK) {
+        cfg.min_freq_mhz=80;
+        err=esp_pm_configure(&cfg);
+    }
+    if (err!=ESP_OK) {
+        cfg.light_sleep_enable=false;
+        err=esp_pm_configure(&cfg);
+    }
+    ESP_LOGI("power","pm=%s min=%d light_sleep=%d",esp_err_to_name(err),
+             int(cfg.min_freq_mhz),int(cfg.light_sleep_enable));
+}
 
 void show(View view) {
     ui::Screen s;
@@ -86,8 +144,20 @@ void home(uint32_t now,bool show_device,int volume) {
     static uint8_t level=0;
     snapshot(voice);
     const auto& d=voice.state;
+    const bool session=d.pending ||
+        (d.phase!=Phase::Idle && d.phase!=Phase::Closed && d.phase!=Phase::Fault);
+    const bool online_now=online();
+    const Failure effective=!online_now?Failure::Offline:
+        !d.ready?(configured?Failure::Codec:Failure::Setup):d.error;
+    // A new fault resets the idle timer so the reason is readable; the panel
+    // itself is never blanked in this profile.
+    if (effective!=last_error) {
+        if (effective!=Failure::None) wake_display(now);
+        last_error=effective;
+    }
+    if (session) wake_display(now);
     ui::Screen s;
-    s.online=online();
+    s.online=online_now;
     s.view=ui::choose_view(d,s.online,show_device);
     s.now=now;
     if (s.view!=previous) {
@@ -96,10 +166,10 @@ void home(uint32_t now,bool show_device,int volume) {
         level=0;
     }
     s.elapsed=now-since;
-    s.dim=s.view==View::Clock && s.elapsed>=60000;
+    s.dim=!session && !show_device && now-active_at>=kDimAfterMs;
     s.repeat=d.repeat;
     s.volume=uint8_t(volume);
-    s.error=!s.online?Failure::Offline:!d.ready?(configured?Failure::Codec:Failure::Setup):d.error;
+    s.error=effective;
     s.played_ms=voice.played_ms;
     s.buffering=d.phase==Phase::Buffer;
     s.caption=voice.caption;
@@ -152,6 +222,9 @@ extern "C" void app_main() {
     network_init();
     if (!serve(diagnostics,request_check,set_maintenance)) { show(View::WebError); return; }
     if (boot_shortcut()) portal();
+    ui_task=xTaskGetCurrentTaskHandle();
+    key_wake=install_key_wake();
+    power_init(key_wake);
 
     Settings cfg;
     bool ready=false;
@@ -180,6 +253,7 @@ extern "C" void app_main() {
     }
     uint32_t show_since=now_ms(),show_for=0,down_at=0,down_at_network=0,paint=now_ms()-500;
     bool down=false;
+    active_at=now_ms();
     for (;;) {
         if (restart_requested()) { wait_ms(500); esp_restart(); }
         const auto now=now_ms();
@@ -191,8 +265,43 @@ extern "C" void app_main() {
                 portal();
             }
         }
+        if (key_pending) {
+            key_pending=false;
+            const uint32_t at=key_at;
+            if (xmini::key_pressed()) {
+                if (!down) {
+                    down=true;
+                    down_at=at;
+                    wake_display(now);
+                    paint=now-200;
+                    if (key_wake) gpio_intr_disable(xmini::boot);
+                }
+            } else if (!down) {
+                // The tap finished while the task was waking from light sleep.
+                // Reconstruct the press duration from the ISR timestamp.
+                wake_display(now);
+                const auto held=now-at;
+                if (held>=1000) {
+                    show_since=now;
+                    show_for=60000;
+                } else if (held>=35 && sound) {
+                    show_for=0;
+                    toggle_voice();
+                }
+                rearm_key();
+                paint=now-200;
+            }
+        }
         if (xmini::key_pressed()) {
-            if (!down) { down=true; down_at=now; }
+            if (!down) {
+                down=true;
+                down_at=now;
+                // Any physical press wakes the panel immediately, including
+                // while a session is already running.
+                wake_display(now);
+                paint=now-200;
+                if (key_wake) gpio_intr_disable(xmini::boot);
+            }
             if (now-down_at>=3000) {
                 stop_voice();
                 wait_ms(150);
@@ -200,16 +309,32 @@ extern "C" void app_main() {
             }
         } else if (down) {
             down=false;
+            rearm_key();
             const auto held=now-down_at;
-            if (held>=1000) { show_since=now; show_for=60000; }
-            else if (held>=35 && sound) { show_for=0; toggle_voice(); }
+            if (held>=1000) {
+                wake_display(now);
+                show_since=now;
+                show_for=60000;
+            } else if (held>=35 && sound) {
+                wake_display(now);
+                show_for=0;
+                toggle_voice();
+            }
             paint=now-200;
         }
         if (now-paint>=200) {
-            if (now-show_since>=show_for) show_for=0;
+            if (show_for && now-show_since>=show_for) {
+                // The device page gets its full minute; the same interaction
+                // timestamp then makes it dim immediately instead of blanking.
+                show_for=0;
+            }
             home(now,show_for!=0,cfg.volume);
             paint=now;
         }
-        wait_ms(15);
+        uint32_t wait=200;
+        if (down) wait=15;
+        else if (show_for) wait=200;
+        else if (now-active_at>=kDimAfterMs) wait=1000;
+        ulTaskNotifyTake(pdTRUE,pdMS_TO_TICKS(wait));
     }
 }

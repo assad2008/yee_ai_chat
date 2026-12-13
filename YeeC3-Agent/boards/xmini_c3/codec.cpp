@@ -8,12 +8,50 @@ namespace xmini {
 #define YEE_INPUT_GAIN_DB 30
 #endif
 static esp_codec_dev_handle_t dev=nullptr;
-static bool enabled=false;
+static i2s_chan_handle_t tx=nullptr,rx=nullptr;
+static int saved_volume=60;
+static bool initialized=false,enabled=false,pa_ready=false;
+
+static bool codec_format(esp_codec_dev_sample_info_t& fmt) {
+    fmt.bits_per_sample=16;
+    fmt.channel=1;
+    fmt.sample_rate=yee::kRate;
+    return true;
+}
+
+bool codec_resume() {
+    if (!initialized || !dev) return false;
+    if (enabled) return true;
+    esp_codec_dev_sample_info_t fmt{};
+    codec_format(fmt);
+    if (esp_codec_dev_open(dev,&fmt)!=ESP_CODEC_DEV_OK) return false;
+    if (esp_codec_dev_set_out_vol(dev,saved_volume)!=ESP_CODEC_DEV_OK ||
+        esp_codec_dev_set_in_gain(dev,float(YEE_INPUT_GAIN_DB))!=ESP_CODEC_DEV_OK) {
+        esp_codec_dev_close(dev);
+        return false;
+    }
+    enabled=true;
+    return true;
+}
+
+bool codec_suspend() {
+    if (!initialized || !dev || !enabled) return true;
+    speaker(false);
+    if (esp_codec_dev_close(dev)!=ESP_CODEC_DEV_OK) return false;
+    enabled=false;
+    return true;
+}
 
 bool codec_open(const Board& board, int volume) {
     if (!board.codec_present || !board.pa_allowed || volume<0 || volume>80) return false;
     if (gpio_set_level(pa,0)!=ESP_OK || gpio_set_direction(pa,GPIO_MODE_OUTPUT)!=ESP_OK) return false;
-    i2s_chan_handle_t tx=nullptr, rx=nullptr;
+    pa_ready=true;
+    if (initialized) {
+        saved_volume=volume;
+        if (enabled) return esp_codec_dev_set_out_vol(dev,volume)==ESP_CODEC_DEV_OK;
+        return codec_resume();
+    }
+
     i2s_chan_config_t chan=I2S_CHANNEL_DEFAULT_CONFIG(I2S_NUM_0,I2S_ROLE_MASTER);
     chan.dma_desc_num=6;
     chan.dma_frame_num=160;
@@ -27,8 +65,19 @@ bool codec_open(const Board& board, int volume) {
     cfg.gpio_cfg.ws=lrck;
     cfg.gpio_cfg.dout=dout;
     cfg.gpio_cfg.din=din;
-    if (i2s_channel_init_std_mode(tx,&cfg)!=ESP_OK || i2s_channel_init_std_mode(rx,&cfg)!=ESP_OK ||
-        i2s_channel_enable(tx)!=ESP_OK || i2s_channel_enable(rx)!=ESP_OK) return false;
+    if (i2s_channel_init_std_mode(tx,&cfg)!=ESP_OK ||
+        i2s_channel_init_std_mode(rx,&cfg)!=ESP_OK) {
+        if (tx) i2s_del_channel(tx);
+        if (rx) i2s_del_channel(rx);
+        tx=rx=nullptr;
+        return false;
+    }
+    if (i2s_channel_enable(tx)!=ESP_OK || i2s_channel_enable(rx)!=ESP_OK) {
+        i2s_del_channel(tx);
+        i2s_del_channel(rx);
+        tx=rx=nullptr;
+        return false;
+    }
 
     audio_codec_i2s_cfg_t data_cfg{};
     data_cfg.port=I2S_NUM_0;
@@ -53,16 +102,18 @@ bool codec_open(const Board& board, int volume) {
     device.data_if=audio_codec_new_i2s_data(&data_cfg);
     if (!device.codec_if || !device.data_if) return false;
     dev=esp_codec_dev_new(&device);
-    esp_codec_dev_sample_info_t fmt{};
-    fmt.bits_per_sample=16;
-    fmt.channel=1;
-    fmt.sample_rate=yee::kRate;
-    if (!dev || esp_codec_dev_open(dev,&fmt)!=ESP_CODEC_DEV_OK ||
-        esp_codec_dev_set_out_vol(dev,volume)!=ESP_CODEC_DEV_OK ||
-        esp_codec_dev_set_in_gain(dev,float(YEE_INPUT_GAIN_DB))!=ESP_CODEC_DEV_OK) return false;
-    enabled=true;
+    if (!dev) return false;
+    initialized=true;
+    saved_volume=volume;
+    if (!codec_resume()) {
+        esp_codec_dev_delete(dev);
+        dev=nullptr;
+        initialized=false;
+        return false;
+    }
     return true;
 }
+
 bool capture(yee::Pcm& samples) {
     return enabled && esp_codec_dev_read(dev,samples.data(),sizeof(samples))==ESP_CODEC_DEV_OK;
 }
@@ -70,7 +121,8 @@ bool play(yee::Pcm& samples) {
     return enabled && esp_codec_dev_write(dev,samples.data(),sizeof(samples))==ESP_CODEC_DEV_OK;
 }
 void speaker(bool on) {
-    if (enabled) gpio_set_level(pa,on?1:0);
+    // A suspended codec is still a valid reason to force the external PA low.
+    if (pa_ready) gpio_set_level(pa,on && enabled ?1:0);
 }
 float input_gain_db() { return float(YEE_INPUT_GAIN_DB); }
 }  // namespace xmini

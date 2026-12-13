@@ -8,6 +8,7 @@ using namespace yee;
 struct SimulatedPanel {
     ui::Frame ram{};
     unsigned page=0, writes=0, commands=0, contrast=0;
+    bool on=true;
     bool fail_next=false;
 };
 int i2c_master_transmit(SimulatedPanel* p,const uint8_t* data,size_t size,int) {
@@ -18,6 +19,10 @@ int i2c_master_transmit(SimulatedPanel* p,const uint8_t* data,size_t size,int) {
             CHECK(data[1]>=0xb0 && data[1]<=0xb7);
             p->page=data[1]-0xb0;
         } else if (size==3 && data[1]==0x81) p->contrast=data[2];
+        else if (size==2) {
+            if (data[1]==0xae) p->on=false;
+            else if (data[1]==0xaf) p->on=true;
+        }
     } else {
         CHECK(data[0]==0x40 && size==129);
         std::memcpy(p->ram.data()+128*p->page,data+1,128);
@@ -54,5 +59,18 @@ int main() {
     present(s);
     ui::render(expected,s);
     CHECK(panel.writes==before+8 && panel.ram==expected);
-    std::puts("PASS simulated OLED: addressing, page diff, dim/wake and failed transfer recovery");
+    CHECK(display_on());
+    CHECK(display_power(false));
+    CHECK(!panel.on);
+    const auto off_writes=panel.writes,off_commands=panel.commands;
+    present(s);
+    CHECK(panel.writes==off_writes && panel.commands==off_commands && !panel.on);
+    CHECK(display_power(true));
+    CHECK(panel.on && display_on() && panel.contrast==0x80);
+    const auto on_writes=panel.writes;
+    present(s);
+    CHECK(panel.writes==on_writes+8);
+    panel.fail_next=true;
+    CHECK(!display_power(false) && panel.on && display_on());
+    std::puts("PASS simulated OLED: addressing, page diff, dim/wake, display-off and failed transfer recovery");
 }
