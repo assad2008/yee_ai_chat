@@ -77,8 +77,8 @@ int main(int argc,char** argv) {
         s.hour=i;
         for (unsigned j=0;j<60;++j) { s.minute=j; s.view=View::Clock; render(frame,s); }
     }
-    for (auto v:{View::Join,View::Trial,View::Rollback,View::StorageError,View::WebError,
-                 View::Saved,View::Check,View::Connect,View::Greeting}) {
+    for (auto v:{View::Join,View::Trial,View::Rollback,View::NoNetwork,View::StorageError,
+                 View::WebError,View::Saved,View::Check,View::Connect,View::Greeting}) {
         s.view=v; render(frame,s); CHECK(frame!=Frame{});
     }
     std::printf("PASS OLED 128x64, 1440 clock values, state priority, UTF-8 layout, level, Chinese=%d\n",has_font());

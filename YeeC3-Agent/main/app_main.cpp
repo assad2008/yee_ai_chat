@@ -135,6 +135,31 @@ bool boot_shortcut() {
     }
     return false;
 }
+// Saved Wi-Fi failed to connect: keep the reason on screen and wait for a
+// short press instead of dropping straight into the AP provisioning portal.
+void await_setup() {
+    uint32_t down_at=0, paint=0;
+    bool down=false;
+    for (;;) {
+        const uint32_t now=now_ms();
+        // Repaint periodically so the status animation runs and a transient
+        // display transfer failure is retried.
+        if (now-paint>=500) {
+            show(View::NoNetwork);
+            paint=now;
+        }
+        if (xmini::key_pressed()) {
+            if (!down) {
+                down=true;
+                down_at=now;
+            }
+        } else if (down) {
+            down=false;
+            if (now-down_at>=35) return;
+        }
+        wait_ms(15);
+    }
+}
 
 void home(uint32_t now,bool show_device,int volume) {
     static VoiceDisplay voice;
@@ -221,17 +246,26 @@ extern "C" void app_main() {
     tzset();
     network_init();
     if (!serve(diagnostics,request_check,set_maintenance)) { show(View::WebError); return; }
-    if (boot_shortcut()) portal();
+
+    // Load saved credentials before drawing anything: a configured device must
+    // go straight to "connecting", never show the press-for-setup welcome page.
+    Settings cfg,pending_cfg,saved_cfg;
+    const bool retry_network=load("pending",pending_cfg);
+    const bool saved_network=load("active",saved_cfg);
+    if (!retry_network && !saved_network) {
+        boot_shortcut();
+        portal();
+    }
     ui_task=xTaskGetCurrentTaskHandle();
     key_wake=install_key_wake();
     power_init(key_wake);
 
-    Settings cfg;
     bool ready=false;
-    if (load("pending",cfg)) {
+    if (retry_network) {
         show(View::Trial);
         // Consume this one-shot trial before touching Wi-Fi. Power loss restores active.
         if (!discard()) { show(View::StorageError); return; }
+        cfg=pending_cfg;
         ready=connect(cfg);
         if (ready) {
             if (!promote(cfg)) { show(View::StorageError); return; }
@@ -240,11 +274,17 @@ extern "C" void app_main() {
             wait_ms(1200);
         }
     }
-    if (!ready && load("active",cfg)) {
+    if (!ready && saved_network) {
         show(View::Join);
+        cfg=saved_cfg;
         ready=connect(cfg);
     }
-    if (!ready) portal();
+    if (!ready) {
+        // Wi-Fi or the connection test failed.  Prompt for provisioning and
+        // only start the hotspot after the user short-presses BOOT.
+        await_setup();
+        portal();
+    }
     configured=service_ready(cfg);
     bool sound=false;
     if (configured) {

@@ -7,7 +7,7 @@
 namespace yee::ui {
 using Frame=std::array<uint8_t,128*8>;
 enum class View {
-    Boot, Join, Trial, Rollback, StorageError, WebError, Hotspot, Setup, Saved,
+    Boot, Join, Trial, Rollback, NoNetwork, StorageError, WebError, Hotspot, Setup, Saved,
     Clock, Device, AgentSetup, Check, Connect, Greeting, Retry, Listen, Think, Answer, Error
 };
 struct Screen {

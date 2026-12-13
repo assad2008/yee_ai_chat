@@ -363,9 +363,10 @@ struct Canvas {
         }
         switch (s.view) {
             case View::Boot: title("你好","HELLO");foot("短按配网","PRESS FOR SETUP");break;
-            case View::Join: title("正在联网","JOIN WI-FI");foot("请稍候","PLEASE WAIT");break;
+            case View::Join: title("正在连接网络","CONNECTING");foot("请稍候","PLEASE WAIT");break;
             case View::Trial: title("测试网络","TEST WI-FI");foot("正在获取地址","GETTING IP");break;
             case View::Rollback: title("联网失败","WI-FI ERROR");foot("恢复原配置","ROLL BACK");break;
+            case View::NoNetwork: title("网络连接失败","NO NETWORK");foot("短按配网","PRESS FOR SETUP");break;
             case View::StorageError: title("存储异常","NVS ERROR");foot("检查存储空间","CHECK FLASH");break;
             case View::WebError: title("启动失败","WEB ERROR");foot("管理页异常","WEB UNAVAILABLE");break;
             case View::Saved: title("已暂存","SAVED");foot("即将重启试连","RESTARTING");break;
