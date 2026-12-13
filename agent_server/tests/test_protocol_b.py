@@ -124,14 +124,25 @@ def test_sentence_splitter_keeps_numbers_and_starts_early() -> None:
     assert splitter.flush() is None
 
 
-def test_tool_routing_keeps_tools_only_for_tool_like_requests() -> None:
-    from app.agent.router import needs_tools
+def test_direct_tool_routing_maps_unambiguous_requests() -> None:
+    from app.agent.router import route_tool
 
-    assert needs_tools("今天天气怎么样")
-    assert needs_tools("帮我查一下恐龙")
-    assert needs_tools("一加一等于几")
-    assert not needs_tools("讲个恐龙故事")
-    assert not needs_tools("你好小艾")
+    assert route_tool("今天天气怎么样") == ("get_weather", {"days": 1})
+    assert route_tool("北京明天会下雨吗") == ("get_weather", {"city": "北京", "days": 2})
+    assert route_tool("帮我查一下恐龙") == ("web_search", {"query": "恐龙"})
+    assert route_tool("一加一等于几") == ("calculate", {"expression": "1+1"})
+    assert route_tool("现在几点") == ("get_current_datetime", {})
+    assert route_tool("今天农历几号") == ("get_lunar_date", {"date": "今天"})
+    assert route_tool("今年冬至是哪天") == ("get_solar_term", {"name": "冬至"})
+    # Cities outside the alias table go back to the model, which can still
+    # pass an arbitrary city name to the weather service.
+    assert route_tool("张家界天气") is None
+    assert route_tool("预警是什么意思") is None
+    assert route_tool("讲个恐龙故事") is None
+    assert route_tool("你好小艾") is None
+    assert route_tool("帮我打开客厅的灯") is None
+    # A disabled tool is not called directly; the model path handles it.
+    assert route_tool("今天天气怎么样", available={"get_current_datetime"}) is None
 
 
 def test_new_client_gets_text_and_audio_before_full_answer() -> None:

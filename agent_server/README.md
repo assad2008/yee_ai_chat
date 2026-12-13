@@ -421,9 +421,11 @@ python -m app.cli reset-password --username admin
 说明：
 
 - `AGENT_TOOLS=1` 开启（默认），`AGENT_TOOLS=0` 关闭。
+- `AGENT_TOOL_ROUTING=1`（默认）时，高置信请求不再让模型先选工具：路由表命中后服务端直接执行对应工具，模型只负责组织口语回答，少一轮 LLM 请求。可直连的是时间/日期、农历、节气、节假日、天气、空气质量、生活指数、天气预警、算术和联网搜索，参数由文本（城市名、年份、表达式、搜索词）推导。命中但无法唯一确定工具（如“打开”“播放”“时间过得真快”），或完全没有命中时，仍把完整工具列表交给模型自己判断。
+- 路由只做“直连或交给模型”，不猜参数：城市不在内置表、表达式无法安全转换、搜索关键词为空的请求都会退回模型路径。工具报错时同样退回模型，避免把错误结果念给用户。
 - 一次用户语音可能需要多轮 LLM 请求（工具调用 + 最终回答）。
   `AGENT_TOOL_MAX_ROUNDS=3` 控制最多请求几次，最后一轮会强制 `tool_choice=none`
-  直接回答，避免无限调用工具。
+  直接回答，避免无限调用工具。直连路径只需要一次组织回答的请求。
 - `calculate` 使用 AST 白名单求值，不会执行任意代码；支持四则运算、乘方、开方、三角函数（弧度）、对数、阶乘等，单位换算支持长度、重量、温度、面积、体积、速度、时间、数据量和压力，并接受中文单位名（公里、斤、摄氏度、GB 等）。
 - `get_solar_term` 用天文公式计算 1900–2100 年的二十四节气（UTC+8，误差约几分钟）；不传年份时额外返回今天所处节气和下一个节气。
 - `get_holiday` 内置国务院 2026–2027 年节假日和调休安排，支持按年份或日期查询；数据是静态表，每年通知发布后需要更新 `app/knowledge/cn_holidays.py`。
@@ -709,12 +711,12 @@ OTA 包：`build/beken_genie/bk7258/encrypt/app_pack.rbl`。
 | `TTS_FIRST_AUDIO_TIMEOUT_S` | 1.5 | 首块语音超过该时间未到则结束本轮并保留文字 |
 | `VOICE_PREFETCH` | 1 | 语音会话使用模型流式响应并提前合成首句，设为 0 后等待完整模型回答再开始合成 |
 | `VOICE_STREAM_REPLY` | 1 | 阶段 B：新协议客户端按首句增量字幕和 PCM 提前播放；0 恢复完整文本路径 |
-| `AGENT_TOOL_ROUTING` | 1 | 普通聊天/故事不挂工具，允许首句提前播放；天气、搜索、计算等仍走工具路径 |
+| `AGENT_TOOL_ROUTING` | 1 | 高置信请求由服务端直连对应工具（天气、搜索、计算、时间等），模型只组织回答；其余请求挂工具由模型判断。0 = 全部交模型判断 |
 | `VOICE_TRACE` | 1 | 每轮语音在 INFO 日志打印 `VOICE_TRACE` 汇总和相对首帧的完整时间线；0 关闭 |
 | `NLS_ASR_STREAMING` | 1 | 说话时持续送入实时识别，断句后只等待最终结果；失败自动回退一次 REST 识别 |
 | `NLS_ASR_SILENCE_MS` | 1000 | 识别服务的内部断句静音；本地 `VAD_END_MS` 仍负责实际断句 |
 | `NLS_ASR_WS_URL` | 地域推导 | 实时识别 WebSocket 地址，一般无需填写 |
-| `NLS_TTS_STREAMING` | 1 | 使用 FlowingSpeechSynthesizer 流式合成，首帧约 250 ms；失败自动回退 REST |
+| `NLS_TTS_STREAMING` | 1 | 使用 FlowingSpeechSynthesizer 流式合成，首帧约 250 ms；设为 0 改用 REST（两者不自动互切） |
 | `NLS_TTS_WS_URL` | 地域推导 | 流式合成 WebSocket 地址，一般无需填写 |
 | `VAD_MAX_SPEECH_MS` | 15000 | 单段最长 |
 | `MOCK_PIPELINE` | 0 | 1 = 本地假 ASR/LLM/TTS |
@@ -736,7 +738,7 @@ OTA 包：`build/beken_genie/bk7258/encrypt/app_pack.rbl`。
 - **自适应断句（阶段 A）。** `VAD_PROVIDER=adaptive` 时，每帧先去除直流再计算 RMS、峰值和削波；用冷启动 300 ms 与近 3 秒低分位数估计环境底噪，起音阈值高于保持阈值。持续风扇、白噪声或直流偏移不会再被当成 15 秒长句。预录扩大到 300 ms，有效发声按毫秒累计，120 ms 的敲击会被拒绝，180 ms 的“嗯/好”可以提交。普通句静音 400 ms 收尾，明确短词 300 ms，未完句保护 760 ms；保护到期仍会收尾。管理后台「提示词与工具 → 断句与收尾」可调全局值，设备 API 支持单设备覆盖，均从下一轮聆听生效。`VAD_PROVIDER=energy` 保留旧均方阈值语义，可单独回退。可选安装 `webrtcvad` 增加人声证据；未安装时自动降级为能量+底噪，`/healthz` 的 `voice.vad_webrtcvad` 会显示 `false`。
 - **实时识别。** `NLS_ASR_STREAMING=1` 时，说话期间把 20 ms 音频持续送入 NLS `SpeechTranscriber`；本地 VAD 仍负责起音、打断和断句。断句后只发送 `StopTranscription` 并等待最终句（实测约 180–250 ms），不再把整段录音重新上传（约 450–500 ms）。`NLS_ASR_SILENCE_MS=1000` 防止识别服务在句中短停时提前切句；实际断句仍由本地 VAD 决定。断句后发送队列排空最多等 300 ms、最终句最多等 800 ms，发送任务已退出时不会卡在 `queue.join()`；失败自动回退一次 REST 识别（1.8 秒预算）。`NLS_ASR_INTERMEDIATE=1` 时可用中间文字辅助短词和未完句判断，默认关闭。
 - **轮次隔离。** 断句提交后暂停接收旧板上传，残帧计入 `isolated_frames`，不会生成虚假第二轮。旧 TTS/ASR 关闭放到后台，新一句不必等旧连接清理完；播放结束立即重新开放上行。每轮携带自己的 `turn` 状态，旧回调只能释放自己的句柄。说话中上行突然中断超过 `VAD_STALL_TIMEOUT_S`（默认 2 秒）会标记 `interrupted` 并强制收尾，不会把网络丢包当作静音。若一个后启动的风扇等稳定噪声已经误起音，持续 `VAD_STATIONARY_REJECT_MS`（默认 3 秒）且电平波动很小时会按噪声拒绝，并把该电平学习为新底噪，避免反复触发。
-- **流式合成。** `NLS_TTS_STREAMING=1` 使用 `FlowingSpeechSynthesizer` WebSocket，首帧实测约 250 ms（REST 约 600 ms）。每轮回复建立一个连接，并在识别/模型等待期间完成握手；同一连接逐句复用。`TTSError` 或连接失败时回退 REST。
+- **流式合成。** `NLS_TTS_STREAMING=1` 使用 `FlowingSpeechSynthesizer` WebSocket，首帧实测约 250 ms（REST 约 600 ms）。每轮回复建立一个连接，并在识别/模型等待期间完成握手；同一连接逐句复用。合成前会去掉模型输出中的 SSML/XML 标签，并跳过没有任何汉字、字母或数字的片段（纯引号、省略号、表情），避免 NLS 返回 `41020001 Please ensure input text is valid`；某个片段仍被判为文本非法时只跳过该片段，后续片段继续播放，字幕不受影响。发音人错误（`Engine return error code: 418`）和网络错误仍会结束本轮音频并保留字幕。流式与 REST 是启动时二选一，不会自动互切。
 - **短首句提示。** 服务端在每轮系统提示后临时追加“先用一句不超过 15 个字的话直接回应”，不写入历史。首句更短，标点更早到达，TTS 更早起播。实测首句前缀从约 500–700 ms 降到约 300–390 ms。
 - **发送水位。** 默认 `TTS_PREBUFFER_MS=200`、`TTS_BUFFER_LOW_MS=240`、`TTS_BURST_MS=80`、`TTS_SEND_TICK_MS=20`，设备队列通常不超过约 320 ms，为 Wi-Fi 突发留出余量。
 - **实测参考。** 本机同一段 2.82 s 语音：最后有效人声→服务器首帧 `est_end_to_send` 从约 1.71 s 降到约 1.29 s；设备收到首帧约 1.34 s。剩余主要为 VAD 收尾 400 ms、模型首句约 300–500 ms。继续压低静音阈值容易截断儿童说话；再要进一步加速应做推测式模型或本地模型，而不是压缩传输。
@@ -838,14 +840,14 @@ docker compose logs -f --tail=200 agent | grep -E 'VOICE_TRACE|streaming ASR|voi
 | `cancel_v1` | 设备发送 `turn.cancel`，服务端停止旧轮并回复 `turn.cancelled` |
 | `playback_report_v1` | 预留：设备起播/欠载报告 |
 
-**服务端路径。** 普通聊天、故事和知识解释经 `AGENT_TOOL_ROUTING=1` 判定为无需工具后，模型增量文本会按 2～60 字切句；文字通过 `response.text.delta` 立即下发，TTS 按段串行合成、PCM 继续使用 20 ms 发送节拍。首段不再等待完整回答。带“天气、搜索、计算、时间”等关键词的请求继续走工具路径，不会提前播放可能被工具结果推翻的内容。
+**服务端路径。** `AGENT_TOOL_ROUTING=1` 时先按高置信关键词直连工具：命中后服务端执行工具，LLM 只拿到工具结果组织回答，因此首段文本仍可按 2～60 字切句，文字通过 `response.text.delta` 立即下发，TTS 按段串行合成、PCM 继续使用 20 ms 发送节拍。未命中或命中但无法唯一确定工具时，完整工具列表交给模型自行判断，这条路径不提前播放可能被工具结果推翻的内容。
 
 **设备路径。** 新固件收到首个 `response.text.delta` 即进入缓冲/播放，不再要求完整 `reply_text`。播放中按键会本地静音、发送 `turn.cancel`、丢弃旧下行，收到 `turn.cancelled` 后在同一连接继续聆听。旧固件仍走 `request_text → reply_text → PCM → response.audio.done`，服务端保留完整兼容路径。
 
 **相关开关：**
 
 - `VOICE_STREAM_REPLY=1`：启用首句开播；设为 0 恢复完整回答路径。
-- `AGENT_TOOL_ROUTING=1`：普通聊天不挂工具；设为 0 时所有请求保留工具，首句开播条件更保守。
+- `AGENT_TOOL_ROUTING=1`：高置信请求直连工具并保留首句开播；其余请求挂工具交模型判断；设为 0 时所有请求都由模型决定是否调用工具。
 - `VOICE_PREFETCH=1`：旧完整文本路径仍会提前预合成首句。
 
 **回归。** `tests/test_protocol_b.py` 覆盖能力协商、早播、取消和工具路由；主机测试覆盖固件增量字幕、旧协议、同连接取消和四种新旧组合的端到端收包。
@@ -873,6 +875,7 @@ C 阶段先只做高收益部分，不引入全双工语音插话：
 | ASR 40000001 | NLS Token 无效/过期；AccessKey、AppKey、地域是否配套 |
 | ASR 41010101 | 采样率/模型不匹配；项目模型是否 16k 中文 |
 | TTS 返回 JSON | 看错误码；发音人/文本长度/TTS 权限 |
+| TTS 41020001 | `Please ensure input text is valid`：纯引号、省略号、表情等没有可朗读内容，服务端会跳过该片段；`SSML text is not supported`：回复里带 SSML 标签，服务端会先剥离标签；`Engine return error code: 418`：音色不受支持，检查 `NLS_TTS_VOICE`/设备音色和网关地域 |
 | 设备播放卡顿 | 服务端是否保持约 200–320 ms 预缓冲（`TTS_PREBUFFER_MS`/`TTS_BUFFER_LOW_MS`）；网络抖动；降低 TTS 语速或换更短回复 |
 | 首响太慢 | 确认 `NLS_ASR_STREAMING=1` 和 `NLS_TTS_STREAMING=1`；后台关闭模型思考；LLM 换更快的模型；TTS 文本拆短。VAD、模型首句和云服务延迟是主要剩余项 |
 | 天气查不到 | 服务端能否访问和风天气专属 Host / Open-Meteo；城市名是否准确；配置了和风天气时检查 API Key 或 JWT 的 kid/sub/私钥，失败会自动回退 |

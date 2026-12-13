@@ -25,16 +25,21 @@ class FakeWebSocket:
 
 
 class FixedASR:
+    def __init__(self, text: str = "今天天气怎么样") -> None:
+        self.text = text
+
     async def transcribe(self, _pcm: bytes, **_kwargs) -> str:
-        return "今天天气怎么样"
+        return self.text
 
     async def aclose(self) -> None:
         return None
 
 
 class FakeTools:
-    def __init__(self) -> None:
+    def __init__(self, result: str = '{"city":"西安","current":{"weather":"晴"}}') -> None:
+        self.result = result
         self.last_context = None
+        self.executed: list[tuple[str, object]] = []
 
     def specs(self, settings=None) -> list[dict]:
         return [
@@ -51,9 +56,10 @@ class FakeTools:
     def system_hint(self, settings=None) -> str:
         return "TOOL_HINT 今天是测试日期。"
 
-    async def execute(self, _name: str, _arguments: str, _context=None) -> str:
-        self.last_context = _context
-        return '{"city":"西安","current":{"weather":"晴"}}'
+    async def execute(self, name: str, arguments, context=None) -> str:
+        self.last_context = context
+        self.executed.append((name, arguments))
+        return self.result
 
     async def aclose(self) -> None:
         return None
@@ -65,6 +71,7 @@ class CapturingLLM:
         self.tools: list[dict] | None = None
         self.runner = None
         self.activity_callback = None
+        self.chat_calls = 0
 
     async def chat_with_tools(
         self, messages, tools, runner, activity_callback=None, settings=None
@@ -78,44 +85,59 @@ class CapturingLLM:
         return LLMAnswer(text="西安今天是晴天。", reasoning_content="需要查天气")
 
     async def chat(self, messages, settings=None) -> str:
-        raise AssertionError("the pipeline should use chat_with_tools")
+        self.messages = messages
+        self.chat_calls += 1
+        return "西安今天是晴天。"
 
     async def aclose(self) -> None:
         return None
 
 
-def test_pipeline_runs_tools_and_keeps_hint_out_of_history() -> None:
+def make_session(
+    text: str,
+    *,
+    tools: FakeTools | None = None,
+    llm: CapturingLLM | None = None,
+) -> tuple[ConnectionSession, CapturingLLM, FakeTools, FakeWebSocket]:
     settings = Settings()
-    llm = CapturingLLM()
+    llm = llm or CapturingLLM()
+    tools = tools or FakeTools()
     websocket = FakeWebSocket()
     pipeline = AgentPipeline(
         settings,
-        FixedASR(),
+        FixedASR(text),
         llm,
         MockTTS(settings.sample_rate),
-        tools=FakeTools(),
+        tools=tools,
     )
     session = ConnectionSession(websocket=websocket, pipeline=pipeline)
+    return session, llm, tools, websocket
+
+
+def test_high_confidence_request_runs_the_tool_directly() -> None:
+    session, llm, tools, websocket = make_session("今天天气怎么样")
 
     asyncio.run(session.process_utterance(b"\x00\x00" * 16000))
 
+    # The server ran the tool itself, so the model only composes the answer.
+    assert tools.executed == [("get_weather", {"days": 1})]
+    assert tools.last_context.session_key == session.session_key
+    assert llm.chat_calls == 1
+    assert llm.tools is None
+    assert llm.runner is None
+
     assert llm.messages is not None
     assert llm.messages[0]["role"] == "system"
-    assert "TOOL_HINT" in llm.messages[0]["content"]
+    assert "get_weather" in llm.messages[0]["content"]
+    assert '"weather":"晴"' in llm.messages[0]["content"]
+    assert "TOOL_HINT" not in llm.messages[0]["content"]
     assert llm.messages[1] == {"role": "user", "content": "今天天气怎么样"}
-    assert llm.tools and llm.tools[0]["function"]["name"] == "get_weather"
-    assert llm.runner is not None
 
-    asyncio.run(llm.runner("get_weather", "{}"))
-    assert llm.runner is not None
-    assert pipeline.tools.last_context.session_key == session.session_key
-
-    # The dynamic hint must not leak into the persisted conversation.
+    # The tool result is per-turn context, not part of the conversation.
     assert "TOOL_HINT" not in session.history[0]["content"]
     assert session.history[-1] == {
         "role": "assistant",
         "content": "西安今天是晴天。",
-        "reasoning_content": "需要查天气",
     }
 
     texts = [json.loads(text) for text in websocket.texts]
@@ -123,3 +145,46 @@ def test_pipeline_runs_tools_and_keeps_hint_out_of_history() -> None:
     assert any(item.get("type") == "reply_text" for item in texts)
     assert any(item.get("type") == "response.audio.done" for item in texts)
     assert websocket.audio_frames > 0
+
+
+def test_unmatched_request_keeps_tools_for_the_model() -> None:
+    session, llm, tools, websocket = make_session("你好小艾")
+
+    asyncio.run(session.process_utterance(b"\x00\x00" * 16000))
+
+    assert tools.executed == []
+    assert llm.tools and llm.tools[0]["function"]["name"] == "get_weather"
+    assert llm.runner is not None
+    assert llm.messages is not None
+    assert "TOOL_HINT" in llm.messages[0]["content"]
+    assert session.history[-1] == {
+        "role": "assistant",
+        "content": "西安今天是晴天。",
+        "reasoning_content": "需要查天气",
+    }
+
+    asyncio.run(llm.runner("get_weather", "{}"))
+    assert tools.last_context.session_key == session.session_key
+
+    texts = [json.loads(text) for text in websocket.texts]
+    assert any(item.get("type") == "reply_text" for item in texts)
+    assert websocket.audio_frames > 0
+
+
+def test_direct_tool_error_falls_back_to_the_model() -> None:
+    session, llm, tools, websocket = make_session(
+        "今天天气怎么样",
+        tools=FakeTools(result='{"error":"上游超时"}'),
+    )
+
+    asyncio.run(session.process_utterance(b"\x00\x00" * 16000))
+
+    assert tools.executed == [("get_weather", {"days": 1})]
+    assert llm.tools and llm.tools[0]["function"]["name"] == "get_weather"
+    assert llm.runner is not None
+    assert llm.messages is not None
+    assert "TOOL_HINT" in llm.messages[0]["content"]
+    assert "上游超时" not in llm.messages[0]["content"]
+
+    texts = [json.loads(text) for text in websocket.texts]
+    assert any(item.get("type") == "reply_text" for item in texts)

@@ -126,6 +126,20 @@ _CITY_TIMEZONES: dict[str, str] = {
     "约翰内斯堡": "Africa/Johannesburg",
 }
 
+# Chinese-only names, longest first, used to spot a city in a spoken sentence.
+# "北京时间" is a time phrase, not a city, so it is left out.
+_CN_CITY_NAMES: tuple[str, ...] = tuple(
+    sorted(
+        (
+            name
+            for name in _CITY_TIMEZONES
+            if name != "北京时间" and all("\u4e00" <= char <= "\u9fff" for char in name)
+        ),
+        key=len,
+        reverse=True,
+    )
+)
+
 
 def _valid_timezone(name: str) -> bool:
     try:
@@ -149,6 +163,15 @@ def _lookup_city(city: str) -> str | None:
         timezone = _CITY_TIMEZONES.get(candidate)
         if timezone is not None:
             return timezone
+    return None
+
+
+def find_city(text: str) -> str | None:
+    """Return the first known Chinese city name mentioned in ``text``."""
+    compact = (text or "").replace(" ", "")
+    for name in _CN_CITY_NAMES:
+        if name in compact:
+            return name
     return None
 
 

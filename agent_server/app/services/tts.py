@@ -5,6 +5,7 @@ import asyncio
 import io
 import json
 import logging
+import re
 import uuid
 import wave
 from collections.abc import AsyncIterator
@@ -27,8 +28,42 @@ class TTSError(RuntimeError):
     pass
 
 
+# SSML/XML tags in model output make NLS answer 41020001 ("SSML text is not
+# supported").  Only ASCII tag names are removed so maths such as "x<5" and
+# ordinary angle brackets in Chinese text survive.
+_TAG_RE = re.compile(r"</?[A-Za-z][A-Za-z0-9:_-]*(?: [^<>]*)?/?>")
+_SPACE_RUN_RE = re.compile(r"[ \t\u3000]+")
+
+# 41020001 covers several client-side causes; only text-shaped ones may be
+# skipped.  A bad voice name ("Engine return error code: 418") must still fail.
+_TEXT_ERROR_MARKERS = (
+    "input text is valid",
+    "illegal ssml",
+    "ssml text",
+    "no text specified",
+    "text is empty",
+)
+
+
+def _text_failure(exc: TTSError) -> bool:
+    message = str(exc).lower()
+    return "41020001" in message and any(
+        marker in message for marker in _TEXT_ERROR_MARKERS
+    )
+
+
+def _sanitize_text(text: str) -> str:
+    value = _TAG_RE.sub("", text or "")
+    return _SPACE_RUN_RE.sub(" ", value).strip()
+
+
+def _speakable(text: str) -> bool:
+    """Text with no letters/digits (only quotes, dots, emoji) is unspeakable."""
+    return any(char.isalnum() for char in text)
+
+
 def _split_text(text: str, limit: int = MAX_TTS_CHARS) -> list[str]:
-    text = text.strip()
+    text = _sanitize_text(text)
     if not text:
         return []
     chunks: list[str] = []
@@ -43,7 +78,7 @@ def _split_text(text: str, limit: int = MAX_TTS_CHARS) -> list[str]:
             current = ""
     if current:
         chunks.append(current)
-    return chunks
+    return [chunk for chunk in chunks if _speakable(chunk)]
 
 
 class AlibabaTTS:
@@ -70,8 +105,16 @@ class AlibabaTTS:
 
     async def stream(self, text: str, **kwargs) -> AsyncIterator[bytes]:
         for chunk in _split_text(text):
-            async for block in self._stream_chunk(chunk, **kwargs):
-                yield block
+            try:
+                async for block in self._stream_chunk(chunk, **kwargs):
+                    yield block
+            except TTSError as exc:
+                if not _text_failure(exc):
+                    raise
+                # Drop only this unspeakable chunk; later chunks still play.
+                logger.warning(
+                    "TTS skipped an invalid chunk: %r (%s)", chunk[:40], exc
+                )
 
     async def _stream_chunk(
         self,
@@ -235,8 +278,18 @@ class StreamingTTSSession:
 
     async def stream(self, text: str, **kwargs) -> AsyncIterator[bytes]:
         for chunk in _split_text(text):
-            async for block in self._stream_chunk(chunk, **kwargs):
-                yield block
+            try:
+                async for block in self._stream_chunk(chunk, **kwargs):
+                    yield block
+            except TTSError as exc:
+                if not _text_failure(exc):
+                    raise
+                # The failed task may leave the socket unusable; reconnect for
+                # the next chunk instead of losing the rest of the reply.
+                await self.close()
+                logger.warning(
+                    "TTS skipped an invalid chunk: %r (%s)", chunk[:40], exc
+                )
 
     async def _stream_chunk(
         self,

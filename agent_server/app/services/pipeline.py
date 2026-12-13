@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import struct
 import time
@@ -9,7 +10,7 @@ from dataclasses import dataclass, field
 from uuid import uuid4
 
 from ..agent.intent import INTENT_END, INTENT_SHOW_DISPLAY, detect_intent
-from ..agent.router import needs_tools
+from ..agent.router import route_tool
 from ..agent.tools import ToolContext
 from ..core.devices import BOARD_CONFIG_FIELDS, DeviceError
 from ..core.protocol import (
@@ -41,6 +42,15 @@ logger = logging.getLogger(__name__)
 # rest of the answer. Measured prefix latency dropped from ~500-700 ms to
 # ~300-390 ms with this hint; it is applied per request and not persisted.
 FAST_REPLY_HINT = "\n请先用一句不超过15个字的话直接回应，再补充细节。"
+
+
+def _tool_result_failed(result: str) -> bool:
+    """A tool-side error falls back to the model instead of composing around it."""
+    try:
+        payload = json.loads(result)
+    except (TypeError, ValueError):
+        return True
+    return isinstance(payload, dict) and payload.get("error") is not None
 
 
 @dataclass(slots=True)
@@ -1150,18 +1160,51 @@ class ConnectionSession:
 
             tools = self.pipeline.tools if settings.tools_enabled else None
             tool_specs = tools.specs(settings=settings) if tools is not None else []
-            if (
-                tool_specs
-                and settings.tool_routing
-                and not needs_tools(text)
-            ):
-                # Ordinary chat/stories can start speaking before the model
-                # finishes; any tool-like keyword keeps the safe tool path.
-                tool_specs = []
+
+            # High-confidence requests run the matching tool right here, so
+            # the answer only needs a compose round and can keep the early
+            # playback path.  Everything else is left to the model with the
+            # full tool list; ambiguous hints cost latency, never correctness.
+            direct_note: str | None = None
+            direct_seen = False
+            if tool_specs and settings.tool_routing and tools is not None:
+                available = {spec["function"]["name"] for spec in tool_specs}
+                direct = route_tool(text, available=available)
+                if direct is not None:
+                    direct_seen = True
+                    name, arguments = direct
+                    if self.supports_turn:
+                        await self._send_state(turn.id, "tool")
+                    await self.ping_activity()
+                    direct_result = await tools.execute(
+                        name,
+                        arguments,
+                        ToolContext(
+                            session_key=self.session_key,
+                            settings=settings,
+                        ),
+                    )
+                    if _tool_result_failed(direct_result):
+                        logger.info(
+                            "direct tool %s failed; falling back to the model",
+                            name,
+                        )
+                    else:
+                        logger.info("direct tool %s -> %s", name, direct_result[:160])
+                        tool_specs = []
+                        direct_note = (
+                            f"\n\n【服务端已直接调用工具 {name}，结果如下（JSON）】\n"
+                            f"{direct_result}\n"
+                            "请只依据上面的结果用口语回答用户，不要朗读网址、工具名或 JSON 字段，"
+                            "不要编造结果中没有的信息。"
+                        )
+
             # The date in the tool hint is rebuilt every turn so answers and
             # searches stay correct across midnight; neither hint is persisted.
             system = self.history[0]["content"] + FAST_REPLY_HINT
-            if tool_specs:
+            if direct_note:
+                system += direct_note
+            elif tool_specs:
                 system = f"{system}\n{tools.system_hint(settings=settings)}"
             messages = [
                 {"role": "system", "content": system},
@@ -1170,7 +1213,7 @@ class ConnectionSession:
 
             reasoning: str | None = None
             turn.llm_at = time.monotonic()
-            if tool_specs and self.supports_turn:
+            if tool_specs and self.supports_turn and not direct_seen:
                 await self._send_state(turn.id, "tool")
             early = (
                 settings.voice_stream_reply
