@@ -40,7 +40,12 @@ def test_device_agent_config_requires_token(tmp_path) -> None:
         assert body["voice"] == app.state.settings.nls_tts_voice
         assert body["llm_model"] == app.state.settings.llm_model
         assert body["thinking"] is app.state.settings.llm_thinking
-        assert body["system_prompt"] == app.state.settings.system_prompt
+        assert body["stage_id"] == "stage-general"
+        assert body["stage_name"] == "通用版 · 小艾"
+        assert body["policy_version"]
+        assert body["prompt_read_only"] is True
+        assert body["system_prompt"].startswith("【身份与交流对象】")
+        assert "【通用版 · 小艾】" in body["system_prompt"]
         assert isinstance(body["speech_rate"], int)
         assert isinstance(body["volume"], int)
 
@@ -67,7 +72,7 @@ def test_device_agent_config_reflects_admin_settings(tmp_path) -> None:
                 "voice": "sitong",
                 "speech_rate": 60,
                 "volume": 80,
-                "system_prompt": "你是测试角色，只回答一句话。",
+                "stage_id": "stage-senior",
                 "llm_model": "deepseek-chat",
                 "thinking": True,
             },
@@ -79,15 +84,17 @@ def test_device_agent_config_reflects_admin_settings(tmp_path) -> None:
             headers={"Authorization": "Bearer device-secret"},
         )
         assert response.status_code == 200
-        assert response.json() == {
-            "ok": True,
-            "voice": "sitong",
-            "speech_rate": 60,
-            "volume": 80,
-            "system_prompt": "你是测试角色，只回答一句话。",
-            "llm_model": "deepseek-chat",
-            "thinking": True,
-        }
+        body = response.json()
+        assert body["ok"] is True
+        assert body["voice"] == "sitong"
+        assert body["speech_rate"] == 60
+        assert body["volume"] == 80
+        assert body["stage_id"] == "stage-senior"
+        assert body["stage_name"] == "高中生 · 智慧小艾"
+        assert body["prompt_read_only"] is True
+        assert "【高中生 · 智慧小艾】" in body["system_prompt"]
+        assert body["llm_model"] == "deepseek-chat"
+        assert body["thinking"] is True
 
 
 def test_device_agent_config_push(tmp_path) -> None:
@@ -112,7 +119,7 @@ def test_device_agent_config_push(tmp_path) -> None:
                 "voice": "sitong",
                 "speech_rate": 30,
                 "volume": 70,
-                "system_prompt": "你是测试角色。",
+                "stage_id": "stage-junior",
                 "llm_model": "deepseek-chat",
                 "thinking": True,
                 # Admin-only fields must be ignored, not applied.
@@ -121,17 +128,37 @@ def test_device_agent_config_push(tmp_path) -> None:
             },
         )
         assert response.status_code == 200
-        assert response.json() == {
-            "ok": True,
-            "voice": "sitong",
-            "speech_rate": 30,
-            "volume": 70,
-            "system_prompt": "你是测试角色。",
-            "llm_model": "deepseek-chat",
-            "thinking": True,
-        }
+        body = response.json()
+        assert body["ok"] is True
+        assert body["applied"] == [
+            "llm_model",
+            "speech_rate",
+            "stage_id",
+            "thinking",
+            "voice",
+            "volume",
+        ]
+        assert body["ignored"] == []
+        assert body["voice"] == "sitong"
+        assert body["speech_rate"] == 30
+        assert body["volume"] == 70
+        assert body["stage_id"] == "stage-junior"
+        assert body["llm_model"] == "deepseek-chat"
+        assert body["thinking"] is True
         assert app.state.settings.llm_temperature != 1.9
         assert app.state.settings.disabled_tools == ()
+
+        # Old firmware still pushing a full prompt gets a clear "not applied"
+        # report and no change to the selected stage.
+        legacy = client.post(
+            "/device/agent-config",
+            headers=headers,
+            json={"system_prompt": "你是旧版角色。"},
+        )
+        assert legacy.status_code == 200
+        assert legacy.json()["applied"] == []
+        assert legacy.json()["ignored"] == ["system_prompt"]
+        assert legacy.json()["stage_id"] == "stage-junior"
 
         # Partial push keeps the other values.
         partial = client.post(
@@ -164,3 +191,25 @@ def test_device_agent_config_push(tmp_path) -> None:
             == 400
         )
 
+
+def test_anonymous_push_cannot_change_the_global_stage(tmp_path) -> None:
+    app = create_app(
+        make_settings(
+            tmp_path,
+            require_device_token=False,
+        )
+    )
+    with TestClient(app) as client:
+        response = client.post(
+            "/device/agent-config", json={"stage_id": "stage-senior"}
+        )
+        assert response.status_code == 200
+        assert response.json()["applied"] == []
+        assert "stage_id" in response.json()["ignored"]
+        assert app.state.settings.stage_id == "stage-general"
+
+        # Legacy compatibility: allowed non-role fields still work.
+        voice = client.post("/device/agent-config", json={"voice": "sitong"})
+        assert voice.status_code == 200
+        assert voice.json()["voice"] == "sitong"
+        assert app.state.settings.stage_id == "stage-general"

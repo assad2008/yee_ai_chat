@@ -13,6 +13,7 @@ from typing import Any, Awaitable, Callable
 
 import httpx
 
+from ..core.privacy import redact_for_log
 from ..core.settings import Settings
 
 logger = logging.getLogger(__name__)
@@ -128,7 +129,7 @@ class OpenAICompatibleLLM:
                         "disable it in the admin page for lower latency",
                         len(str(reasoning)),
                     )
-                logger.info("LLM ok: %r", text[:80])
+                logger.info("LLM ok: %r", redact_for_log(text, 80))
                 return LLMAnswer(
                     text=text,
                     reasoning_content=str(reasoning) if reasoning else None,
@@ -159,7 +160,7 @@ class OpenAICompatibleLLM:
                     logger.warning("ignoring malformed tool call: %r", call)
                     continue
 
-                logger.info("LLM tool call %s(%s)", name, str(arguments)[:200])
+                logger.info("LLM tool call %s(%s)", name, redact_for_log(str(arguments), 120))
                 if activity_callback is not None:
                     try:
                         await activity_callback()
@@ -170,7 +171,7 @@ class OpenAICompatibleLLM:
                 except Exception:
                     logger.exception("tool runner failed for %s", name)
                     result = json.dumps({"error": "工具执行失败"}, ensure_ascii=False)
-                logger.info("LLM tool result %s: %s", name, str(result)[:200])
+                logger.info("LLM tool result %s: %s", name, redact_for_log(str(result), 160))
                 conversation.append(
                     {
                         "role": "tool",

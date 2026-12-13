@@ -10,6 +10,7 @@ from fastapi.responses import Response
 from ...core.audio import pcm_to_wav
 from ...core.devices import (
     BOARD_CONFIG_FIELDS,
+    LEGACY_BOARD_FIELDS,
     DeviceError,
     DeviceStore,
     board_config_payload,
@@ -123,7 +124,31 @@ async def device_agent_config_push(
         for key, value in payload.items()
         if key in DEVICE_AGENT_CONFIG_FIELDS
     }
+    ignored = sorted(
+        key for key in LEGACY_BOARD_FIELDS if key in payload
+    )
+    if device is None and "stage_id" in body:
+        # A shared/global role is chosen in the admin console, not pushed by
+        # an unauthenticated connection.
+        body.pop("stage_id")
+        ignored.append("stage_id")
+        ignored.sort()
     if not body:
+        if ignored:
+            # Old firmware pushed only the retired prompt: acknowledge it so
+            # the page does not retry, but report that nothing was applied.
+            effective = _effective_settings(request, device)
+            logger.warning(
+                "device pushed retired fields only: device=%s ignored=%s",
+                device["device_id"] if device else "(anonymous)",
+                ", ".join(ignored),
+            )
+            return {
+                "ok": True,
+                "applied": [],
+                "ignored": ignored,
+                **_agent_config_payload(effective),
+            }
         raise HTTPException(status_code=400, detail="no supported settings in body")
 
     settings: Settings = request.app.state.settings
@@ -165,12 +190,15 @@ async def device_agent_config_push(
         pipeline.refresh_runtime()
 
     logger.info(
-        "device pushed agent config: device=%s fields=%s",
+        "device pushed agent config: device=%s fields=%s ignored=%s",
         device["device_id"] if device else "(anonymous)",
         ", ".join(sorted(body)),
+        ", ".join(ignored) if ignored else "-",
     )
     return {
         "ok": True,
+        "applied": sorted(body),
+        "ignored": ignored,
         **_agent_config_payload(effective),
     }
 

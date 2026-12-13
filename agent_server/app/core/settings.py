@@ -1,9 +1,14 @@
 """Runtime configuration for the self-hosted WebSocket agent."""
 from __future__ import annotations
 
+import logging
 import os
 from dataclasses import dataclass, field
 from pathlib import Path
+
+from .prompt_stages import DEFAULT_STAGE_ID, compose_stage_prompt, normalize_stage_id
+
+logger = logging.getLogger(__name__)
 
 try:
     from dotenv import load_dotenv
@@ -43,12 +48,7 @@ def _env_list(name: str) -> tuple[str, ...]:
     return tuple(item.strip() for item in _env(name, "").split(",") if item.strip())
 
 
-DEFAULT_SYSTEM_PROMPT = (
-    "你是“小艾”，一个陪伴儿童的中文语音玩具助手。"
-    "回答要简短、温和、口语化，通常不超过三句话；"
-    "不要使用 Markdown、表情符号或复杂列表；"
-    "遇到危险、医疗、法律等严肃问题，要建议询问家长。"
-)
+DEFAULT_SYSTEM_PROMPT = ""  # retired; the prompt comes from prompt_stages
 
 
 @dataclass(slots=True)
@@ -130,7 +130,9 @@ class Settings:
     tool_routing: bool = True
     # One structured VOICE_TRACE summary and timeline per turn at INFO.
     voice_trace: bool = True
-    system_prompt: str = DEFAULT_SYSTEM_PROMPT
+    # One of the six reviewed role templates.  ``system_prompt`` is derived
+    # from this id and cannot be overridden by free text.
+    stage_id: str = DEFAULT_STAGE_ID
     max_history: int = 12
     greeting_text: str = "你好呀，我是小艾，很高兴见到你。"
     # End the conversation after this many seconds without a new utterance.
@@ -213,6 +215,11 @@ class Settings:
     tts_first_audio_timeout_s: float = 1.5
 
     @property
+    def system_prompt(self) -> str:
+        """The controlled, composed prompt for the selected stage."""
+        return compose_stage_prompt(self.stage_id)
+
+    @property
     def qweather_enabled(self) -> bool:
         """True when either QWeather auth style is fully configured."""
         if self.qweather_api_key:
@@ -267,6 +274,18 @@ class Settings:
             "DEEPSEEK_SEARCH_API_KEY",
             llm_api_key if provider == "deepseek" else "",
         )
+        stage_raw = _env("AGENT_STAGE", DEFAULT_STAGE_ID)
+        stage_id = normalize_stage_id(stage_raw)
+        if stage_raw and stage_id != stage_raw:
+            logger.warning(
+                "AGENT_STAGE=%r is not a reviewed stage id; using %s",
+                stage_raw,
+                stage_id,
+            )
+        if _env("AGENT_SYSTEM_PROMPT", ""):
+            logger.warning(
+                "AGENT_SYSTEM_PROMPT is retired and ignored; select AGENT_STAGE instead"
+            )
 
         return cls(
             service_name=_env("SERVICE_NAME", "bk7258-wss-agent"),
@@ -340,7 +359,7 @@ class Settings:
             voice_stream_reply=_env_bool("VOICE_STREAM_REPLY", True),
             tool_routing=_env_bool("AGENT_TOOL_ROUTING", True),
             voice_trace=_env_bool("VOICE_TRACE", True),
-            system_prompt=_env("AGENT_SYSTEM_PROMPT", DEFAULT_SYSTEM_PROMPT),
+            stage_id=stage_id,
             max_history=_env_int("AGENT_MAX_HISTORY", 12),
             greeting_text=_env("AGENT_GREETING", "你好呀，我是小艾，很高兴见到你。"),
             idle_timeout_s=_env_float("AGENT_IDLE_TIMEOUT", 30.0),

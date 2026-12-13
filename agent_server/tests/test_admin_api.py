@@ -278,7 +278,15 @@ def test_settings_mask_and_keep_nls_secrets(tmp_path) -> None:
         assert public["llm_api_key"] == ""
         assert public["llm_api_key_set"] is True
         assert "presets" in data
-        assert any(item["id"] == "builtin-teacher" for item in data["presets"])
+        assert [item["id"] for item in data["presets"]] == [
+            "stage-general",
+            "stage-preschool",
+            "stage-primary",
+            "stage-junior",
+            "stage-senior",
+            "stage-university",
+        ]
+        assert data["prompt_editable"] is False
         assert data["tools_available"] is False
 
         # The form sends the masked ID and blank secret back: keep the secrets.
@@ -383,7 +391,7 @@ def test_llm_test_endpoint(tmp_path, monkeypatch) -> None:
         assert bad.status_code == 400
 
 
-def test_prompt_preset_api(tmp_path) -> None:
+def test_prompt_preset_api_is_read_only(tmp_path) -> None:
     app = create_app(
         make_settings(
             tmp_path,
@@ -397,26 +405,46 @@ def test_prompt_preset_api(tmp_path) -> None:
             json={"username": "admin", "password": "secret123"},
         )
 
+        listing = client.get("/admin/api/presets").json()
+        assert listing["editable"] is False
+        assert [item["id"] for item in listing["presets"]] == [
+            "stage-general",
+            "stage-preschool",
+            "stage-primary",
+            "stage-junior",
+            "stage-senior",
+            "stage-university",
+        ]
+        assert all(item["prompt"] for item in listing["presets"])
+
         created = client.post(
             "/admin/api/presets",
             json={"name": "测试角色", "prompt": "你是一个测试角色。"},
         )
-        assert created.status_code == 200
-        preset_id = created.json()["preset"]["id"]
-        assert preset_id.startswith("custom-")
+        assert created.status_code == 403
 
-        presets = client.get("/admin/api/presets").json()["presets"]
-        assert any(item["id"] == preset_id for item in presets)
+        deleted = client.delete("/admin/api/presets/stage-general")
+        assert deleted.status_code == 403
 
-        deleted = client.delete(f"/admin/api/presets/{preset_id}")
-        assert deleted.status_code == 200
-        assert not any(
-            item["id"] == preset_id
-            for item in client.get("/admin/api/presets").json()["presets"]
+        # Selecting a reviewed stage is the supported write path.
+        selected = client.post(
+            "/admin/api/settings", json={"stage_id": "stage-primary"}
         )
+        assert selected.status_code == 200
+        assert selected.json()["settings"]["stage_id"] == "stage-primary"
+        assert client.app.state.settings.stage_id == "stage-primary"
 
-        builtin = client.delete("/admin/api/presets/builtin-teacher")
-        assert builtin.status_code == 404
+        rejected = client.post(
+            "/admin/api/settings", json={"stage_id": "builtin-teacher"}
+        )
+        assert rejected.status_code == 400
+
+        free_text = client.post(
+            "/admin/api/settings",
+            json={"system_prompt": "你是一个测试角色。"},
+        )
+        assert free_text.status_code == 400
+        assert "stage_id" in free_text.json()["detail"]
 
 
 def test_admin_page_and_assets(tmp_path) -> None:
@@ -449,6 +477,13 @@ def test_admin_page_and_assets(tmp_path) -> None:
         detail = client.get("/admin/sessions/42")
         assert detail.status_code == 200
         assert "YeeAI 管理后台" in detail.text
+
+        # The prompt panel only offers the reviewed templates.
+        page = client.get("/admin/prompt").text
+        assert 'id="stageSelect"' in page
+        assert 'id="stagePreview"' in page
+        assert 'id="prompt"' not in page
+        assert "保存为模板" not in page
 
         # Unknown views and non-numeric session ids are not pages.
         assert client.get("/admin/nope").status_code == 404

@@ -464,8 +464,8 @@ $('voiceSave').addEventListener('click', () => {
 
 $('promptSave').addEventListener('click', () => {
   const payload = promptForm.read();
-  if (!payload.system_prompt) {
-    panelStatus('promptStatus', '系统提示词不能为空。', 'err');
+  if (!payload.stage_id) {
+    panelStatus('promptStatus', '请选择一个角色模板。', 'err');
     return;
   }
   if (!payload.default_city) {
@@ -555,83 +555,27 @@ $('preview').addEventListener('click', async () => {
   }
 });
 
-$('presetApplyBtn').addEventListener('click', async () => {
+$('stageApplyBtn').addEventListener('click', async () => {
   if (!ensureSettingsLoaded('promptStatus')) return;
-  const preset = promptForm.selectedPreset();
-  if (!preset) {
-    panelStatus('promptStatus', '请先选择一个模板。', 'err');
+  const stage = promptForm.selectedStage();
+  if (!stage) {
+    panelStatus('promptStatus', '请先选择一个角色模板。', 'err');
     return;
   }
 
-  const button = $('presetApplyBtn');
+  const button = $('stageApplyBtn');
   button.disabled = true;
-  panelStatus('promptStatus', '正在应用模板...', 'busy');
+  panelStatus('promptStatus', '正在切换角色模板...', 'busy');
   try {
-    const data = await api.updateSettings({ system_prompt: preset.prompt });
+    const data = await api.updateSettings({ stage_id: stage.id });
     if (!current) current = {};
     current.settings = data.settings;
-    promptForm.applyPreset(preset);
+    promptForm.render(current);
     panelStatus(
       'promptStatus',
-      `模板“${preset.name}”已生效，下一轮对话使用该角色。`,
+      `已切换到「${stage.name}」，下一轮对话生效。所有模板共用同一套安全护栏。`,
       'ok',
     );
-  } catch (error) {
-    if (error.status === 401) handleError(error);
-    else panelStatus('promptStatus', error.message, 'err');
-  } finally {
-    button.disabled = false;
-  }
-});
-
-$('presetSaveBtn').addEventListener('click', async () => {
-  if (!ensureSettingsLoaded('promptStatus')) return;
-  const name = promptForm.presetName.value.trim();
-  const promptText = promptForm.promptInput.value.trim();
-  if (!name) {
-    panelStatus('promptStatus', '请输入模板名称。', 'err');
-    return;
-  }
-  if (!promptText) {
-    panelStatus('promptStatus', '系统提示词不能为空。', 'err');
-    return;
-  }
-  const button = $('presetSaveBtn');
-  button.disabled = true;
-  panelStatus('promptStatus', '正在保存模板...', 'busy');
-  try {
-    const created = await api.createPreset({ name, prompt: promptText });
-    const data = await api.presets();
-    promptForm.setPresets(data.presets, created.preset.id);
-    promptForm.presetName.value = '';
-    panelStatus(
-      'promptStatus',
-      '模板已保存。点击“保存提示词与工具”后对对话生效。',
-      'ok',
-    );
-  } catch (error) {
-    if (error.status === 401) handleError(error);
-    else panelStatus('promptStatus', error.message, 'err');
-  } finally {
-    button.disabled = false;
-  }
-});
-
-$('presetDeleteBtn').addEventListener('click', async () => {
-  const presetId = promptForm.selectedCustomId();
-  if (!presetId) {
-    panelStatus('promptStatus', '只能删除自定义模板。', 'err');
-    return;
-  }
-  if (!confirm('删除这个自定义角色模板？')) return;
-  const button = $('presetDeleteBtn');
-  button.disabled = true;
-  panelStatus('promptStatus', '正在删除模板...', 'busy');
-  try {
-    await api.deletePreset(presetId);
-    const data = await api.presets();
-    promptForm.setPresets(data.presets);
-    panelStatus('promptStatus', '自定义模板已删除。', 'ok');
   } catch (error) {
     if (error.status === 401) handleError(error);
     else panelStatus('promptStatus', error.message, 'err');

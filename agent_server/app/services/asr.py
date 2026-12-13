@@ -12,6 +12,7 @@ import websockets
 from websockets.exceptions import WebSocketException
 
 from .nls_token import NLSTokenProvider
+from ..core.privacy import redact_for_log
 from ..core.settings import Settings
 
 logger = logging.getLogger(__name__)
@@ -78,7 +79,7 @@ class AlibabaASR:
 
             if status == 20000000:
                 text = str(data.get("result") or "").strip()
-                logger.info("ASR ok: %r", text[:80])
+                logger.info("ASR ok: %r", redact_for_log(text, 80))
                 return text
 
             message = str(data.get("message") or "")
@@ -304,7 +305,7 @@ class AlibabaStreamingASR:
                 logger.info(
                     "streaming ASR final (auto-completed) after %d ms: %r",
                     round((time.monotonic() - self._started_at) * 1000),
-                    text[:60],
+                    redact_for_log(text, 60),
                 )
                 return text
 
@@ -337,7 +338,7 @@ class AlibabaStreamingASR:
         logger.info(
             "streaming ASR final after %d ms: %r",
             round((time.monotonic() - self._started_at) * 1000),
-            text[:60],
+            redact_for_log(text, 60),
         )
         if not text:
             raise ASRError("streaming ASR returned empty text")

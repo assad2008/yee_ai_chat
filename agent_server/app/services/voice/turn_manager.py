@@ -34,6 +34,15 @@ class TurnState:
     last_voice_seq: int = -1
     uplink_missing: int = 0
 
+    # Controlled role template and the server-side safety decision for this
+    # turn.  Both are fixed when the utterance is committed.
+    stage_id: str = ""
+    policy_version: str = ""
+    risk_level: str = "S0"
+    risk_category: str = ""
+    risk_reason: str = ""
+    user_text: str = ""
+
     asr_stream: object = None
     asr_start: asyncio.Task | None = None
     process_task: asyncio.Task | None = None

@@ -99,27 +99,6 @@ export class AdminApi {
     ).json();
   }
 
-  async presets() {
-    return (await this.request('/admin/api/presets')).json();
-  }
-
-  async createPreset(payload) {
-    return (
-      await this.request('/admin/api/presets', {
-        method: 'POST',
-        body: payload,
-      })
-    ).json();
-  }
-
-  async deletePreset(presetId) {
-    return (
-      await this.request('/admin/api/presets/' + encodeURIComponent(presetId), {
-        method: 'DELETE',
-      })
-    ).json();
-  }
-
   async devices() {
     return (await this.request('/admin/api/devices')).json();
   }

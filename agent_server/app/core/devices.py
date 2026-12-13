@@ -30,6 +30,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Iterator
 
+from .prompt_stages import PROMPT_POLICY_VERSION, STAGE_IDS, get_stage
 from .runtime_settings import (
     RuntimeSettingsError,
     copy_with_config,
@@ -49,7 +50,7 @@ DEVICE_CONFIG_FIELDS: tuple[str, ...] = (
     "speech_rate",
     "volume",
     "nls_tts_pitch",
-    "system_prompt",
+    "stage_id",
     "greeting_text",
     "idle_timeout_s",
     "max_history",
@@ -72,14 +73,17 @@ DEVICE_CONFIG_FIELDS: tuple[str, ...] = (
 
 # The subset the firmware's own web page reads and pushes via
 # ``GET/POST /device/agent-config`` and the ``agent.config`` WebSocket message.
+# ``system_prompt`` is deliberately absent: old firmware can still send it, but
+# it is reported as ignored and never enters the effective configuration.
 BOARD_CONFIG_FIELDS: tuple[str, ...] = (
     "voice",
     "speech_rate",
     "volume",
-    "system_prompt",
+    "stage_id",
     "llm_model",
     "thinking",
 )
+LEGACY_BOARD_FIELDS: tuple[str, ...] = ("system_prompt",)
 
 _NAME_MAX = 40
 _DEVICE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
@@ -137,24 +141,35 @@ def _check_device_id(device_id: str) -> str:
 
 
 def _device_agent_config(settings: Settings) -> dict[str, Any]:
+    stage = get_stage(settings.stage_id)
     return {
         "voice": settings.nls_tts_voice,
         "speech_rate": int(settings.nls_tts_speed),
         "volume": int(settings.nls_tts_volume),
-        "system_prompt": settings.system_prompt,
+        "stage_id": stage.id,
+        "stage_name": stage.name,
+        "policy_version": PROMPT_POLICY_VERSION,
         "llm_model": settings.llm_model,
         "thinking": bool(settings.llm_thinking),
+        # Compatibility for the old board page: show the prompt that is
+        # actually in use, but never accept it back.  The server composes it
+        # from the controlled stage and reports any pushed value as ignored.
+        "system_prompt": settings.system_prompt,
+        "prompt_read_only": True,
     }
 
 
 def device_config_payload(settings: Settings) -> dict[str, Any]:
     """All per-device settings, in the admin UI's naming."""
+    stage = get_stage(settings.stage_id)
     return {
         "voice": settings.nls_tts_voice,
         "speech_rate": int(settings.nls_tts_speed),
         "volume": int(settings.nls_tts_volume),
         "nls_tts_pitch": int(settings.nls_tts_pitch),
-        "system_prompt": settings.system_prompt,
+        "stage_id": stage.id,
+        "stage_name": stage.name,
+        "policy_version": PROMPT_POLICY_VERSION,
         "greeting_text": settings.greeting_text,
         "idle_timeout_s": int(settings.idle_timeout_s),
         "max_history": int(settings.max_history),
@@ -190,6 +205,15 @@ def _merged_config(
         for key in DEVICE_CONFIG_FIELDS
         if key in overrides
     }
+    # A legacy or mistyped stage override must not invalidate the rest of the
+    # device settings (voice, tools, model).  Drop it and inherit the global.
+    if "stage_id" in applied and (
+        applied["stage_id"] in (None, "")
+        or str(applied["stage_id"]).strip() not in STAGE_IDS
+    ):
+        logger.warning(
+            "ignoring invalid device stage_id %r", applied.pop("stage_id")
+        )
     merged.update(applied)
     # The thinking payload depends on the provider.  A per-device model may
     # differ from the global one, so infer the dialect from the effective
@@ -207,6 +231,10 @@ def normalize_device_overrides(
     base: Settings, overrides: dict[str, Any]
 ) -> dict[str, Any]:
     """Validate sparse overrides and return their normalised values."""
+    if "system_prompt" in overrides:
+        raise DeviceError(
+            "新版不再接受自由提示词，请为设备选择 stage_id（六套审核模板之一）"
+        )
     config, applied = _merged_config(base, overrides)
     return {key: config[key] for key in applied}
 
@@ -228,6 +256,12 @@ def _row_to_device(row: sqlite3.Row) -> dict[str, Any]:
         config = {}
     if not isinstance(config, dict):
         config = {}
+    # A retired free-form prompt may still be stored.  It never takes effect;
+    # only the stage id does.  Other unrelated fields are preserved.
+    legacy = "system_prompt" in config
+    config = {
+        key: value for key, value in config.items() if key in DEVICE_CONFIG_FIELDS
+    }
     return {
         "id": int(row["id"]),
         "device_id": str(row["device_id"]),
@@ -235,6 +269,7 @@ def _row_to_device(row: sqlite3.Row) -> dict[str, Any]:
         "token": str(row["token"]),
         "enabled": bool(row["enabled"]),
         "config": config,
+        "legacy_prompt_ignored": legacy,
         "created_at": str(row["created_at"]),
         "updated_at": str(row["updated_at"]),
         "last_seen_at": str(row["last_seen_at"] or ""),
@@ -460,15 +495,25 @@ class DeviceStore:
         if payload.get("reset"):
             overrides: dict[str, Any] = {}
         else:
+            if "system_prompt" in payload:
+                raise DeviceError(
+                    "新版不再接受自由提示词，请为设备选择 stage_id（六套审核模板之一）"
+                )
+            # An explicit null stage_id removes only the role override, so a
+            # device can go back to inheriting the global role without clearing
+            # its voice, tools or model overrides.
+            clear_stage = "stage_id" in payload and payload["stage_id"] in (None, "")
             incoming = {
                 key: payload[key]
                 for key in DEVICE_CONFIG_FIELDS
-                if key in payload
+                if key in payload and not (key == "stage_id" and clear_stage)
             }
-            if not incoming:
+            if not incoming and not clear_stage:
                 raise DeviceError("没有可用的设备配置字段")
             overrides = {} if replace_all else dict(current["config"])
             overrides.update(incoming)
+            if clear_stage:
+                overrides.pop("stage_id", None)
             try:
                 overrides = normalize_device_overrides(base, overrides)
             except RuntimeSettingsError as exc:

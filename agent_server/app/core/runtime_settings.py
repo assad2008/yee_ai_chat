@@ -21,6 +21,7 @@ from typing import Any
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
+from .prompt_stages import STAGE_IDS, get_stage
 from .settings import Settings
 
 logger = logging.getLogger(__name__)
@@ -64,7 +65,7 @@ FIELD_MAP = {
     "volume": "nls_tts_volume",
     "nls_tts_pitch": "nls_tts_pitch",
     # Prompt / behavior
-    "system_prompt": "system_prompt",
+    "stage_id": "stage_id",
     "greeting_text": "greeting_text",
     "idle_timeout_s": "idle_timeout_s",
     "max_history": "max_history",
@@ -136,7 +137,7 @@ def _snapshot(settings: Settings) -> dict[str, Any]:
         "speech_rate": int(settings.nls_tts_speed),
         "volume": int(settings.nls_tts_volume),
         "nls_tts_pitch": int(settings.nls_tts_pitch),
-        "system_prompt": settings.system_prompt,
+        "stage_id": settings.stage_id,
         "greeting_text": settings.greeting_text,
         "idle_timeout_s": int(settings.idle_timeout_s),
         "max_history": int(settings.max_history),
@@ -225,11 +226,13 @@ def _validate(config: dict[str, Any]) -> dict[str, Any]:
     if not -500 <= pitch <= 500:
         raise RuntimeSettingsError("nls_tts_pitch must be between -500 and 500")
 
-    system_prompt = str(config.get("system_prompt", "")).strip()
-    if not system_prompt:
-        raise RuntimeSettingsError("system_prompt must not be empty")
-    if len(system_prompt) > 4000:
-        raise RuntimeSettingsError("system_prompt is too long (max 4000 chars)")
+    if "system_prompt" in config:
+        raise RuntimeSettingsError(
+            "新版不再接受自由提示词，请选择 stage_id（六套审核模板之一）"
+        )
+    stage_id = str(config.get("stage_id", "")).strip()
+    if stage_id not in STAGE_IDS:
+        raise RuntimeSettingsError(f"unknown stage_id: {stage_id!r}")
 
     greeting_text = str(config.get("greeting_text", "")).strip()
     if len(greeting_text) > 200:
@@ -350,7 +353,7 @@ def _validate(config: dict[str, Any]) -> dict[str, Any]:
         "speech_rate": speech_rate,
         "volume": volume,
         "nls_tts_pitch": pitch,
-        "system_prompt": system_prompt,
+        "stage_id": stage_id,
         "greeting_text": greeting_text,
         "idle_timeout_s": idle_timeout_s,
         "max_history": max_history,
@@ -471,6 +474,20 @@ class RuntimeSettingsStore:
             return set()
         return {key for key in SECRET_FIELDS if key in raw}
 
+    def _write_file(self, config: dict[str, Any], keep_secrets: set[str]) -> None:
+        persisted = {
+            key: value
+            for key, value in config.items()
+            if key not in SECRET_FIELDS or key in keep_secrets
+        }
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = self.path.with_name(self.path.name + ".tmp")
+        tmp.write_text(
+            json.dumps(persisted, ensure_ascii=False, indent=2) + "\n",
+            encoding="utf-8",
+        )
+        tmp.replace(self.path)
+
     def load(self, settings: Settings) -> dict[str, Any]:
         """Apply persisted overrides if the file exists. Invalid files are ignored."""
         if not self.path.exists():
@@ -479,6 +496,22 @@ class RuntimeSettingsStore:
             raw = json.loads(self.path.read_text(encoding="utf-8"))
             if not isinstance(raw, dict):
                 raise ValueError("root is not an object")
+            migrated = "system_prompt" in raw
+            if migrated:
+                logger.warning(
+                    "retired system_prompt in %s is ignored; stage_id is authoritative",
+                    self.path,
+                )
+            raw_stage = raw.get("stage_id")
+            if raw_stage is not None and str(raw_stage).strip() not in STAGE_IDS:
+                logger.warning(
+                    "invalid stage_id %r in %s; keeping the current stage",
+                    raw_stage,
+                    self.path,
+                )
+                raw = dict(raw)
+                raw.pop("stage_id", None)
+                migrated = True
             merged = _snapshot(settings)
             merged.update({key: raw[key] for key in FIELD_MAP if key in raw})
             config = _validate(merged)
@@ -487,9 +520,16 @@ class RuntimeSettingsStore:
             return _snapshot(settings)
 
         _apply(settings, config)
+        if migrated:
+            # Rewrite once so the next startup is a no-op.  Missing secrets
+            # stay in .env instead of being copied into this file.
+            self._write_file(config, self._persisted_secret_keys())
+            logger.info("runtime settings migrated to stage_id=%s", config["stage_id"])
         logger.info(
-            "runtime settings loaded: voice=%s rate=%d volume=%d thinking=%s "
+            "runtime settings loaded: stage=%s(%s) voice=%s rate=%d volume=%d thinking=%s "
             "model=%s tools=%s idle=%ss history=%s vad=%s",
+            get_stage(config["stage_id"]).name,
+            config["stage_id"],
             config["voice"],
             config["speech_rate"],
             config["volume"],
@@ -510,6 +550,10 @@ class RuntimeSettingsStore:
         defaults: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """Validate and persist a partial update (or reset to defaults)."""
+        if isinstance(payload, dict) and "system_prompt" in payload:
+            raise RuntimeSettingsError(
+                "新版不再接受自由提示词，请选择 stage_id（六套审核模板之一）"
+            )
         with self._lock:
             if payload.get("reset"):
                 if defaults is None:
@@ -537,21 +581,12 @@ class RuntimeSettingsStore:
                 }
 
             _apply(settings, config)
-            self.path.parent.mkdir(parents=True, exist_ok=True)
-            persisted = {
-                key: value
-                for key, value in config.items()
-                if key not in SECRET_FIELDS or key in persist_secrets
-            }
-            tmp = self.path.with_name(self.path.name + ".tmp")
-            tmp.write_text(
-                json.dumps(persisted, ensure_ascii=False, indent=2) + "\n",
-                encoding="utf-8",
-            )
-            tmp.replace(self.path)
+            self._write_file(config, persist_secrets)
         logger.info(
-            "runtime settings updated: voice=%s rate=%d volume=%d thinking=%s "
+            "runtime settings updated: stage=%s(%s) voice=%s rate=%d volume=%d thinking=%s "
             "model=%s tools=%s idle=%ss history=%s vad=%s",
+            get_stage(config["stage_id"]).name,
+            config["stage_id"],
             config["voice"],
             config["speech_rate"],
             config["volume"],

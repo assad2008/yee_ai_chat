@@ -20,8 +20,8 @@ export class DeviceView {
     this.volumeValue = $('deviceVolumeVal');
     this.pitchInput = $('devicePitch');
     this.pitchValue = $('devicePitchVal');
-    this.prompt = $('devicePrompt');
-    this.promptCount = $('devicePromptCount');
+    this.stageSelect = $('deviceStage');
+    this.stageDesc = $('deviceStageDesc');
     this.greeting = $('deviceGreeting');
     this.idle = $('deviceIdle');
     this.history = $('deviceHistory');
@@ -46,6 +46,7 @@ export class DeviceView {
     this.configMode = $('deviceConfigMode');
     this.toggleBtn = $('deviceToggleBtn');
 
+    this.stagesById = new Map();
     this.voicesById = new Map();
     this.tools = [];
 
@@ -54,7 +55,7 @@ export class DeviceView {
     this.volumeInput.addEventListener('input', () => this.updateVolume());
     this.pitchInput.addEventListener('input', () => this.updatePitch());
     this.temperature.addEventListener('input', () => this.updateTemperature());
-    this.prompt.addEventListener('input', () => this.updatePromptCount());
+    this.stageSelect.addEventListener('change', () => this.updateStageDesc());
 
     $('deviceAddBtn').addEventListener('click', () => this.showCreateBox());
     $('deviceCreateCancel').addEventListener('click', () => this.hideCreateBox());
@@ -201,6 +202,9 @@ export class DeviceView {
     this.current = data;
     const device = data.device;
     this.voicesById = new Map((data.voices || []).map((voice) => [voice.id, voice]));
+    this.stagesById = new Map(
+      (data.stages || data.presets || []).map((stage) => [stage.id, stage]),
+    );
     this.tools = data.tools || [];
 
     this.configCard.hidden = false;
@@ -223,7 +227,7 @@ export class DeviceView {
     this.rateInput.value = String(settings.speech_rate ?? 0);
     this.volumeInput.value = String(settings.volume ?? 50);
     this.pitchInput.value = String(settings.nls_tts_pitch ?? 0);
-    this.prompt.value = settings.system_prompt || '';
+    this.fillStages(settings.stage_id);
     this.greeting.value = settings.greeting_text || '';
     this.idle.value = String(settings.idle_timeout_s ?? 30);
     this.history.value = String(settings.max_history ?? 12);
@@ -239,8 +243,30 @@ export class DeviceView {
     this.updateVolume();
     this.updatePitch();
     this.updateTemperature();
-    this.updatePromptCount();
     setStatus('', '', 'deviceConfigStatus');
+  }
+
+  fillStages(selected) {
+    this.stageSelect.innerHTML = '';
+    const inherit = document.createElement('option');
+    inherit.value = '';
+    inherit.textContent = '继承全局角色模板';
+    this.stageSelect.appendChild(inherit);
+    for (const [id, stage] of this.stagesById) {
+      const option = document.createElement('option');
+      option.value = id;
+      option.textContent = stage.name;
+      this.stageSelect.appendChild(option);
+    }
+    this.stageSelect.value = selected || '';
+    this.updateStageDesc();
+  }
+
+  updateStageDesc() {
+    const stage = this.stagesById.get(this.stageSelect.value);
+    this.stageDesc.textContent = stage
+      ? `${stage.description} · 策略版本 ${stage.policy_version}`
+      : '跟随全局角色模板；只保存本页其他字段时不会单独固定角色。';
   }
 
   fillVoices(selected) {
@@ -276,10 +302,6 @@ export class DeviceView {
 
   updateTemperature() {
     this.temperatureValue.textContent = Number(this.temperature.value).toFixed(2);
-  }
-
-  updatePromptCount() {
-    this.promptCount.textContent = String(this.prompt.value.length);
   }
 
   renderTools(disabledTools) {
@@ -322,7 +344,7 @@ export class DeviceView {
       speech_rate: Number(this.rateInput.value),
       volume: Number(this.volumeInput.value),
       nls_tts_pitch: Number(this.pitchInput.value),
-      system_prompt: this.prompt.value.trim(),
+      stage_id: this.stageSelect.value || null,
       greeting_text: this.greeting.value.trim(),
       idle_timeout_s: Number(this.idle.value),
       max_history: Number(this.history.value),
@@ -347,10 +369,6 @@ export class DeviceView {
   async save() {
     if (!this.requireSelection()) return;
     const payload = this.readConfig();
-    if (!payload.system_prompt) {
-      setStatus('系统提示词不能为空。', 'err', 'deviceConfigStatus');
-      return;
-    }
     if (!payload.llm_model) {
       setStatus('大模型名称不能为空。', 'err', 'deviceConfigStatus');
       return;

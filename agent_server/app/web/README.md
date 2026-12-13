@@ -44,7 +44,7 @@ web/
 - 登录/初始化/改密接口在 `/admin/auth/*`；其他管理接口在 `/admin/api/*`
   （`settings`、`dashboard`、`sessions`、`sessions/<id>`、`audit`、`presets`、
   `llm/test`、`tts/preview`）。页面路由和接口路由分开，避免刷新页面时
-  拿到 JSON。
+  拿到 JSON。`presets` 只返回六套只读角色模板，创建/删除会返回 403。
 - 401 时前端统一回到登录页；429 显示登录限流提示。错误文案集中在
   `AdminApi._toError()`。
 - 路由在 `main.js`：`parseLocation()` 解析 URL，`navigate()` 使用

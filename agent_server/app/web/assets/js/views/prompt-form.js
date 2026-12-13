@@ -1,18 +1,20 @@
 import { $ } from '../dom.js';
 
-/** System-prompt presets, per-tool toggles and conversation behavior. */
+/**
+ * Read-only role template selection plus tool and conversation behaviour.
+ *
+ * The six reviewed templates share one safety body and cannot be edited from
+ * the browser.  The panel only chooses which reviewed template is active and
+ * keeps everything that is safe to customise (tools, greeting, VAD).
+ */
 export class PromptForm {
   constructor() {
-    this.presetSelect = $('promptPreset');
-    this.presetDesc = $('presetDesc');
-    this.presetPreview = $('presetPreview');
-    this.presetApplyBtn = $('presetApplyBtn');
-    this.presetDeleteBtn = $('presetDeleteBtn');
-    this.presetName = $('presetName');
-    this.presetSaveBtn = $('presetSaveBtn');
+    this.stageSelect = $('stageSelect');
+    this.stageDesc = $('stageDesc');
+    this.stagePreview = $('stagePreview');
+    this.stageMeta = $('stageMeta');
+    this.stageApplyBtn = $('stageApplyBtn');
 
-    this.promptInput = $('prompt');
-    this.promptCount = $('promptCount');
     this.toolsList = $('toolsList');
     this.toolsHint = $('toolsHint');
     this.toolsEnabled = $('toolsEnabled');
@@ -33,24 +35,19 @@ export class PromptForm {
     this.streamReply = $('streamReply');
     this.toolRouting = $('toolRouting');
 
-    this.presets = [];
+    this.stages = [];
     this.tools = [];
     this.toolsAvailable = false;
 
-    this.promptInput.addEventListener('input', () => {
-      this.updatePromptCount();
-      this.syncPresetSelection();
-    });
-    this.presetSelect.addEventListener('change', () => this.updatePresetMeta());
+    this.stageSelect.addEventListener('change', () => this.updateStageMeta());
   }
 
   render(data) {
     const settings = data.settings;
-    this.presets = data.presets || [];
+    this.stages = data.stages || data.presets || [];
     this.tools = data.tools || [];
     this.toolsAvailable = Boolean(data.tools_available);
 
-    this.promptInput.value = settings.system_prompt || '';
     this.greeting.value = settings.greeting_text || '';
     this.idleTimeout.value = String(settings.idle_timeout_s ?? 30);
     this.maxHistory.value = String(settings.max_history ?? 12);
@@ -70,77 +67,39 @@ export class PromptForm {
     this.toolRouting.checked = Boolean(settings.tool_routing);
     this.toolsEnabled.checked = Boolean(settings.tools_enabled);
 
-    this.updatePromptCount();
-    this.setPresets(this.presets);
+    this.setStages(settings.stage_id);
     this.renderTools(settings.disabled_tools || []);
   }
 
-  setPresets(presets, selectId = '') {
-    this.presets = presets || [];
-    this.presetSelect.innerHTML = '';
-
-    const custom = document.createElement('option');
-    custom.value = '';
-    custom.textContent = '自定义 / 当前提示词';
-    this.presetSelect.appendChild(custom);
-
-    for (const preset of this.presets) {
+  setStages(selected) {
+    this.stageSelect.innerHTML = '';
+    for (const stage of this.stages) {
       const option = document.createElement('option');
-      option.value = preset.id;
-      option.textContent = preset.name + (preset.builtin ? '' : '（自定义）');
-      this.presetSelect.appendChild(option);
+      option.value = stage.id;
+      option.textContent = stage.name;
+      this.stageSelect.appendChild(option);
     }
-
-    if (selectId !== undefined && selectId !== null && selectId !== '') {
-      this.presetSelect.value = selectId;
-    } else {
-      this.syncPresetSelection();
+    if (selected) this.stageSelect.value = selected;
+    if (!this.stageSelect.value && this.stages.length) {
+      this.stageSelect.value = this.stages[0].id;
     }
-    this.updatePresetMeta();
+    this.updateStageMeta();
   }
 
-  selectedPreset() {
-    const id = this.presetSelect.value;
-    return this.presets.find((preset) => preset.id === id) || null;
+  selectedStage() {
+    const id = this.stageSelect.value;
+    return this.stages.find((stage) => stage.id === id) || null;
   }
 
-  selectedCustomId() {
-    const preset = this.selectedPreset();
-    return preset && !preset.builtin ? preset.id : '';
-  }
-
-  applyPreset(preset) {
-    if (!preset) return;
-    this.promptInput.value = preset.prompt;
-    this.updatePromptCount();
-    this.syncPresetSelection();
-    this.updatePresetMeta();
-  }
-
-  applySelected() {
-    this.applyPreset(this.selectedPreset());
-  }
-
-  syncPresetSelection() {
-    const text = this.promptInput.value.trim();
-    const match = this.presets.find((preset) => preset.prompt.trim() === text);
-    this.presetSelect.value = match ? match.id : '';
-    this.updatePresetMeta();
-  }
-
-  updatePresetMeta() {
-    const preset = this.selectedPreset();
-    this.presetApplyBtn.disabled = !preset;
-    this.presetDeleteBtn.hidden = !preset || Boolean(preset.builtin);
-    this.presetDesc.textContent = preset
-      ? preset.description + (preset.builtin ? '' : ' · 自定义模板')
-      : '当前提示词未匹配模板，可以输入名称保存为新模板。';
-    this.presetPreview.hidden = !preset;
-    this.presetPreview.textContent = preset ? preset.prompt : '';
-  }
-
-  updatePromptCount() {
-    this.promptCount.textContent = String(this.promptInput.value.length);
+  updateStageMeta() {
+    const stage = this.selectedStage();
+    this.stageDesc.textContent = stage ? stage.description : '请选择一个角色模板。';
+    this.stagePreview.textContent = stage ? stage.prompt : '';
+    this.stageMeta.textContent = stage
+      ? `模板 ${stage.id} · 策略版本 ${stage.policy_version} · ${stage.chars} 字 · ` +
+        '公共护栏与角色正文各一份，只读。'
+      : '';
+    this.stageApplyBtn.disabled = !stage;
   }
 
   renderTools(disabledTools) {
@@ -203,7 +162,7 @@ export class PromptForm {
       if (!checkbox.checked) disabledTools.push(checkbox.value);
     }
     return {
-      system_prompt: this.promptInput.value.trim(),
+      stage_id: this.stageSelect.value,
       tools_enabled: this.toolsEnabled.checked,
       disabled_tools: disabledTools,
       greeting_text: this.greeting.value.trim(),

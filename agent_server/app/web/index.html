@@ -249,9 +249,9 @@
             </div>
           </div>
 
-          <label class="field" for="devicePrompt">系统提示词 / 角色</label>
-          <textarea id="devicePrompt" maxlength="4000" spellcheck="false"></textarea>
-          <p class="hint"><span id="devicePromptCount">0</span> / 4000 字。只影响这台设备。</p>
+          <label class="field" for="deviceStage">角色模板</label>
+          <select id="deviceStage"></select>
+          <p id="deviceStageDesc" class="hint"></p>
 
           <div class="form-grid">
             <div>
@@ -436,33 +436,23 @@
       <section id="panel-prompt" class="panel" hidden>
         <header class="panel-head">
           <h2>提示词与工具</h2>
-          <p>设置角色提示词、可用工具和对话行为。</p>
+          <p>选择审核过的角色模板，配置可用工具和对话行为。</p>
         </header>
 
         <section class="card">
-          <h2>系统提示词 / 角色</h2>
-          <p class="card-desc">选择模板只预览内容；点击“生效”后才会替换当前系统提示词并立即保存。</p>
+          <h2>角色模板</h2>
+          <p class="card-desc">六套审核过的模板共用同一份安全护栏，正文只读，不能编辑或用自由文本覆盖。选择后点“应用到全局”立即生效。</p>
 
-          <label class="field" for="promptPreset">角色模板</label>
+          <label class="field" for="stageSelect">当前角色模板</label>
           <div class="inline-row">
-            <select id="promptPreset"></select>
-            <button id="presetApplyBtn" class="ghost small" type="button">生效</button>
-            <button id="presetDeleteBtn" class="ghost small danger" type="button">删除自定义</button>
+            <select id="stageSelect"></select>
+            <button id="stageApplyBtn" class="ghost small" type="button">应用到全局</button>
           </div>
-          <p id="presetDesc" class="hint"></p>
+          <p id="stageDesc" class="hint"></p>
 
-          <p class="field-label">模板预览</p>
-          <pre id="presetPreview" class="test-result preset-preview" hidden></pre>
-
-          <label class="field" for="prompt">当前系统提示词（可直接编辑）</label>
-          <textarea id="prompt" maxlength="4000" spellcheck="false"></textarea>
-          <p class="hint"><span id="promptCount">0</span> / 4000 字。编辑后点“保存提示词与工具”生效。</p>
-
-          <div class="inline-row">
-            <input id="presetName" maxlength="40" placeholder="新模板名称，例如：恐龙博士">
-            <button id="presetSaveBtn" class="ghost" type="button">保存为模板</button>
-          </div>
-          <p class="hint">“保存为模板”只保存当前提示词为角色模板，不会立刻切换；点击“保存提示词与工具”后才对对话生效。</p>
+          <p class="field-label">模板预览（只读）</p>
+          <pre id="stagePreview" class="test-result preset-preview"></pre>
+          <p id="stageMeta" class="hint"></p>
         </section>
 
         <section class="card">
@@ -549,13 +539,13 @@
 
         <div class="action-bar">
           <div class="actions">
-            <button id="promptSave" type="button">保存提示词与工具</button>
+            <button id="promptSave" type="button">保存模板与工具</button>
             <button id="promptReload" class="ghost" type="button">重新加载</button>
             <button id="promptReset" class="ghost danger" type="button">恢复全部默认</button>
           </div>
           <div id="promptStatus" class="status"></div>
         </div>
-        <p class="footer">提示词、工具和对话行为保存在服务端 <code>data/agent_settings.json</code>；自定义模板保存在 <code>data/prompt_presets.json</code>。</p>
+        <p class="footer">角色模板随服务端受控版本发布，保存在代码库中；音色、工具和对话行为保存在 <code>data/agent_settings.json</code>。</p>
       </section>
 
       <section id="panel-sessions" class="panel" hidden>

@@ -22,6 +22,7 @@ from .core.admin_auth import AdminAuthError, AdminStore
 from .core.devices import DeviceStore
 from .core.paths import WEB_DIR
 from .core.prompt_presets import PromptPresetStore
+from .core.prompt_stages import PROMPT_POLICY_VERSION, get_stage
 from .core.runtime_settings import RuntimeSettingsStore
 from .core.settings import Settings
 from .core.store import SessionStore
@@ -235,7 +236,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             )
         logger.info(
             "wss agent started: mock=%s nls_region=%s llm=%s/%s thinking=%s "
-            "voice=%s rate=%s volume=%s tools=%s devices=%s/%s vad=%s",
+            "voice=%s rate=%s volume=%s tools=%s devices=%s/%s vad=%s "
+            "stage=%s stage_name=%s policy=%s",
             settings.mock_pipeline,
             settings.nls_region,
             settings.llm_provider,
@@ -248,6 +250,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             devices.enabled_count(),
             devices.count(),
             settings.vad_provider,
+            settings.stage_id,
+            get_stage(settings.stage_id).name,
+            PROMPT_POLICY_VERSION,
         )
         try:
             yield

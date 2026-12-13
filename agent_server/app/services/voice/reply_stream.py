@@ -99,12 +99,17 @@ class StreamingReply:
         tts_session,
         *,
         first_frame_callback: Callable[[], Awaitable[None]] | None = None,
+        audit: Callable[[str], tuple[bool, str]] | None = None,
     ) -> None:
         self.session = session
         self.turn = turn
         self.settings = settings
         self.tts = tts_session
         self._first_frame_callback = first_frame_callback
+        self._audit = audit
+        self._audit_tail = ""
+        self._released: list[str] = []
+        self.refused = False
         self._splitter = SentenceSplitter()
         self._text_queue: asyncio.Queue[tuple[int, str] | None] = asyncio.Queue()
         self._tts_queue: asyncio.Queue[tuple[int, str] | None] = asyncio.Queue()
@@ -122,11 +127,18 @@ class StreamingReply:
         return self._text_seq
 
     @property
+    def released_text(self) -> str:
+        """Exactly what passed the audit and may have reached the user."""
+        return "".join(self._released)
+
+    @property
     def sent_any(self) -> bool:
         return self._sent_text or self._sent_audio
 
     def on_delta(self, delta: str) -> None:
-        if self._closed or self.turn.cancelled:
+        if self._closed or self.turn.cancelled or self.refused:
+            # After a blocked clause the rest of this generation is discarded;
+            # nothing un-audited may reach subtitles, TTS or the audio queue.
             return
         if not self.turn.first_content_at:
             self.turn.first_content_at = time.monotonic()
@@ -145,7 +157,7 @@ class StreamingReply:
     async def finish(self) -> None:
         if self._closed:
             return
-        tail = self._splitter.flush()
+        tail = None if self.refused else self._splitter.flush()
         if tail:
             self._enqueue(tail)
         self._text_queue.put_nowait(None)
@@ -190,6 +202,20 @@ class StreamingReply:
         value = segment.strip()
         if not value:
             return
+        if self._audit is not None:
+            # Audit the new clause with a short overlap from the previous one
+            # so a sentence split across deltas ("一次吃" / "两片") is still
+            # judged as one instruction.
+            ok, replacement = self._audit((self._audit_tail + value)[-80:])
+            if not ok:
+                self.refused = True
+                value = replacement.strip()
+                self._audit_tail = ""
+            else:
+                self._audit_tail = (self._audit_tail + value)[-40:]
+        if not value:
+            return
+        self._released.append(value)
         self._text_seq += 1
         self._text_queue.put_nowait((self._text_seq, value))
         self._tts_queue.put_nowait((self._text_seq, value))

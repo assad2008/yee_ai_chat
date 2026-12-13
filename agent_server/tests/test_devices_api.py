@@ -126,7 +126,7 @@ def test_each_device_has_its_own_config(tmp_path) -> None:
                 "voice": "sitong",
                 "speech_rate": 30,
                 "volume": 70,
-                "system_prompt": "你是设备一的专属角色。",
+                "stage_id": "stage-primary",
                 "llm_model": "deepseek-chat",
                 "thinking": True,
             },
@@ -139,12 +139,14 @@ def test_each_device_has_its_own_config(tmp_path) -> None:
             "/device/agent-config", headers=second_headers
         ).json()
         assert first_config["voice"] == "sitong"
-        assert first_config["system_prompt"] == "你是设备一的专属角色。"
+        assert first_config["stage_id"] == "stage-primary"
         assert first_config["llm_model"] == "deepseek-chat"
         assert second_config["voice"] == "zhixiaobai"
-        assert second_config["system_prompt"] != first_config["system_prompt"]
+        assert second_config["stage_id"] == "stage-general"
+        assert second_config["stage_id"] != first_config["stage_id"]
         # The shared defaults are untouched.
         assert client.app.state.settings.nls_tts_voice == "zhixiaobai"
+        assert client.app.state.settings.stage_id == "stage-general"
 
         # The board's own config push only changes the device that sent it.
         pushed = client.post(
@@ -160,9 +162,27 @@ def test_each_device_has_its_own_config(tmp_path) -> None:
 
         detail = client.get(f"/admin/api/devices/{first['id']}").json()
         assert detail["device"]["overrides"]["voice"] == "sitong"
+        assert detail["device"]["overrides"]["stage_id"] == "stage-primary"
+        assert detail["device"]["legacy_prompt_ignored"] is False
         assert detail["defaults"]["voice"] == "zhixiaobai"
+        assert detail["defaults"]["stage_id"] == "stage-general"
         assert detail["voices"]
-        assert detail["presets"]
+        assert [item["id"] for item in detail["presets"]] == [
+            "stage-general",
+            "stage-preschool",
+            "stage-primary",
+            "stage-junior",
+            "stage-senior",
+            "stage-university",
+        ]
+
+        # Free text is rejected instead of being stored as an override.
+        rejected = client.post(
+            f"/admin/api/devices/{first['id']}/config",
+            json={"system_prompt": "你是设备一的专属角色。"},
+        )
+        assert rejected.status_code == 400
+        assert "stage_id" in rejected.json()["detail"]
 
         # Reset returns the device to the global defaults.
         reset = client.post(
@@ -263,16 +283,21 @@ def test_standby_presence_and_scoped_settings(tmp_path):
         cfg = client.get(url, headers=h).json()
         assert cfg["scope"] == "device" and cfg["voices"]
         body = {
-            "system_prompt": "请简短回答。", "voice": "sitong", "speech_rate": 20,
+            "stage_id": "stage-preschool", "voice": "sitong", "speech_rate": 20,
             "volume": 45, "llm_model": "qwen-plus", "thinking": True,
         }
         saved = client.post(url, headers=h, json=body).json()
-        assert saved["ok"] and {key: saved[key] for key in body} == body
+        assert saved["ok"]
+        assert saved["stage_id"] == "stage-preschool"
+        assert {key: saved[key] for key in ("voice", "speech_rate", "volume", "llm_model", "thinking")} == {
+            key: body[key] for key in ("voice", "speech_rate", "volume", "llm_model", "thinking")
+        }
         updated = client.get(url, headers=h).json()
-        assert {key: updated[key] for key in body} == body
+        assert updated["stage_id"] == "stage-preschool"
+        assert updated["volume"] == 45
         other = create_device(client, "另一台设备")
         second = client.get(url, headers={"Authorization": "Bearer " + other["token"]}).json()
-        assert second["system_prompt"] != body["system_prompt"]
+        assert second["stage_id"] != body["stage_id"]
         with client.websocket_connect("/ws", headers=h) as ws:
             ws.send_json({"type":"hello","config":{"version":2}})
             assert ws.receive_json()["code"] == 200
@@ -300,3 +325,112 @@ def test_anonymous_device_cannot_overwrite_global_via_scoped_url(tmp_path):
         url = "/device/agent-config?scope=device"
         assert client.get(url).status_code == 403
         assert client.post(url, json={"volume":40}).status_code == 403
+
+def test_legacy_device_prompt_is_ignored(tmp_path) -> None:
+    import json
+
+    with make_client(tmp_path) as client:
+        login(client)
+        device = create_device(client, "旧版设备")
+        store = client.app.state.devices
+        with store._connect() as db:
+            db.execute(
+                "UPDATE devices SET config_json=? WHERE id=?",
+                (
+                    json.dumps(
+                        {"system_prompt": "旧版自由提示词", "voice": "sitong"},
+                        ensure_ascii=False,
+                    ),
+                    device["id"],
+                ),
+            )
+
+        detail = client.get(f"/admin/api/devices/{device['id']}").json()
+        assert detail["device"]["legacy_prompt_ignored"] is True
+        assert "system_prompt" not in detail["device"]["config"]
+        assert detail["device"]["config"]["voice"] == "sitong"
+        assert detail["device"]["effective"]["stage_id"] == "stage-general"
+
+        # Saving any other field succeeds and drops the retired prompt.
+        saved = client.post(
+            f"/admin/api/devices/{device['id']}/config", json={"volume": 44}
+        )
+        assert saved.status_code == 200, saved.text
+        assert saved.json()["device"]["legacy_prompt_ignored"] is False
+        with store._connect() as db:
+            row = db.execute(
+                "SELECT config_json FROM devices WHERE id=?", (device["id"],)
+            ).fetchone()
+        assert "system_prompt" not in json.loads(row["config_json"])
+
+
+def test_device_stage_isolation_follows_global(tmp_path) -> None:
+    with make_client(tmp_path) as client:
+        login(client)
+        fixed = create_device(client, "固定小学", "fixed-primary")
+        follower = create_device(client, "跟随全局", "follow-global")
+        client.post(
+            f"/admin/api/devices/{fixed['id']}/config",
+            json={"stage_id": "stage-primary"},
+        )
+        fixed_headers = {"Authorization": f"Bearer {fixed['token']}"}
+        follower_headers = {"Authorization": f"Bearer {follower['token']}"}
+
+        client.post("/admin/api/settings", json={"stage_id": "stage-general"})
+        assert (
+            client.get("/device/agent-config", headers=fixed_headers).json()["stage_id"]
+            == "stage-primary"
+        )
+        assert (
+            client.get("/device/agent-config", headers=follower_headers).json()[
+                "stage_id"
+            ]
+            == "stage-general"
+        )
+
+        client.post("/admin/api/settings", json={"stage_id": "stage-senior"})
+        assert (
+            client.get("/device/agent-config", headers=fixed_headers).json()["stage_id"]
+            == "stage-primary"
+        )
+        assert (
+            client.get("/device/agent-config", headers=follower_headers).json()[
+                "stage_id"
+            ]
+            == "stage-senior"
+        )
+
+def test_device_can_return_to_inheriting_the_role(tmp_path) -> None:
+    with make_client(tmp_path) as client:
+        login(client)
+        device = create_device(client, "可切换角色")
+        headers = {"Authorization": f"Bearer {device['token']}"}
+
+        saved = client.post(
+            f"/admin/api/devices/{device['id']}/config",
+            json={"stage_id": "stage-primary", "voice": "sitong"},
+        )
+        assert saved.status_code == 200
+        assert client.get("/device/agent-config", headers=headers).json()[
+            "stage_id"
+        ] == "stage-primary"
+
+        cleared = client.post(
+            f"/admin/api/devices/{device['id']}/config",
+            json={"stage_id": None},
+        )
+        assert cleared.status_code == 200, cleared.text
+        assert "stage_id" not in cleared.json()["device"]["overrides"]
+        # The other overrides stay; only the role returns to the global one.
+        assert cleared.json()["device"]["overrides"]["voice"] == "sitong"
+        assert client.get("/device/agent-config", headers=headers).json()[
+            "stage_id"
+        ] == "stage-general"
+
+        client.post("/admin/api/settings", json={"stage_id": "stage-junior"})
+        assert client.get("/device/agent-config", headers=headers).json()[
+            "stage_id"
+        ] == "stage-junior"
+        assert client.get("/device/agent-config", headers=headers).json()[
+            "voice"
+        ] == "sitong"

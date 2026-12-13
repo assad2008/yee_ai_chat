@@ -126,7 +126,8 @@ agent_server/
 - `{"type":"request_text","text":"用户说的话"}`：设备可显示用户字幕
 - `{"type":"reply_text","text":"小艾的回复"}`：设备可显示回复字幕
 - `{"type":"response.audio.done"}`：本轮音频已发送完毕，设备还需播完本地队列
-- `{"type":"agent.config","config":{...}}`：设备唤醒后上报板子网页保存的语音设置（音色、语速、音量、人设、模型、思考模式），服务端应用并写入 `data/agent_settings.json`
+- `{"type":"agent.config","config":{...}}`：设备唤醒后上报板子网页保存的语音设置（音色、语速、音量、角色模板、模型、思考模式），服务端应用并写入 `data/agent_settings.json`
+- `{"type":"agent.config.applied","applied":[...],"ignored":[...],"stage_id":"...","policy_version":"..."}`：服务端回报本次实际应用的字段；旧固件回传的 `system_prompt` 会出现在 `ignored` 中，不会生效
 - `{"type":"agent.command","action":"show_weather","reason":"user_show_display","silent":true}`：设备切回天气 + 时钟页面，并结束当前对话
 - `{"type":"agent.command","action":"end_session","reason":"idle_timeout","silent":true}`：设备结束对话。`silent=true` 时不播放“再见”提示音（30 秒空闲超时用）；用户明确说“对话结束/不想对话/再见”时为 `false`
 - `{"type":"agent.activity"}`：VAD 检测到用户开始说话，设备收到后重置本地 35 秒空闲兜底计时（无需回复）
@@ -295,9 +296,9 @@ TTS ok: ...
 ### 6.1 YeeAI 管理后台（板子后台为主，`/admin`）
 
 日常设置请在板子后台 `http://<板子IP>/` 的“AI / 大模型配置”里改：音色、语速、
-音量、人设、模型、思考模式。保存后存在板子 `d_ai_agent_params`，每次唤醒连上
+音量、角色模板、模型、思考模式。保存后存在板子 `d_ai_agent_params`，每次唤醒连上
 WebSocket 会作为 `agent.config` 发给服务端，并写入 `data/agent_settings.json`。
-板子参数区约 1023 字节，人设建议不超过 240 个汉字。
+角色模板正文由服务端受控发布，板子回传的旧“人设”正文一律不采用。
 
 YeeAI 管理后台使用**账号密码登录**：
 
@@ -317,12 +318,12 @@ http://<服务器IP>:<端口>/admin
 登录后可以：
 
 - **概览** `/admin/overview`：服务版本、运行时长、NLS/LLM/天气/搜索配置、活跃会话、今日会话/轮次；
-- **设备** `/admin/devices`：添加设备并生成专属 Token，查看在线状态/上次连接，按设备配置音色、
-  系统提示词、大模型参数、工具和对话行为；
+- **设备** `/admin/devices`：添加设备并生成专属 Token，查看在线状态/上次连接，按设备选择
+  角色模板并配置音色、大模型参数、工具和对话行为；
 - **大模型** `/admin/llm`：OpenAI 兼容的接口地址、模型名称、调用 Key、温度、思考模式，以及“测试大模型 API”；
 - **音色与语音** `/admin/voice`：音色、语速、TTS 合成音量、TTS 音调，以及阿里云 AccessKey ID /
   Secret、语音项目 AppKey、地域；Secret 只写不回显；
-- **提示词与工具** `/admin/prompt`：内置和自定义角色模板（天才同桌、老师、故事大王等）、系统提示词、
+- **提示词与工具** `/admin/prompt`：六套只读角色模板（通用版 + 学前/小学/初中/高中/大学）的选择与预览、
   单工具启用/禁用、工具总开关、欢迎语、空闲超时、历史轮数、默认城市/时区；
 - **会话** `/admin/sessions`：按设备/日期筛选、分页查看；点“查看”进入
   `/admin/sessions/<id>`，按时间顺序显示用户和小艾的一来一往；
@@ -337,9 +338,10 @@ JSON 接口分开：接口在 `/admin/api/*`（会话详情是 `/admin/api/sessi
 的“最后一句”和轮次仍然保留。旧版本创建的会话没有历史消息，详情页会显示
 当时记录的最后一句。
 
-大模型、语音和提示词配置保存在 `data/agent_settings.json`。NLS Secret 只有在你
+大模型、语音和角色配置保存在 `data/agent_settings.json`。NLS Secret 只有在你
 从页面显式修改时才会写进去；没改过时继续从 `.env` 读取。AccessKey ID / AppKey
-在页面上只显示掩码。角色模板保存在 `data/prompt_presets.json`。
+在页面上只显示掩码。角色模板是六套受控只读正文（通用版和五个学段），随代码发布，
+不能从页面编辑；旧的自定义提示词文件和自由正文不再读取。
 
 设备、设备 Token 和每台设备的独立配置保存在 `data/devices.db`。每台设备在
 `/admin/devices` 里单独添加，Token 在添加时生成，也可以随时重新生成（旧 Token
@@ -347,7 +349,7 @@ JSON 接口分开：接口在 `/admin/api/*`（会话详情是 `/admin/api/sessi
 
 - 新设备默认继承全局 AI 配置；全局页面改了，没覆盖的字段会跟着变；
 - 在设备页保存后，保存过的字段成为该设备的独立配置，不影响其他设备；
-- 设备网页保存音色/人设时，只写入这台设备的覆盖项（不再覆盖全局）；
+- 设备网页保存音色/角色时，只写入这台设备的覆盖项（不再覆盖全局）；
 - 点“恢复继承全局”可以清除该设备的全部覆盖项。
 
 每台设备用哪个 Token，就使用哪份配置；服务端不需要知道设备的 MAC 地址。旧的
@@ -602,11 +604,11 @@ WebSocket Upgrade 请求头；服务端 `/ws` 同时兼容 query token 和 Autho
   `voice`、`thinking`、`model`，供板子网页“检测 AI 配置”使用；Token 放在
   `Authorization: Bearer <token>` 头里。
 - `GET /device/agent-config`（同样用 Authorization 头）返回当前生效的 `voice`、
-  `speech_rate`、`volume`、`system_prompt`、`llm_model`、`thinking`。板子网页每次
-  打开 AI 页时调用它，合并进 `d_ai_agent_params` 并刷新表单。
-- `POST /device/agent-config` 接收上述六个字段（其余字段忽略），立即写入
-  `data/agent_settings.json` 并刷新运行配置；板子网页“保存配置”时会自动调用，
-  不必等下一次唤醒/`agent.config`。
+  `speech_rate`、`volume`、`stage_id`、`stage_name`、`policy_version`、`llm_model`、
+  `thinking`。板子网页每次打开 AI 页时调用它，合并进 `d_ai_agent_params` 并刷新表单。
+- `POST /device/agent-config` 接收上述可写字段（其余字段忽略），写入这台设备的覆盖项
+  并刷新运行配置。旧固件回传的 `system_prompt` 一律不生效，响应里通过
+  `applied` / `ignored` 明确回报，不会改写全局或单设备角色。
 - `POST /device/voice-test`（同样用 Authorization 头）请求体可带板子保存的
   `voice`、`speech_rate`、`volume`；用指定音色合成一句测试话并返回 WAV，板子下载到
   SD NAND 后通过扬声器播放，对应“测试语音”。
@@ -622,11 +624,13 @@ make bk7258 PROJECT=beken_genie -j8
 
 OTA 包：`build/beken_genie/bk7258/encrypt/app_pack.rbl`。
 
-> 板子网页“AI / 大模型配置”里的音色、语速、音量、人设、模型、思考模式会保存到
+> 板子网页“AI / 大模型配置”里的音色、语速、音量、模型、思考模式会保存到
 > easyflash 的 `d_ai_agent_params`，唤醒后作为 `agent.config` 发给服务端；打开页面时
 > 会先从服务端 `GET /device/agent-config` 同步，保存时会立即
 > `POST /device/agent-config` 推送。这些值现在按设备保存到 `data/devices.db`，
 > 只影响发送它们的那台设备；`.env` / 全局页面里的对应项只作为新设备的初始默认值。
+> 角色由服务端六套模板决定，板子回传的旧 `system_prompt` 只会在响应 `ignored`
+> 中标注，不会覆盖角色。
 
 ---
 
@@ -693,7 +697,7 @@ OTA 包：`build/beken_genie/bk7258/encrypt/app_pack.rbl`。
 | `DEEPSEEK_SEARCH_API_KEY` | 空 | 独立搜索 Key；DeepSeek LLM 默认复用 `LLM_API_KEY` |
 | `DEEPSEEK_SEARCH_URL` | `https://api.deepseek.com/v1/tools/search` | DeepSeek Search API 地址 |
 | `WEB_SEARCH_TIMEOUT` | 12 | 联网搜索超时（秒） |
-| `AGENT_SYSTEM_PROMPT` | 内置 | 人设 |
+| `AGENT_STAGE` | `stage-general` | 角色模板（六选一），护栏由服务端组合 |
 | `VAD_PROVIDER` | `adaptive` | `adaptive` = 去直流、底噪自适应、有效人声毫秒与短词收尾；`energy` = 旧均方阈值，用于回退 |
 | `VAD_ENERGY_THRESHOLD` | 450 | 仅 `energy` 模式使用：未去直流的均方阈值，嘈杂环境调高 |
 | `VAD_END_MS` | 400 | 普通句连续静音达到该时长后断句；旧 `energy` 模式可按回退配置设为 480 |
@@ -892,4 +896,4 @@ C 阶段先只做高收益部分，不引入全双工语音插话：
 - NLS Token 用 AccessKey 在服务端获取并缓存；不要把 AccessKey/Token 写进固件。
 - 设备 Token 由 `/admin/devices` 生成并保存在 `data/devices.db`，请通过 `Authorization: Bearer <Token>` 传递；也兼容 `?token=`，但建议只走 `wss://`。
 - 设备音频固定 PCM 16 kHz/20 ms；如改固件采样率，服务端 `SAMPLE_RATE`/`FRAME_MS` 要同步。
-- 后台改的**全局**音色/语速/人设/模型/思考模式存 `data/agent_settings.json`，重启保留；删掉该文件或点“恢复默认”即回到 `.env`。设备页保存的独立配置存在 `data/devices.db`，不受全局“恢复默认”影响；需要同步恢复时点设备页的“恢复继承全局”。
+- 后台改的**全局**音色/语速/角色模板/模型/思考模式存 `data/agent_settings.json`，重启保留；删掉该文件或点“恢复默认”即回到 `.env`。设备页保存的独立配置存在 `data/devices.db`，不受全局“恢复默认”影响；需要同步恢复时点设备页的“恢复继承全局”。

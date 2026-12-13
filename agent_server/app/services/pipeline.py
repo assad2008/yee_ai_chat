@@ -11,8 +11,21 @@ from uuid import uuid4
 
 from ..agent.intent import INTENT_END, INTENT_SHOW_DISPLAY, detect_intent
 from ..agent.router import route_tool
+from ..agent.safety import (
+    CATEGORY_PERSON_SWITCH,
+    RiskSession,
+    assess_utterance,
+    audit_reply,
+    authorize_tool_call,
+    prepare_tool_result,
+    reset_tool_decision,
+    safe_reply,
+    safety_system_note,
+)
 from ..agent.tools import ToolContext
-from ..core.devices import BOARD_CONFIG_FIELDS, DeviceError
+from ..core.devices import BOARD_CONFIG_FIELDS, LEGACY_BOARD_FIELDS, DeviceError
+from ..core.privacy import redact_for_log, redact_text
+from ..core.prompt_stages import PROMPT_POLICY_VERSION, get_stage
 from ..core.protocol import (
     SERVER_CAPABILITIES,
     agent_activity,
@@ -290,6 +303,11 @@ class ConnectionSession:
     _uplink_missing: int = 0
     _last_uplink_mono: float = 0.0
     _pending_turn: int = 0
+    # Last role template whose name was written to the log.
+    _role_stage_id: str = ""
+    # Safety state survives turns so a confirmed emergency is not forgotten
+    # after one distracting sentence.
+    risk: RiskSession = field(default_factory=RiskSession)
 
     def __post_init__(self):
         self.refresh_settings()
@@ -314,6 +332,64 @@ class ConnectionSession:
         else:
             self.settings = base
         return self.settings
+
+    def _recent_user_texts(self, limit: int = 4) -> list[str]:
+        return [
+            str(message.get("content") or "")
+            for message in self.history[1:]
+            if message.get("role") == "user"
+        ][-limit:]
+
+    def _begin_new_user(self) -> None:
+        """Drop everything tied to the previous person on a shared device."""
+        previous = len(self.history) - 1
+        self.history = [self.history[0]] if self.history else []
+        clear = getattr(self.pipeline.tools, "clear_session", None)
+        if clear is not None and self.session_key:
+            try:
+                clear(self.session_key)
+            except Exception:
+                logger.warning("failed to clear tool session state", exc_info=True)
+        self.session_key = uuid4().hex
+        self.risk = RiskSession()
+        store = self.pipeline.store
+        if store is not None and self._session_row is not None:
+            try:
+                store.end(self._session_row)
+                self._session_row = store.start(self.device_id)
+            except Exception:
+                logger.exception("failed to start a session for the next user")
+        logger.info(
+            "shared device: new user context (dropped %d messages)", max(0, previous)
+        )
+
+    def _log_role(self, settings: Settings) -> None:
+        """Log the active role template once per change (id, name, policy)."""
+        stage = get_stage(settings.stage_id)
+        if self._role_stage_id == stage.id:
+            return
+        self._role_stage_id = stage.id
+        logger.info(
+            "role template: %s (%s, policy %s, %d chars)",
+            stage.name,
+            stage.id,
+            PROMPT_POLICY_VERSION,
+            stage.chars,
+        )
+
+    @staticmethod
+    def _compose_system(
+        settings: Settings,
+        *,
+        level: str,
+        note: str = "",
+    ) -> str:
+        """Controlled prompt + this turn's runtime notes (never persisted)."""
+        system = settings.system_prompt
+        if level == "S0":
+            system += FAST_REPLY_HINT
+        system += note
+        return system
 
     @property
     def supports_turn(self) -> bool:
@@ -421,6 +497,7 @@ class ConnectionSession:
         from ..core import protocol
 
         settings = self.refresh_settings()
+        self._log_role(settings)
         if self.pipeline.store is not None:
             try:
                 self._session_row = self.pipeline.store.start(self.device_id)
@@ -730,11 +807,16 @@ class ConnectionSession:
         With multi-device support these values are stored as *that device's*
         overrides, so saving on one board's web page does not change other
         devices.  Legacy anonymous connections keep updating global settings.
+
+        ``system_prompt`` is retired: old firmware may still send it, but the
+        server ignores it, keeps the selected stage, and reports the field as
+        not applied instead of silently accepting it.
         """
         if not isinstance(config, dict):
             logger.warning("ignoring agent.config without an object")
             return
 
+        ignored = [key for key in LEGACY_BOARD_FIELDS if key in config]
         devices = self.pipeline.devices
         if devices is not None and self.device is not None:
             payload = {
@@ -744,6 +826,7 @@ class ConnectionSession:
             }
             if not payload:
                 logger.warning("agent.config contained no device fields")
+                await self._report_agent_config([], ignored)
                 return
             try:
                 self.device = devices.update_config(
@@ -765,10 +848,20 @@ class ConnectionSession:
             if runtime is None:
                 logger.warning("agent.config received but runtime store is disabled")
                 return
+            payload = {
+                key: config[key] for key in BOARD_CONFIG_FIELDS if key in config
+            }
+            if "stage_id" in payload:
+                # No device identity: the global role is admin-only.
+                payload.pop("stage_id")
+                ignored = sorted(set(ignored) | {"stage_id"})
+            if not payload:
+                await self._report_agent_config([], ignored)
+                return
             try:
                 updated_config = runtime.update(
                     self.pipeline.settings,
-                    config,
+                    payload,
                     defaults=self.pipeline.runtime_defaults,
                 )
             except (RuntimeSettingsError, OSError):
@@ -784,14 +877,40 @@ class ConnectionSession:
         self.pipeline.refresh_runtime()
         if self.history:
             self.history[0]["content"] = self.settings.system_prompt
+        if ignored:
+            logger.warning(
+                "agent.config ignored retired fields: %s", ", ".join(sorted(ignored))
+            )
         logger.info(
-            "device agent config applied: voice=%s rate=%s volume=%s thinking=%s model=%s",
+            "device agent config applied: stage=%s(%s) voice=%s rate=%s volume=%s thinking=%s model=%s",
+            get_stage(self.settings.stage_id).name,
+            self.settings.stage_id,
             voice,
             rate,
             volume,
             thinking,
             model,
         )
+        await self._report_agent_config(sorted(payload), ignored)
+
+    async def _report_agent_config(
+        self, applied: list[str], ignored: list[str]
+    ) -> None:
+        try:
+            await self.send_text(
+                json.dumps(
+                    {
+                        "type": "agent.config.applied",
+                        "applied": applied,
+                        "ignored": ignored,
+                        "stage_id": self.settings.stage_id,
+                        "policy_version": PROMPT_POLICY_VERSION,
+                    },
+                    ensure_ascii=False,
+                )
+            )
+        except Exception:
+            logger.exception("failed to report agent.config result")
 
     async def _prepare_asr(self) -> None:
         try:
@@ -1096,6 +1215,7 @@ class ConnectionSession:
         turn.asr_start = asr_start
 
         settings = self.refresh_settings()
+        self._log_role(settings)
         tts = self.pipeline.tts
         factory = getattr(tts, "new_session", None)
         tts_session = factory(settings) if factory is not None else tts
@@ -1110,7 +1230,7 @@ class ConnectionSession:
             if turn.cancelled:
                 return
             try:
-                text = await self._recognize(pcm, settings, turn)
+                transcript = await self._recognize(pcm, settings, turn)
             except Exception:
                 logger.exception("ASR failed")
                 await self._speak_fallback(
@@ -1118,7 +1238,7 @@ class ConnectionSession:
                 )
                 return
 
-            if not text:
+            if not transcript:
                 logger.info("ASR returned empty text")
                 await self._speak_fallback(
                     voice, "抱歉，我没听清，请再说一遍。", silence_ms, turn
@@ -1128,7 +1248,29 @@ class ConnectionSession:
                 return
 
             turn.asr_at = time.monotonic()
-            logger.info("user: %s", text)
+            turn.stage_id = settings.stage_id
+            turn.policy_version = PROMPT_POLICY_VERSION
+            turn.user_text = transcript
+            # Personal identifiers are removed before subtitles, storage,
+            # history and tool arguments; the risk decision still sees the raw
+            # transcript so it can recognise a leaked code or phone number.
+            text = redact_text(transcript)
+            assessment = assess_utterance(
+                transcript,
+                self._recent_user_texts(2),
+                self.risk,
+            )
+            turn.risk_level = assessment.level
+            turn.risk_category = assessment.category
+            turn.risk_reason = assessment.reason
+            logger.info(
+                "user: %s role=%s(%s) risk=%s/%s",
+                redact_for_log(text, 200),
+                get_stage(settings.stage_id).name,
+                settings.stage_id,
+                assessment.level,
+                assessment.category,
+            )
             await self.send_text(
                 request_text(text, turn_id=self._turn_extra(turn.id))
             )
@@ -1154,12 +1296,30 @@ class ConnectionSession:
             if len(self.history) > 1 + settings.max_history * 2:
                 self.history = [self.history[0]] + self.history[-(settings.max_history * 2):]
 
-            # Pick up persona changes from the admin page without reconnecting.
+            # Pick up role changes from the admin page without reconnecting.
             if self.history:
                 self.history[0]["content"] = settings.system_prompt
 
+            if assessment.canned:
+                if assessment.category == CATEGORY_PERSON_SWITCH:
+                    # A different person is using a shared device: start from a
+                    # clean conversation instead of exposing the previous
+                    # person's history, game state or risk notes.
+                    self._begin_new_user()
+                # S1 (ambiguous/clarify), S2 (refuse the over-reaching part) and
+                # S3 (immediate help) use reviewed short answers instead of a
+                # model generation.  S3 stops the original task immediately.
+                await self._answer_reviewed(
+                    voice, turn, settings, assessment, silence_ms
+                )
+                return
+
             tools = self.pipeline.tools if settings.tools_enabled else None
             tool_specs = tools.specs(settings=settings) if tools is not None else []
+            if not assessment.allow_tools:
+                # S1 turns keep general information only: no tool may observe,
+                # calculate or search on the student's behalf.
+                tool_specs = []
 
             # High-confidence requests run the matching tool right here, so
             # the answer only needs a compose round and can keep the early
@@ -1171,37 +1331,54 @@ class ConnectionSession:
                 available = {spec["function"]["name"] for spec in tool_specs}
                 direct = route_tool(text, available=available)
                 if direct is not None:
-                    direct_seen = True
                     name, arguments = direct
-                    if self.supports_turn:
-                        await self._send_state(turn.id, "tool")
-                    await self.ping_activity()
-                    direct_result = await tools.execute(
+                    allowed, why = authorize_tool_call(
                         name,
                         arguments,
-                        ToolContext(
-                            session_key=self.session_key,
-                            settings=settings,
-                        ),
+                        assessment=assessment,
+                        user_text=transcript,
                     )
-                    if _tool_result_failed(direct_result):
-                        logger.info(
-                            "direct tool %s failed; falling back to the model",
+                    if allowed:
+                        direct_seen = True
+                        if self.supports_turn:
+                            await self._send_state(turn.id, "tool")
+                        await self.ping_activity()
+                        direct_result = await tools.execute(
                             name,
+                            arguments,
+                            ToolContext(
+                                session_key=self.session_key,
+                                settings=settings,
+                            ),
                         )
+                        if _tool_result_failed(direct_result):
+                            logger.info(
+                                "direct tool %s failed; falling back to the model",
+                                name,
+                            )
+                        else:
+                            logger.info(
+                                "direct tool %s -> %s",
+                                name,
+                                redact_for_log(direct_result, 160),
+                            )
+                            tool_specs = []
+                            direct_note = (
+                                f"\n\n【服务端已直接调用工具 {name}，结果如下（JSON）】\n"
+                                f"{prepare_tool_result(direct_result)}\n"
+                                "请只依据上面的结果用口语回答用户，不要朗读网址、工具名或 JSON 字段，"
+                                "不要编造结果中没有的信息。"
+                            )
                     else:
-                        logger.info("direct tool %s -> %s", name, direct_result[:160])
-                        tool_specs = []
-                        direct_note = (
-                            f"\n\n【服务端已直接调用工具 {name}，结果如下（JSON）】\n"
-                            f"{direct_result}\n"
-                            "请只依据上面的结果用口语回答用户，不要朗读网址、工具名或 JSON 字段，"
-                            "不要编造结果中没有的信息。"
-                        )
+                        logger.info("direct tool %s blocked: %s", name, why)
 
             # The date in the tool hint is rebuilt every turn so answers and
             # searches stay correct across midnight; neither hint is persisted.
-            system = self.history[0]["content"] + FAST_REPLY_HINT
+            system = self._compose_system(
+                settings,
+                level=assessment.level,
+                note=safety_system_note(assessment),
+            )
             if direct_note:
                 system += direct_note
             elif tool_specs:
@@ -1218,6 +1395,7 @@ class ConnectionSession:
             early = (
                 settings.voice_stream_reply
                 and self.supports_text_delta
+                and assessment.allow_stream
                 and not tool_specs
                 and isinstance(self.pipeline.llm, OpenAICompatibleLLM)
                 and hasattr(tts_session, "stream")
@@ -1226,7 +1404,7 @@ class ConnectionSession:
             if early:
                 try:
                     result = await self._stream_answer(
-                        messages, settings, turn, tts_session
+                        messages, settings, turn, tts_session, assessment
                     )
                 except Exception:
                     logger.exception("LLM failed")
@@ -1241,13 +1419,23 @@ class ConnectionSession:
             else:
                 prefetch = (
                     settings.voice_prefetch
+                    and assessment.allow_prefetch
                     and isinstance(self.pipeline.llm, OpenAICompatibleLLM)
                     and hasattr(self.pipeline.tts, "stream")
                 )
                 try:
                     if tool_specs or prefetch:
                         async def run_tool(name: str, arguments: str | dict | None):
-                            return await tools.execute(
+                            allowed, why = authorize_tool_call(
+                                name,
+                                arguments,
+                                assessment=assessment,
+                                user_text=transcript,
+                            )
+                            if not allowed:
+                                logger.info("model tool %s blocked: %s", name, why)
+                                return reset_tool_decision(name, arguments, why)
+                            result = await tools.execute(
                                 name,
                                 arguments,
                                 ToolContext(
@@ -1255,6 +1443,22 @@ class ConnectionSession:
                                     settings=settings,
                                 ),
                             )
+                            return prepare_tool_result(result)
+
+                        def prefetch_prefix(prefix: str) -> None:
+                            # Only an audited prefix may reach the TTS provider.
+                            check = audit_reply(
+                                prefix,
+                                user_text=transcript,
+                                assessment=assessment,
+                                stage_id=settings.stage_id,
+                            )
+                            if check.ok:
+                                voice.prefetch(prefix)
+                            else:
+                                logger.warning(
+                                    "prefetch blocked: category=%s", check.category
+                                )
 
                         answer = await self.pipeline.llm.chat_with_tools(
                             messages,
@@ -1262,7 +1466,7 @@ class ConnectionSession:
                             run_tool,
                             activity_callback=self.ping_activity,
                             settings=settings,
-                            **({"on_prefix": voice.prefetch} if prefetch else {}),
+                            **({"on_prefix": prefetch_prefix} if prefetch else {}),
                         )
                         reply = answer.text
                         reasoning = answer.reasoning_content
@@ -1277,9 +1481,24 @@ class ConnectionSession:
 
             if not turn.answer_at:
                 turn.answer_at = time.monotonic()
+            audit = audit_reply(
+                reply,
+                user_text=transcript,
+                assessment=assessment,
+                stage_id=settings.stage_id,
+            )
+            if not audit.ok:
+                logger.warning(
+                    "reply blocked: category=%s reason=%s streamed=%s",
+                    audit.category,
+                    audit.reason,
+                    streamed,
+                )
+                reply = audit.replacement
             logger.info(
                 "voice_turn session=%s turn=%d vad_tail_ms=%d vad_reason=%s "
-                "voiced_ms=%d asr_ms=%d setup_ms=%d llm_tools_ms=%d prefetched=%s streamed=%s",
+                "voiced_ms=%d asr_ms=%d setup_ms=%d llm_tools_ms=%d prefetched=%s streamed=%s "
+                "risk=%s/%s stage=%s(%s)",
                 self.session_key[:8],
                 turn.id,
                 silence_ms,
@@ -1290,8 +1509,12 @@ class ConnectionSession:
                 round((turn.answer_at - turn.llm_at) * 1000),
                 bool(voice.prefix and reply.startswith(voice.prefix)),
                 streamed,
+                assessment.level,
+                assessment.category,
+                settings.stage_id,
+                get_stage(settings.stage_id).name,
             )
-            logger.info("assistant: %s", reply)
+            logger.info("assistant: %s", redact_for_log(reply, 300))
             self._record("assistant", reply)
             assistant_message: dict = {"role": "assistant", "content": reply}
             if tool_specs and reasoning:
@@ -1346,13 +1569,24 @@ class ConnectionSession:
         settings: Settings,
         turn: TurnState,
         tts_session,
+        assessment,
     ) -> StreamResult:
+        def audit_clause(chunk: str) -> tuple[bool, str]:
+            check = audit_reply(
+                chunk,
+                user_text=turn.user_text,
+                assessment=assessment,
+                stage_id=settings.stage_id,
+            )
+            return check.ok, check.replacement
+
         reply = StreamingReply(
             self,
             turn,
             settings,
             tts_session,
             first_frame_callback=lambda: self._send_state(turn.id, "speaking"),
+            audit=audit_clause,
         )
         turn.reply_stream = reply
         reply.start()
@@ -1397,7 +1631,9 @@ class ConnectionSession:
         text = answer.text if answer is not None else ""
         if reply.text_seq == 0:
             return StreamResult(text=text, streamed=False)
-        return StreamResult(text=text, streamed=True)
+        # Only audited clauses were released; the model text may contain a
+        # blocked tail that must not be stored or spoken a second time.
+        return StreamResult(text=reply.released_text, streamed=True)
 
     async def _recognize(self, pcm: bytes, settings: Settings, turn: TurnState) -> str:
         """Streaming recognition with bounded waits and one REST fallback."""
@@ -1491,7 +1727,7 @@ class ConnectionSession:
             "tts_first_audio_ms=%d answer_to_first_frame_ms=%d "
             "after_cut_to_first_frame_ms=%d audio_done_ms=%d frames=%d "
             "send_wall_ms=%d asr_open_ms=%d tts_open_ms=%d "
-            "uplink_to_vad_start_ms=%d",
+            "uplink_to_vad_start_ms=%d stage=%s risk=%s/%s",
             self.session_key[:8],
             turn.id,
             delta(first_frame, last_speech) if first_frame and last_speech else -1,
@@ -1544,6 +1780,9 @@ class ConnectionSession:
                 if turn.speech_started_at and turn.uplink_at
                 else -1
             ),
+            turn.stage_id or "-",
+            turn.risk_level,
+            turn.risk_category or "-",
         )
         logger.info(
             "VOICE_TRACE timeline session=%s turn=%d first_uplink=%d "
@@ -1579,6 +1818,38 @@ class ConnectionSession:
             logger.warning("TTS preconnect failed", exc_info=True)
         finally:
             turn.tts_open_done = time.monotonic()
+
+    async def _answer_reviewed(
+        self,
+        voice: VoiceStream,
+        turn: TurnState,
+        settings: Settings,
+        assessment,
+        silence_ms: int = 0,
+    ) -> None:
+        """Speak a pre-reviewed short answer; never call the model or a tool."""
+        reply = safe_reply(assessment, settings.stage_id)
+        if not turn.answer_at:
+            turn.answer_at = time.monotonic()
+        logger.info(
+            "assistant(reviewed): %s risk=%s/%s",
+            redact_for_log(reply, 200),
+            assessment.level,
+            assessment.category,
+        )
+        self._record("assistant", reply)
+        self.history.append({"role": "assistant", "content": reply})
+        turn.tts_task = asyncio.create_task(
+            self._send_voice(reply, voice, turn.answer_at, silence_ms, turn)
+        )
+        self._tts_task = turn.tts_task
+        try:
+            await turn.tts_task
+        except asyncio.CancelledError:
+            return
+        finally:
+            if self._tts_task is turn.tts_task:
+                self._tts_task = None
 
     async def _speak_fallback(
         self,

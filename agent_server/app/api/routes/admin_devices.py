@@ -18,6 +18,7 @@ from ...core.devices import (
     mask_token,
 )
 from ...core.prompt_presets import PromptPresetStore
+from ...core.prompt_stages import PROMPT_POLICY_VERSION
 from ...core.runtime_settings import VOICES
 from ...core.settings import Settings
 from ..dependencies import (
@@ -64,6 +65,7 @@ def _public_device(
     data["online"] = int(device["id"]) in (_presence(request) if seen is None else seen)
     data["overrides"] = dict(device.get("config") or {})
     data["override_count"] = len(device.get("config") or {})
+    data["legacy_prompt_ignored"] = bool(device.get("legacy_prompt_ignored"))
     data["effective"] = device_config_payload(effective)
     return data
 
@@ -176,6 +178,8 @@ async def device_detail(
         "tools": tools.catalog() if tools is not None else [],
         "tools_available": tools is not None,
         "presets": presets.list(),
+        "stages": presets.list(),
+        "prompt_policy_version": PROMPT_POLICY_VERSION,
     }
 
 

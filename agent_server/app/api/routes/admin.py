@@ -14,9 +14,10 @@ from fastapi.responses import HTMLResponse, Response
 from ...core.admin_auth import AdminStore
 from ...core.audio import pcm_to_wav
 from ...core.paths import WEB_DIR
-from ...core.prompt_presets import (
-    PromptPresetError,
-    PromptPresetStore,
+from ...core.prompt_stages import (
+    PROMPT_POLICY_VERSION,
+    get_stage,
+    stage_public_list,
 )
 from ...core.runtime_settings import (
     FIELD_MAP,
@@ -34,7 +35,6 @@ from ...services.tts import TTSError
 from ...services.voice.vad import webrtcvad_available
 from ..dependencies import (
     get_admin_store,
-    get_prompt_presets,
     get_settings,
     get_store,
     require_admin,
@@ -105,6 +105,12 @@ async def admin_config(
             "thinking": settings.llm_thinking,
             "api_key_set": bool(settings.llm_api_key),
         },
+        "prompt": {
+            "stage_id": settings.stage_id,
+            "stage_name": get_stage(settings.stage_id).name,
+            "policy_version": PROMPT_POLICY_VERSION,
+            "editable": False,
+        },
         "tools": {
             "enabled": settings.tools_enabled,
             "timezone": settings.timezone,
@@ -136,7 +142,6 @@ async def admin_config(
 async def admin_settings_get(
     request: Request,
     settings: Settings = Depends(get_settings),
-    preset_store: PromptPresetStore = Depends(get_prompt_presets),
     _: None = Depends(require_admin),
 ):
     runtime: RuntimeSettingsStore = request.app.state.runtime
@@ -148,7 +153,10 @@ async def admin_settings_get(
         "defaults": runtime.public_config(request.app.state.runtime_defaults),
         "voices": VOICES,
         "provider": settings.llm_provider,
-        "presets": preset_store.list(),
+        "presets": stage_public_list(),
+        "stages": stage_public_list(),
+        "prompt_policy_version": PROMPT_POLICY_VERSION,
+        "prompt_editable": False,
         "tools": tools.catalog() if tools is not None else [],
         "tools_available": tools is not None,
     }
@@ -296,42 +304,37 @@ async def admin_llm_test(
 
 @router.get("/admin/api/presets")
 async def admin_presets(
-    preset_store: PromptPresetStore = Depends(get_prompt_presets),
     _: None = Depends(require_admin),
 ):
-    return {"ok": True, "presets": preset_store.list()}
+    """Read-only list of the six reviewed templates."""
+    return {
+        "ok": True,
+        "presets": stage_public_list(),
+        "policy_version": PROMPT_POLICY_VERSION,
+        "editable": False,
+    }
 
 
 @router.post("/admin/api/presets")
 async def admin_preset_create(
     request: Request,
     admin: dict = Depends(require_admin),
-    preset_store: PromptPresetStore = Depends(get_prompt_presets),
     admin_store: AdminStore = Depends(get_admin_store),
 ):
-    try:
-        payload = await request.json()
-    except Exception:
-        raise HTTPException(status_code=400, detail="请求体不是有效的 JSON")
-    if not isinstance(payload, dict):
-        raise HTTPException(status_code=400, detail="请求体必须是 JSON 对象")
-    try:
-        preset = preset_store.create(
-            payload.get("name"),
-            payload.get("prompt"),
-        )
-    except PromptPresetError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-
+    # Free-form prompts are retired; keep the endpoint explicit so old pages
+    # get a clear reason instead of silently storing an unused text.
     admin_store.audit(
-        "prompt_preset_created",
+        "prompt_preset_rejected",
         username=admin.get("username", ""),
         role=admin.get("role", ""),
-        target=preset["name"],
-        detail="创建自定义角色模板",
+        target="prompt_presets",
+        detail="拒绝创建自由提示词模板",
         ip=request.client.host if request.client else "",
     )
-    return {"ok": True, "preset": preset}
+    raise HTTPException(
+        status_code=403,
+        detail="新版只提供六套审核过的角色模板，不再支持创建自定义提示词",
+    )
 
 
 @router.delete("/admin/api/presets/{preset_id}")
@@ -339,23 +342,17 @@ async def admin_preset_delete(
     preset_id: str,
     request: Request,
     admin: dict = Depends(require_admin),
-    preset_store: PromptPresetStore = Depends(get_prompt_presets),
     admin_store: AdminStore = Depends(get_admin_store),
 ):
-    if not preset_store.delete(preset_id):
-        raise HTTPException(
-            status_code=404,
-            detail="模板不存在或内置模板不可删除",
-        )
     admin_store.audit(
-        "prompt_preset_deleted",
+        "prompt_preset_rejected",
         username=admin.get("username", ""),
         role=admin.get("role", ""),
         target=preset_id,
-        detail="删除自定义角色模板",
+        detail="拒绝删除只读角色模板",
         ip=request.client.host if request.client else "",
     )
-    return {"ok": True}
+    raise HTTPException(status_code=403, detail="角色模板为受控只读内容，不能删除")
 
 
 @router.post("/admin/api/tts/preview")
@@ -493,6 +490,7 @@ async def admin_dashboard(
     devices = request.app.state.devices
     live = getattr(request.app.state, "live_sessions", {})
     online_devices = devices.presence(live)
+    stage_name = get_stage(settings.stage_id).name
 
     return {
         "ok": True,
@@ -543,6 +541,9 @@ async def admin_dashboard(
             "max_history": settings.max_history,
             "default_city": settings.default_city,
             "timezone": settings.timezone,
+            "stage_id": settings.stage_id,
+            "stage_name": stage_name,
+            "policy_version": PROMPT_POLICY_VERSION,
         },
         "admin": {
             "current": admin.get("username", ""),

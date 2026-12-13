@@ -282,3 +282,59 @@ def test_runtime_vad_settings_validation(tmp_path) -> None:
         )
     with pytest.raises(RuntimeSettingsError):
         store.update(settings, {"vad_text_assist": "yes"})
+
+def test_stage_selection_and_free_prompt_rejection(tmp_path) -> None:
+    settings = Settings()
+    store = RuntimeSettingsStore(tmp_path / "agent_settings.json")
+    updated = store.update(settings, {"stage_id": "stage-preschool"})
+    assert updated["stage_id"] == "stage-preschool"
+    assert settings.stage_id == "stage-preschool"
+    assert settings.system_prompt.startswith("【身份与交流对象】")
+    assert "【学前儿童 · 童趣小艾】" in settings.system_prompt
+    assert "【小学生 · 成长小艾】" not in settings.system_prompt
+
+    with pytest.raises(RuntimeSettingsError):
+        store.update(settings, {"stage_id": "builtin-teacher"})
+    with pytest.raises(RuntimeSettingsError):
+        store.update(settings, {"system_prompt": "你是一个测试角色。"})
+    assert settings.stage_id == "stage-preschool"
+
+
+def test_legacy_prompt_file_migrates_once(tmp_path) -> None:
+    settings = Settings()
+    settings.stage_id = "stage-general"
+    path = tmp_path / "agent_settings.json"
+    path.write_text(
+        json.dumps({"system_prompt": "旧的儿童玩具助手正文。", "volume": 61}),
+        encoding="utf-8",
+    )
+    store = RuntimeSettingsStore(path)
+    store.load(settings)
+    assert settings.stage_id == "stage-general"
+    assert "旧的儿童玩具助手正文" not in settings.system_prompt
+    assert settings.nls_tts_volume == 61
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    assert "system_prompt" not in raw
+    assert raw["stage_id"] == "stage-general"
+
+    # Running the migration a second time is a no-op.
+    again = Settings()
+    store.load(again)
+    assert again.stage_id == "stage-general"
+    assert again.nls_tts_volume == 61
+
+
+def test_invalid_stage_in_file_keeps_current_stage(tmp_path) -> None:
+    settings = Settings()
+    settings.stage_id = "stage-junior"
+    path = tmp_path / "agent_settings.json"
+    path.write_text(
+        json.dumps({"stage_id": "stage-retired", "volume": 33}),
+        encoding="utf-8",
+    )
+    store = RuntimeSettingsStore(path)
+    store.load(settings)
+    assert settings.stage_id == "stage-junior"
+    assert settings.nls_tts_volume == 33
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    assert raw["stage_id"] == "stage-junior"
