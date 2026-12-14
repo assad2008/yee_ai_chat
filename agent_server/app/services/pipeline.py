@@ -1,4 +1,11 @@
-"""VAD and the voice pipeline: VAD -> ASR -> LLM -> TTS -> PCM frames."""
+"""VAD and the voice pipeline: VAD -> ASR -> LLM -> TTS -> PCM frames.
+
+中文说明：本模块是语音会话的编排层，负责 WebSocket 音频帧收发与背压、端点
+检测（VAD）、流式识别（ASR）、大模型调用与工具循环、回复安全审计、TTS 首包
+预取，以及按 20 ms 帧节拍把 PCM 下发给固件。每个连接对应一个
+``ConnectionSession``，会话级状态（历史、VAD、风险上下文、任务）都挂在它
+上面；跨连接共享的服务实例则集中在 ``AgentPipeline`` 里。
+"""
 from __future__ import annotations
 
 import asyncio
@@ -54,11 +61,17 @@ logger = logging.getLogger(__name__)
 # A short first clause lets TTS start while the model is still generating the
 # rest of the answer. Measured prefix latency dropped from ~500-700 ms to
 # ~300-390 ms with this hint; it is applied per request and not persisted.
+# 中文说明：提示模型先给一句短回应，TTS 因此能在生成继续时先合成首包；该提
+# 示只由 _compose_system 拼进 S0 级别回合的 system 消息，不写入对话历史。
 FAST_REPLY_HINT = "\n请先用一句不超过15个字的话直接回应，再补充细节。"
 
 
 def _tool_result_failed(result: str) -> bool:
-    """A tool-side error falls back to the model instead of composing around it."""
+    """A tool-side error falls back to the model instead of composing around it.
+
+    中文说明：工具返回的 JSON 里带 ``error`` 字段即视为执行失败，调用方会丢掉
+    服务端直连的结果、把问题交回模型说明；解析失败同样按失败处理。
+    """
     try:
         payload = json.loads(result)
     except (TypeError, ValueError):
@@ -68,6 +81,12 @@ def _tool_result_failed(result: str) -> bool:
 
 @dataclass(slots=True)
 class StreamResult:
+    """Result of one streamed answer attempt.
+
+    中文说明：``text`` 是本次可对外使用的回答文本；``streamed`` 表示音频已由流
+    式管线边生成边下发，调用方不要再补一次 TTS；``handled`` 表示异常或取消已
+    在此收尾，调用方直接结束本回合。
+    """
     text: str = ""
     streamed: bool = False
     handled: bool = False
@@ -80,11 +99,20 @@ class EnergyVAD:
     :class:`AdaptiveVAD`, which removes DC, learns the noise floor and counts
     effective voiced milliseconds.  The threshold semantics here stay in mean
     square units so an old ``.env`` behaves as before.
+
+    中文说明：以每帧 16 bit 样本的均方能量与阈值比较判断有声；未进入语音时保
+    留 200 ms 预卷，进入后累计静音帧判定端点，超长语音则强制切分。该实现只
+    用于回滚，线上默认走 ``AdaptiveVAD``。
     """
 
     actual_provider = "energy"
 
     def __init__(self, settings: Settings):
+        """Derive frame counters from the millisecond settings.
+
+        中文说明：把起止判定、最短语音、最长语音与 200 ms 预卷统一换算成帧数或
+        字节数，并初始化预卷缓存与状态机计数器。
+        """
         self._settings = settings
         self._frame_ms = settings.frame_ms
         self._threshold = settings.vad_energy_threshold
@@ -92,6 +120,7 @@ class EnergyVAD:
         self._end_frames = max(1, settings.vad_end_ms // self._frame_ms)
         self._min_speech_ms = max(1, settings.vad_min_speech_ms)
         self._max_bytes = settings.vad_max_speech_ms * settings.sample_rate * 2 // 1000
+        # 预卷固定 200 ms：覆盖起音之前的气声，避免第一个字被截掉。
         self._pre_roll_frames = max(1, 200 // self._frame_ms)
 
         self._pre: list[bytes] = []
@@ -103,6 +132,11 @@ class EnergyVAD:
         self._last_voice_seq = -1
 
     def _is_speech(self, frame: bytes) -> bool:
+        """Compare one frame's mean-square energy with the configured threshold.
+
+        中文说明：帧内小端 16 bit 样本平方求均值后与 ``vad_energy_threshold``
+        比较；不足两个样本的残帧按静音处理，避免除零。
+        """
         if len(frame) < 2:
             return False
         count = len(frame) // 2
@@ -111,6 +145,13 @@ class EnergyVAD:
         return energy >= self._threshold
 
     def process(self, frame: bytes, sequence: int | None = None) -> VADResult:
+        """Feed one 20 ms frame and return the VAD event it produced.
+
+        中文说明：状态机只有静音与语音两态——连续 ``vad_start_ms`` 帧有声才进入
+        语音（预卷一并纳入缓冲），语音中连续 ``vad_end_ms`` 帧静音即端点结束，
+        缓冲超过 ``vad_max_speech_ms`` 时强制切分。``sequence`` 只用于记录最后
+        一个有声帧的上行序号，供丢帧诊断。
+        """
         speech = self._is_speech(frame)
         if speech and sequence is not None:
             self._last_voice_seq = sequence
@@ -152,6 +193,12 @@ class EnergyVAD:
         return VADResult()
 
     def _finish(self, reason: str, *, forced: bool) -> VADResult:
+        """Close the current utterance, reset state and report why it ended.
+
+        中文说明：只保留 120 ms 声学尾音给识别器，其余静音裁掉；语音时长或有效
+        有声毫秒低于下限时返回 ``reject``（多为噪声），否则返回携带 PCM 与统计
+        信息的 ``end``。
+        """
         # Keep a short acoustic tail for the recognizer. Do not upload the
         # entire VAD waiting window, or trim voiced audio at a length cutoff.
         silence_ms = self._silence_frames * self._frame_ms
@@ -190,19 +237,37 @@ class EnergyVAD:
         return self._in_speech
 
     def force_end(self, reason: str = "interrupted") -> VADResult:
+        """Force an endpoint without waiting for the configured silence.
+
+        中文说明：打断（barge-in）和上行断流等场景需要立刻提交已采集的语音，
+        走与正常静音收尾相同的 ``_finish`` 流程；未处于语音状态时返回空事件。
+        """
         if not self._in_speech:
             return VADResult()
         return self._finish(reason, forced=False)
 
     def audio(self) -> bytes:
-        """Audio captured since the last start, including the 200 ms pre-roll."""
+        """Audio captured since the last start, including the 200 ms pre-roll.
+
+        中文说明：返回自本次进入语音以来的完整缓冲（含预卷），流式 ASR 开流时
+        用它补齐第一帧之前的声音。
+        """
         return bytes(self._buffer)
 
     def note_text(self, text: str, sentence_end: bool = False) -> None:
-        """Legacy VAD ignores transcript evidence."""
+        """Legacy VAD ignores transcript evidence.
+
+        中文说明：能量实现不使用识别结果，保留空方法以与其他 VAD 实现保持接口
+        一致。
+        """
 
     @property
     def diagnostics(self) -> dict[str, object]:
+        """Snapshot of the detector implementation and its current state.
+
+        中文说明：供诊断接口回显请求的 provider、实际 provider、降级原因以及
+        当前是否处于语音中。
+        """
         return {
             "requested_provider": self._settings.vad_provider,
             "actual_provider": self.actual_provider,
@@ -213,6 +278,13 @@ class EnergyVAD:
 
 
 class AgentPipeline:
+    """Process-wide services shared by every device connection.
+
+    中文说明：聚合全局配置、ASR / LLM / TTS 客户端、工具注册表、设备配置存储与
+    运行期设置。所有 ``ConnectionSession`` 共享同一个实例，但会话状态不放在这
+    里，以免不同连接之间互相污染。
+    """
+
     def __init__(
         self,
         settings: Settings,
@@ -236,6 +308,12 @@ class AgentPipeline:
         self.devices = devices
 
     def new_vad(self, settings: Settings | None = None):
+        """Build a VAD instance for the given or current settings.
+
+        中文说明：``vad_provider`` 为 energy/legacy 时返回回滚用的能量 VAD；未知
+        取值告警后按自适应实现处理。请求 webrtcvad 但依赖缺失时同样降级，并把
+        原因写进 ``degraded_reason`` 供诊断回显。
+        """
         current = settings or self.settings
         provider = (current.vad_provider or "adaptive").lower()
         if provider in {"energy", "legacy"}:
@@ -249,7 +327,11 @@ class AgentPipeline:
         return vad
 
     def refresh_runtime(self) -> None:
-        """Apply settings that tool registries cache at construction time."""
+        """Apply settings that tool registries cache at construction time.
+
+        中文说明：运行期设置变化后，让工具注册表重建构造时缓存的参数（超时、
+        开关等），避免设备改完配置后行为不生效。
+        """
         tools = self.tools
         if tools is not None:
             refresh = getattr(tools, "refresh_runtime", None)
@@ -259,6 +341,12 @@ class AgentPipeline:
 
 @dataclass
 class ConnectionSession:
+    """Per-WebSocket conversation state for one board.
+
+    中文说明：保存连接级配置快照、对话历史、VAD 实例、回合表与后台任务。所有
+    耗时操作（识别、模型、合成、落库）都以任务形式挂在会话上，断连或空闲结束
+    时由 ``cancel_tasks`` 统一收敛。
+    """
     websocket: object
     pipeline: AgentPipeline
     device_id: str = "unknown"
@@ -269,7 +357,9 @@ class ConnectionSession:
     history: list[dict] = field(default_factory=list)
     sequence: int = 0
     capabilities: frozenset[str] = field(default_factory=frozenset)
+    # 串行化所有下行写：状态、字幕与 PCM 共用同一条 WebSocket，不能交错。
     _send_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    # 会话级任务：播放、回合处理、空闲看门狗、ASR 预热与延迟关闭。
     _tts_task: asyncio.Task | None = None
     _process_task: asyncio.Task | None = None
     _idle_task: asyncio.Task | None = None
@@ -287,6 +377,7 @@ class ConnectionSession:
     _closed: bool = False
     _ending: bool = False
     _processing: bool = False
+    # 正在处理的回合数；空闲看门狗据此跳过空闲判定。
     _active_turns: int = 0
     _last_activity: float = 0.0
     _turn: int = 0
@@ -296,6 +387,7 @@ class ConnectionSession:
     _input_gate_open: bool = True
     _gate_owner_turn: int = 0
     _isolated_frames: int = 0
+    # 未结束的回合表，供取消、输入闸门与诊断按 turn_id 查找。
     _turns: dict[int, TurnState] = field(default_factory=dict)
     _background: set[asyncio.Task] = field(default_factory=set)
     _vad_key: tuple | None = None
@@ -310,6 +402,11 @@ class ConnectionSession:
     risk: RiskSession = field(default_factory=RiskSession)
 
     def __post_init__(self):
+        """Load effective settings, build the first VAD and seed the history.
+
+        中文说明：历史以系统提示词作为首条 system 消息；VAD 按当前生效配置创
+        建，并用配置指纹记住，之后只在配置变化且不处于语音中时才重建。
+        """
         self.refresh_settings()
         if self.vad is None:
             self.vad = self.pipeline.new_vad(self.settings)
@@ -324,6 +421,9 @@ class ConnectionSession:
         Called at connection start and again before each turn so admin or
         device-side config changes apply without reconnecting.  Global changes
         also reach devices that inherit the global defaults.
+
+        中文说明：设备有独立覆盖项时按设备身份合成生效配置，否则回落到全局配
+        置；返回本次生效的 ``Settings``，调用方通常直接使用其字段。
         """
         devices = self.pipeline.devices
         base = self.pipeline.settings
@@ -334,6 +434,11 @@ class ConnectionSession:
         return self.settings
 
     def _recent_user_texts(self, limit: int = 4) -> list[str]:
+        """Last few user utterances, newest last, used for repetition checks.
+
+        中文说明：只取 user 角色的历史内容（跳过首条 system 消息），用于判断孩
+        子是否重复同一问题，超限时保留最近的 ``limit`` 条。
+        """
         return [
             str(message.get("content") or "")
             for message in self.history[1:]
@@ -341,7 +446,11 @@ class ConnectionSession:
         ][-limit:]
 
     def _begin_new_user(self) -> None:
-        """Drop everything tied to the previous person on a shared device."""
+        """Drop everything tied to the previous person on a shared device.
+
+        中文说明：清空对话历史与工具会话状态，重置风险上下文，并按机器人 ID
+        重新开一条会话记录，避免把上一位用户的隐私内容带给下一位。
+        """
         previous = len(self.history) - 1
         self.history = [self.history[0]] if self.history else []
         clear = getattr(self.pipeline.tools, "clear_session", None)
@@ -364,7 +473,11 @@ class ConnectionSession:
         )
 
     def _log_role(self, settings: Settings) -> None:
-        """Log the active role template once per change (id, name, policy)."""
+        """Log the active role template once per change (id, name, policy).
+
+        中文说明：同一模板只打印一次，避免每回合刷屏；日志用于核对线上提示词
+        版本与模板字符数。
+        """
         stage = get_stage(settings.stage_id)
         if self._role_stage_id == stage.id:
             return
@@ -384,13 +497,19 @@ class ConnectionSession:
         level: str,
         note: str = "",
     ) -> str:
-        """Controlled prompt + this turn's runtime notes (never persisted)."""
+        """Controlled prompt + this turn's runtime notes (never persisted).
+
+        中文说明：S0 级别额外追加 ``FAST_REPLY_HINT``，让模型先用一句话回应以
+        缩短首包延迟；``note`` 是安全评估生成的本回合备注，两者都不进入历史。
+        """
         system = settings.system_prompt
         if level == "S0":
             system += FAST_REPLY_HINT
         system += note
         return system
 
+    # 能力协商结果：握手时只保留固件声明支持的服务端能力；下行报文据此决定
+    # 是否携带 turn_id、是否下发 turn.state / turn.cancel。
     @property
     def supports_turn(self) -> bool:
         return "turn_v1" in self.capabilities
@@ -404,6 +523,11 @@ class ConnectionSession:
         return "cancel_v1" in self.capabilities
 
     async def _send_state(self, turn_id: int, state: str) -> None:
+        """Send a ``turn.state`` transition when the board supports turn_v1.
+
+        中文说明：旧固件没有 turn 协议时静默跳过；发送失败只记日志，不让状态
+        字幕的异常影响音频管线。
+        """
         if not self.supports_turn:
             return
         try:
@@ -412,10 +536,20 @@ class ConnectionSession:
             logger.exception("failed to send turn.state %s", state)
 
     def _turn_extra(self, turn_id: int) -> int | None:
+        """Return the ``turn_id`` argument only for turn_v1 devices.
+
+        中文说明：把 None 传给协议构造函数即表示不下发该字段，保持与旧固件的
+        报文兼容。
+        """
         return turn_id if self.supports_turn else None
 
     @staticmethod
     def _settings_key(settings: Settings) -> tuple:
+        """Fingerprint the VAD-relevant settings to detect config changes.
+
+        中文说明：只有这些字段变化才需要重建检测器；指纹相同则复用现有实例，
+        保证一次聆听回合内的判定参数稳定。
+        """
         return (
             settings.vad_provider,
             settings.vad_energy_threshold,
@@ -438,6 +572,9 @@ class ConnectionSession:
 
         Admin changes take effect at the next listening cycle; replacing the
         detector while it is in speech would lose the current candidate.
+
+        中文说明：配置指纹未变、或当前正处于语音中时都不重建；后者会让正在进
+        行的话音候选丢失。
         """
         key = self._settings_key(self.settings)
         if key == self._vad_key:
@@ -453,6 +590,12 @@ class ConnectionSession:
         )
 
     def _schedule_background(self, coro) -> asyncio.Task:
+        """Run provider cleanup off the audio path with a hard time bound.
+
+        中文说明：关闭 ASR/TTS 会话等清理协程在后台执行并最多等待 3 秒，超时
+        只记警告；任务登记在 ``_background`` 中，结束即移除，会话关闭时统一等
+        待或取消。
+        """
         async def guarded():
             try:
                 await asyncio.wait_for(coro, timeout=3.0)
@@ -477,6 +620,11 @@ class ConnectionSession:
         return task
 
     def _open_input_gate(self, turn_id: int) -> None:
+        """Reopen the audio uplink gate for the next listening turn.
+
+        中文说明：只有发起方仍是闸门持有者且会话未在结束时才生效；重新开启时
+        清零隔离帧计数与上行序号、时间戳，避免旧回合的残留统计污染新回合。
+        """
         if self._ending or self._gate_owner_turn != turn_id:
             return
         if not self._input_gate_open:
@@ -494,6 +642,12 @@ class ConnectionSession:
             self._last_uplink_mono = 0.0
 
     async def run(self) -> None:
+        """Serve one WebSocket session from hello until disconnect.
+
+        中文说明：先握手并协商能力、回 hello，再按需播问候语、启动空闲看门狗，
+        然后循环接收二进制音频帧与文本控制消息。退出时无条件取消任务、清理工
+        具会话并结束数据库中的会话记录。
+        """
         from ..core import protocol
 
         settings = self.refresh_settings()
@@ -505,6 +659,7 @@ class ConnectionSession:
                 logger.exception("failed to record session start")
 
         try:
+            # 首条消息必须是 hello：解析采样率、帧长与能力集，决定后续下行格式。
             first = await self.websocket.receive_text()
             hello = protocol.parse_hello(first)
             logger.info(
@@ -546,6 +701,7 @@ class ConnectionSession:
                 self._prepare_task = asyncio.create_task(self._prepare_asr())
 
             if settings.send_greeting and settings.greeting_text:
+                # 问候语作为独立回合播放，且不写入历史，避免影响第一轮回答。
                 if self.supports_turn:
                     self._turn += 1
                     greeting_turn = TurnState(id=self._turn)
@@ -563,6 +719,7 @@ class ConnectionSession:
             # can be changed while the session is connected.  A timeout of 0
             # simply disables the server-side idle end.
             self._idle_task = asyncio.create_task(self.idle_watch())
+            # 主循环：二进制消息是音频帧，文本消息是 JSON 控制指令。
             while not self._closed:
                 message = await self.websocket.receive()
                 if message["type"] == "websocket.disconnect":
@@ -576,6 +733,7 @@ class ConnectionSession:
         except Exception:
             logger.exception("websocket session error")
         finally:
+            # 收尾顺序：标记关闭 -> 取消存量任务 -> 等落库 -> 清理工具会话 -> 结束记录。
             self._closed = True
             await self.cancel_tasks()
             if self._store_task:
@@ -591,10 +749,19 @@ class ConnectionSession:
                     logger.exception("failed to record session end")
 
     async def send_text(self, text: str) -> None:
+        """Send one JSON text frame under the session's single-writer lock.
+
+        中文说明：与音频帧共用 ``_send_lock``，保证控制消息不会插进 PCM 帧序
+        列中间，半双工固件才能按顺序解析。
+        """
         async with self._send_lock:
             await self.websocket.send_text(text)
 
     async def send_bytes(self, data: bytes) -> None:
+        """Send one binary frame under the same lock as control messages.
+
+        中文说明：PCM 帧与控制消息串行化，避免下行写入交错导致固件解析错位。
+        """
         async with self._send_lock:
             await self.websocket.send_bytes(data)
 
@@ -606,28 +773,39 @@ class ConnectionSession:
         silence_ms: int,
         turn: TurnState | None = None,
     ) -> None:
-        """One pacing clock for the entire reply, including all TTS segments."""
+        """One pacing clock for the entire reply, including all TTS segments.
+
+        中文说明：所有 TTS 分段共享同一节拍器——先用 ``tts_prebuffer_ms`` 攒出
+        起始信用，之后每发一帧消耗一点信用；信用用尽就按 ``tts_send_tick_ms``
+        小步等待，直到队列水位低于 ``tts_buffer_low_ms``，再突发
+        ``tts_burst_ms`` 的帧，使固件 FIFO 既不欠载也不堆积。
+        """
         turn = turn or TurnState(id=0)
         settings = self.settings
         loop = asyncio.get_running_loop()
         frame_ms = settings.frame_ms
+        # 播放节拍参数：预缓冲与突发长度、低水位、发送步长，统一换算成帧或秒。
         pre_roll = max(1, settings.tts_prebuffer_ms // frame_ms)
         burst = max(1, settings.tts_burst_ms // frame_ms)
         low = max(0, settings.tts_buffer_low_ms)
         tick = max(0.001, settings.tts_send_tick_ms / 1000)
         sent = 0
         queued_until = loop.time()
+        # credit 是当前允许连续发送的帧数，防止一次性灌满固件 FIFO。
         credit = pre_roll
         try:
             async for frame in voice.frames(text):
+                # 每帧都检查结束与取消标志：barge-in 时立即停播，不再下发音频。
                 if self._closed or self._ending or turn.cancelled:
                     return
                 if not sent:
+                    # 首个音频帧之前先下发字幕文本，屏幕与语音同时起步。
                     await self.send_text(
                         reply_text(text, turn_id=self._turn_extra(turn.id))
                     )
                     turn.reply_text_at = time.monotonic()
                 if not credit:
+                    # 信用耗尽：等缓冲水位低于低水位再补一批，期间逐 tick 轮询。
                     while (delay := queued_until - loop.time() - low / 1000) > 0:
                         await asyncio.sleep(min(tick, delay))
                     credit = burst
@@ -669,22 +847,36 @@ class ConnectionSession:
             await self.send_text(turn_done(turn.id))
             await self._send_state(turn.id, "listening")
         if turn.input_gate_closed:
+            # 播放结束后才放开输入闸门，避免固件残留帧被当成新一轮语音。
             self._open_input_gate(turn.id)
         self._prewarm_next_asr()
 
     def touch(self) -> None:
-        """Mark the conversation as active (new utterance / reply)."""
+        """Mark the conversation as active (new utterance / reply).
+
+        中文说明：空闲看门狗以该时间戳判断是否超时结束会话；任何有意义的活
+        动（上行帧、识别结果、开始播放）都应调用一次。
+        """
         self._last_activity = time.monotonic()
 
     async def ping_activity(self) -> None:
-        """Reset the firmware's local idle fallback while a tool is running."""
+        """Reset the firmware's local idle fallback while a tool is running.
+
+        中文说明：工具循环可能持续十几秒，周期性下发 activity 让固件重置本地
+        空闲计时，避免对话被固件自己提前结束。
+        """
         try:
             await self.send_text(agent_activity())
         except Exception:
             logger.exception("failed to send activity ping")
 
     async def idle_watch(self) -> None:
-        """End the conversation after ``idle_timeout_s`` seconds of silence."""
+        """End the conversation after ``idle_timeout_s`` seconds of silence.
+
+        中文说明：每 0.5 s 轮询一次；语音中、有活跃回合或 TTS 仍在播放时不判空
+        闲。若上行在语音中途断流超过 ``vad_stall_timeout_s``，先强制端点并提交
+        已采集的音频，避免把网络丢包当成持续静音。
+        """
         while not self._closed and not self._ending:
             await asyncio.sleep(0.5)
             if self._closed or self._ending:
@@ -733,7 +925,12 @@ class ConnectionSession:
         silent: bool,
         action: str = "end_session",
     ) -> None:
-        """Tell the firmware to leave the conversation and stop the stream."""
+        """Tell the firmware to leave the conversation and stop the stream.
+
+        中文说明：先 barge-in 停止播放，再下发 ``agent_command``（默认
+        end_session，也可用于 show_weather 跳转）；随后延迟 5 秒关闭连接，让固
+        件先结束会话并主动断开，否则它会误报“连接断开”并播错误提示。
+        """
         if self._ending:
             return
         self._ending = True
@@ -753,6 +950,11 @@ class ConnectionSession:
         self._close_task = asyncio.create_task(self._close_after(5.0))
 
     async def _close_after(self, delay: float) -> None:
+        """Close the socket after a grace period unless the board closes first.
+
+        中文说明：宽限期内固件若已主动断开（``_closed`` 为真）则不再重复关
+        闭；关闭异常直接忽略，因为会话状态已标记结束。
+        """
         await asyncio.sleep(delay)
         if self._closed:
             return
@@ -763,6 +965,12 @@ class ConnectionSession:
             pass
 
     async def on_text(self, text: str) -> None:
+        """Dispatch one JSON control message coming from the board.
+
+        中文说明：处理 hello、音频缓冲提交/清空确认、response.create、设备侧配
+        置、打断与 turn.cancel、播放回执与心跳；无法解析或未知类型时静默忽略，
+        避免旧固件的新消息打断会话。
+        """
         import json
 
         try:
@@ -772,6 +980,7 @@ class ConnectionSession:
             return
         msg_type = root.get("type")
         if msg_type == "hello":
+            # 重复 hello：仅回显能力，不改动已有会话状态。
             await self.send_text(hello_response())
         elif msg_type in {"input_audio_buffer.commit", "input_audio_buffer.clear"}:
             # The PSRAM build uses cloud VAD and usually doesn't send these;
@@ -785,8 +994,10 @@ class ConnectionSession:
         elif msg_type == "agent.config":
             await self.apply_agent_config(root.get("config"))
         elif msg_type == "interrupt":
+            # 固件按键或唤醒触发打断，与语音打断共用同一条 barge-in 路径。
             await self.barge_in()
         elif msg_type == "turn.cancel":
+            # 精确取消指定回合，见 _handle_turn_cancel 的降级逻辑。
             await self._handle_turn_cancel(root.get("turn_id"))
         elif msg_type == "playback.report":
             # Device timing is useful for later calibration; do not log full
@@ -811,6 +1022,10 @@ class ConnectionSession:
         ``system_prompt`` is retired: old firmware may still send it, but the
         server ignores it, keeps the selected stage, and reports the field as
         not applied instead of silently accepting it.
+
+        中文说明：有设备身份时只写 ``BOARD_CONFIG_FIELDS`` 允许的字段；没有身份
+        的旧连接才写全局运行期设置，且不允许改 ``stage_id``（角色模板仅限管理
+        端）。写入后刷新运行时缓存、同步系统提示词，并回报 applied / ignored。
         """
         if not isinstance(config, dict):
             logger.warning("ignoring agent.config without an object")
@@ -896,6 +1111,11 @@ class ConnectionSession:
     async def _report_agent_config(
         self, applied: list[str], ignored: list[str]
     ) -> None:
+        """Acknowledge which config fields were applied or ignored.
+
+        中文说明：下发 ``agent.config.applied``，附带当前角色模板与提示词策略版
+        本，便于设备端刷新并提示未生效的字段。
+        """
         try:
             await self.send_text(
                 json.dumps(
@@ -913,6 +1133,11 @@ class ConnectionSession:
             logger.exception("failed to report agent.config result")
 
     async def _prepare_asr(self) -> None:
+        """Preheat ASR credentials so the first stream open does not stall.
+
+        中文说明：只记录失败的类型名；后续 ``transcribe`` 会按需重新取令牌，
+        因此预热失败不影响识别能力。
+        """
         try:
             await self.pipeline.asr.prepare()
         except Exception as exc:
@@ -920,14 +1145,22 @@ class ConnectionSession:
             logger.warning("ASR preparation skipped: %s", type(exc).__name__)
 
     def _prewarm_next_asr(self) -> None:
-        """Refresh the ASR token after playback; never feed residual audio."""
+        """Refresh the ASR token after playback; never feed residual audio.
+
+        中文说明：播放结束即提前续期令牌；若上一次预热任务尚未结束则直接复用，
+        不重复发请求。
+        """
         if self._ending or not hasattr(self.pipeline.asr, "prepare"):
             return
         if self._prepare_task is None or self._prepare_task.done():
             self._prepare_task = asyncio.create_task(self._prepare_asr())
 
     def _record(self, role: str, text: str) -> None:
-        """Keep SQLite commits off the audio loop. Preserve per-session ordering."""
+        """Keep SQLite commits off the audio loop. Preserve per-session ordering.
+
+        中文说明：写库放到线程里执行，并用上一个写任务串行化，保证同一会话的
+        消息按顺序落库，也不会阻塞音频事件循环。
+        """
         store, row = self.pipeline.store, self._session_row
         if store is None or row is None:
             return
@@ -944,6 +1177,12 @@ class ConnectionSession:
         self._store_task = asyncio.create_task(write())
 
     async def on_audio(self, data: bytes) -> None:
+        """Consume one binary uplink packet and drive VAD/ASR for it.
+
+        中文说明：一个二进制包可能含多帧：先解包，再逐帧过输入闸门、配置锁定、
+        VAD 状态机与流式 ASR。收到 ``end`` 事件时立即提交回合并丢弃同包剩余
+        帧，避免把下一句的音频算进本回合。
+        """
         from ..core import protocol
 
         if self._ending:
@@ -979,6 +1218,7 @@ class ConnectionSession:
                 self._asr_ready_at = 0.0
             else:
                 self._ensure_vad()
+            # 逐帧统计上行序号缺口，供丢帧诊断与 VOICE_TRACE 使用。
             self._count_uplink(frame.sequence)
             self._last_uplink_mono = time.monotonic()
             if (
@@ -988,6 +1228,7 @@ class ConnectionSession:
                 await self._open_asr_stream()
                 self._asr_idle = False
 
+            # VAD 事件分派：start 建流并回灌预卷，end 提交回合并返回，reject 释放流。
             was_speaking = self.vad.in_speech
             result = self.vad.process(frame.payload, sequence=frame.sequence)
             fed_pre_roll = False
@@ -1052,6 +1293,11 @@ class ConnectionSession:
                 self._asr_stream.feed(frame.payload)
 
     def _count_uplink(self, sequence: int) -> None:
+        """Track forward gaps in the uplink sequence for diagnostics.
+
+        中文说明：16 bit 序号回绕后仍可算差；只有 1~50 帧的正向缺口计为丢帧，
+        更大的跳变更可能是设备序号复位，而不是真的丢了上千帧。
+        """
         if self._last_uplink_seq is not None:
             expected = (self._last_uplink_seq + 1) & 0xFFFF
             if sequence != expected:
@@ -1068,7 +1314,12 @@ class ConnectionSession:
         last_frame: bytes,
         remaining_frames: int,
     ) -> None:
-        """Atomically turn the acoustic endpoint into a new turn."""
+        """Atomically turn the acoustic endpoint into a new turn.
+
+        中文说明：优先复用 start 事件分配的待定回合号；把 ASR 流、端点统计与各
+        阶段时间戳一次性交给回合对象，再转成后台任务处理，并立刻关闭输入闸门
+        以隔离固件残留帧。
+        """
         if self._pending_turn:
             turn_id = self._pending_turn
             self._pending_turn = 0
@@ -1144,6 +1395,12 @@ class ConnectionSession:
         )
 
     async def _open_asr_stream(self) -> None:
+        """Create and warm one streaming ASR session for the coming utterance.
+
+        中文说明：先丢弃旧流；工厂不可用、创建失败或返回空时静默退化为一次性
+        识别。若流支持 ``on_partial`` 则挂上回调，把中间识别结果交给 VAD 作文本
+        佐证，同时记录开流时刻供 VOICE_TRACE 统计。
+        """
         await self._drop_asr_stream()
         factory = getattr(self.pipeline.asr, "new_stream", None)
         if factory is None:
@@ -1163,12 +1420,22 @@ class ConnectionSession:
         self._asr_start = asyncio.create_task(self._warm_asr(stream))
 
     def _on_asr_partial(self, text: str, sentence_end: bool) -> None:
+        """Feed partial transcripts back to the VAD as text evidence.
+
+        中文说明：自适应 VAD 用“文字是否成句”辅助判断端点；能量实现没有该方
+        法，这里吞掉 ``AttributeError`` 即可。
+        """
         try:
             self.vad.note_text(text, sentence_end)
         except AttributeError:
             pass
 
     async def _drop_asr_stream(self) -> None:
+        """Release the current ASR stream without blocking the audio path.
+
+        中文说明：只取消启动任务，关闭握手交给后台执行，不阻塞音频路径；下一
+        轮聆听可以立刻打开新流。
+        """
         stream, start = self._asr_stream, self._asr_start
         self._asr_stream = self._asr_start = None
         if start is not None and not start.done():
@@ -1181,6 +1448,11 @@ class ConnectionSession:
                 self._schedule_background(closer())
 
     async def _warm_asr(self, stream) -> None:
+        """Start the stream and record when it became ready for timing.
+
+        中文说明：无论启动成功、失败还是被取消，都在 finally 记录就绪时间，供
+        VOICE_TRACE 计算开流耗时。
+        """
         try:
             await stream.start()
         except asyncio.CancelledError:
@@ -1198,6 +1470,12 @@ class ConnectionSession:
         asr_start=None,
         turn: TurnState | None = None,
     ) -> None:
+        """Run ASR -> safety -> LLM/tools -> TTS for one committed turn.
+
+        中文说明：单个语音回合的主流程——识别、脱敏、意图判定、历史维护、安全
+        评估与工具直连、模型生成（流式或一次性）、回答审计，最后按需合成音频
+        下发。所有分支都必须走到 finally 里的任务清理与闸门恢复。
+        """
         if turn is None:
             self._turn += 1
             turn = TurnState(
@@ -1216,6 +1494,7 @@ class ConnectionSession:
 
         settings = self.refresh_settings()
         self._log_role(settings)
+        # 每个回合独立 TTS 会话；可提前建立 WebSocket，把握手隐藏在识别与生成期间。
         tts = self.pipeline.tts
         factory = getattr(tts, "new_session", None)
         tts_session = factory(settings) if factory is not None else tts
@@ -1224,6 +1503,7 @@ class ConnectionSession:
         if tts_session is not tts and hasattr(tts_session, "open"):
             # Overlap the TTS WebSocket handshake with ASR and the model call.
             warm = asyncio.create_task(self._warm_tts(turn, tts_session))
+        # 活跃回合计数，空闲看门狗据此跳过空闲判定。
         self._active_turns += 1
         self._processing = True
         try:
@@ -1240,6 +1520,7 @@ class ConnectionSession:
 
             if not transcript:
                 logger.info("ASR returned empty text")
+                # 识别为空（噪声或过短）时用固定话术提示重说，而不是让用户面对静默。
                 await self._speak_fallback(
                     voice, "抱歉，我没听清，请再说一遍。", silence_ms, turn
                 )
@@ -1279,6 +1560,7 @@ class ConnectionSession:
             self._record("user", text)
 
             intent = detect_intent(text)
+            # 语音指令优先于模型处理：结束对话与跳转展示页直接断开，不消耗一次生成。
             if intent == INTENT_END:
                 logger.info("voice command: end conversation")
                 await self.end_session("user_end", silent=False)
@@ -1293,6 +1575,7 @@ class ConnectionSession:
                 return
 
             self.history.append({"role": "user", "content": text})
+            # 历史只保留最近 max_history 轮，首条 system 消息始终位于开头。
             if len(self.history) > 1 + settings.max_history * 2:
                 self.history = [self.history[0]] + self.history[-(settings.max_history * 2):]
 
@@ -1392,6 +1675,8 @@ class ConnectionSession:
             turn.llm_at = time.monotonic()
             if tool_specs and self.supports_turn and not direct_seen:
                 await self._send_state(turn.id, "tool")
+            # 早播条件：流式回复开关 + 文本增量能力 + 安全策略允许 + 无工具 +
+            # 兼容的 LLM 与支持流式合成的 TTS 会话。
             early = (
                 settings.voice_stream_reply
                 and self.supports_text_delta
@@ -1417,6 +1702,7 @@ class ConnectionSession:
                     reply = result.text
                     streamed = result.streamed
             else:
+                # 非早播路径：允许预取时，模型首句一出现就开始合成，其余文本随后补入。
                 prefetch = (
                     settings.voice_prefetch
                     and assessment.allow_prefetch
@@ -1425,6 +1711,7 @@ class ConnectionSession:
                 )
                 try:
                     if tool_specs or prefetch:
+                        # 模型发起的每次工具调用都先过授权审计，执行结果再转成结构化回填。
                         async def run_tool(name: str, arguments: str | dict | None):
                             allowed, why = authorize_tool_call(
                                 name,
@@ -1481,6 +1768,7 @@ class ConnectionSession:
 
             if not turn.answer_at:
                 turn.answer_at = time.monotonic()
+            # 最终文本统一审计：命中时整段替换为审核过的安全回复。
             audit = audit_reply(
                 reply,
                 user_text=transcript,
@@ -1524,6 +1812,7 @@ class ConnectionSession:
             self.history.append(assistant_message)
 
             if streamed:
+                # 流式路径已边生成边播放音频，这里只收尾状态，不再重复合成。
                 if self.supports_turn:
                     await self._send_state(turn.id, "listening")
                 return
@@ -1541,6 +1830,7 @@ class ConnectionSession:
                 if self._tts_task is turn.tts_task:
                     self._tts_task = None
         finally:
+            # 统一收尾：打印时序、关闭语音流、回收预连接、移除回合并恢复输入闸门。
             self._log_turn_trace(turn, voice, settings)
             await voice.close()
             if warm is not None:
@@ -1571,7 +1861,14 @@ class ConnectionSession:
         tts_session,
         assessment,
     ) -> StreamResult:
+        """Stream model deltas through audited clauses into TTS.
+
+        中文说明：每个增量先按分句规则切出可播片段并逐段审计，通过后才送入
+        TTS；模型结束或异常时交由 ``StreamingReply`` 收尾。若已发出音频后失
+        败，这里自己补发 audio_done 与可重试错误，调用方不再重复处理。
+        """
         def audit_clause(chunk: str) -> tuple[bool, str]:
+            # 逐句审计：只有通过检查的片段才允许合成与下发。
             check = audit_reply(
                 chunk,
                 user_text=turn.user_text,
@@ -1589,6 +1886,7 @@ class ConnectionSession:
             audit=audit_clause,
         )
         turn.reply_stream = reply
+        # 先启动播放侧消费者，之后模型的文本增量以回调方式推入。
         reply.start()
         answer = None
         try:
@@ -1636,7 +1934,12 @@ class ConnectionSession:
         return StreamResult(text=reply.released_text, streamed=True)
 
     async def _recognize(self, pcm: bytes, settings: Settings, turn: TurnState) -> str:
-        """Streaming recognition with bounded waits and one REST fallback."""
+        """Streaming recognition with bounded waits and one REST fallback.
+
+        中文说明：流式识别共用 ``asr_finish_timeout_s`` 总预算，开流等待再受
+        ``asr_start_timeout_s`` 限制；任何异常都退化为一次 REST 识别，并用
+        ``asr_fallback_timeout_s`` 兜底，避免回合无限挂起。
+        """
         stream, start = turn.asr_stream, turn.asr_start
         if stream is not None:
             try:
@@ -1690,7 +1993,12 @@ class ConnectionSession:
         voice: VoiceStream,
         settings: Settings,
     ) -> None:
-        """One compact summary plus a full monotonic timeline per voice turn."""
+        """One compact summary plus a full monotonic timeline per voice turn.
+
+        中文说明：先打印一行紧凑汇总（首帧延迟、各级耗时、丢帧与降级标记），
+        再打印一条从首个上行帧开始的单调时间线；两者都只在 ``voice_trace`` 打
+        开时输出，用于定位延迟瓶颈。
+        """
         if not getattr(settings, "voice_trace", True):
             return
         now = time.monotonic()
@@ -1811,6 +2119,11 @@ class ConnectionSession:
         )
 
     async def _warm_tts(self, turn: TurnState, tts_session) -> None:
+        """Open the TTS session early and record the handshake timing.
+
+        中文说明：握手失败只记警告，合成阶段的首次请求会自然重连；耗时写入回
+        合对象，供 VOICE_TRACE 统计 tts_open_ms。
+        """
         turn.tts_open_started = time.monotonic()
         try:
             await tts_session.open()
@@ -1827,7 +2140,11 @@ class ConnectionSession:
         assessment,
         silence_ms: int = 0,
     ) -> None:
-        """Speak a pre-reviewed short answer; never call the model or a tool."""
+        """Speak a pre-reviewed short answer; never call the model or a tool.
+
+        中文说明：S1/S2/S3 使用审核过的固定话术，不经过模型与工具；直接送入
+        TTS 并写入历史，保证敏感场景的回应完全可控。
+        """
         reply = safe_reply(assessment, settings.stage_id)
         if not turn.answer_at:
             turn.answer_at = time.monotonic()
@@ -1858,7 +2175,11 @@ class ConnectionSession:
         silence_ms: int = 0,
         turn: TurnState | None = None,
     ) -> None:
-        """Return a spoken prompt after an ASR miss instead of silence."""
+        """Return a spoken prompt after an ASR miss instead of silence.
+
+        中文说明：合成或下发失败只记日志、不再抛出，避免打断回合的收尾流程；
+        音频通道异常时文字仍由 ``_send_voice`` 负责兜底下发。
+        """
         try:
             await self._send_voice(text, voice, time.monotonic(), silence_ms, turn)
         except asyncio.CancelledError:
@@ -1869,6 +2190,12 @@ class ConnectionSession:
     async def speak(
         self, text: str, add_to_history: bool = True, turn: TurnState | None = None
     ) -> None:
+        """Synthesize and stream a standalone sentence (greeting, notice).
+
+        中文说明：非模型回合的文本（问候、提示）走这里；不复用回合的 TTS 会
+        话，播放结束后关闭新建的会话。``add_to_history`` 目前未被本方法使用，
+        历史维护由调用方负责。
+        """
         self.touch()
         settings = self.refresh_settings()
         tts = self.pipeline.tts
@@ -1888,10 +2215,16 @@ class ConnectionSession:
                     await closer()
 
     async def barge_in(self) -> None:
+        """Stop current playback so the user's new speech is not talked over.
+
+        中文说明：取消 TTS 任务并中止所有活跃回合的流式回复（连同 LLM 任务），
+        但不清除回合表：后续由新回合提交或 turn.cancel 自然接管收尾。
+        """
         if self._tts_task and not self._tts_task.done():
             logger.info("barge-in: cancel current TTS")
             self._tts_task.cancel()
             self._tts_task = None
+        # 逐个回合中止流式回复：先取消生成，再让回复流收尾，避免继续写入分句。
         for turn in list(self._turns.values()):
             if turn.reply_stream is not None:
                 if turn.llm_task is not None and not turn.llm_task.done():
@@ -1899,6 +2232,12 @@ class ConnectionSession:
                 await turn.reply_stream.abort()
 
     async def _handle_turn_cancel(self, requested_turn) -> None:
+        """Cancel a specific turn (or the newest one) on the board's request.
+
+        中文说明：优先按 turn_id 定位；找不到时退化为最新回合，再退化为仅打断
+        播放并回 turn.cancelled。取消幂等，重复请求直接回执；真正的收尾（等任
+        务退出、重开闸门）交给后台的 ``_finish_cancel``。
+        """
         turn = None
         if requested_turn is not None:
             try:
@@ -1929,6 +2268,11 @@ class ConnectionSession:
         self._schedule_background(self._finish_cancel(turn))
 
     async def _finish_cancel(self, turn: TurnState) -> None:
+        """Wait briefly for the turn task, then acknowledge the cancellation.
+
+        中文说明：给 ``process_task`` 1.5 秒自行退出，超时则强制取消；会话未在
+        结束时回 turn.cancelled，并重开输入闸门、预热下一轮 ASR。
+        """
         task = turn.process_task
         if task is not None and not task.done():
             try:
@@ -1949,6 +2293,12 @@ class ConnectionSession:
             self._prewarm_next_asr()
 
     async def cancel_tasks(self) -> None:
+        """Cancel every task owned by this session and wait for cleanup.
+
+        中文说明：先关流式 ASR、取消各回合与看门狗/延迟关闭任务，再给后台清理
+        协程最多两轮、每轮 3 秒的宽限；最后清空回合表与后台集合，供断连后的
+        ``run`` 收尾。
+        """
         stream, self._asr_stream = self._asr_stream, None
         if stream is not None:
             closer = getattr(stream, "close", None)

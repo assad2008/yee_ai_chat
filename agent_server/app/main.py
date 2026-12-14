@@ -44,6 +44,7 @@ mimetypes.add_type("image/svg+xml", ".svg")
 
 
 def _origin_hostname(origin: str) -> str:
+    """从 Origin/URL 中取出小写主机名；非法或非 http(s) 一律返回空串。"""
     try:
         parsed = urlsplit(origin)
     except ValueError:
@@ -105,6 +106,11 @@ def _admin_origin_allowed(request: Request, origin: str) -> bool:
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
+    """构造 FastAPI 应用：日志、lifespan 资源、静态资源、中间件与路由。
+
+    ``settings`` 为空时从环境变量读取；测试会传入自己的 :class:`Settings`
+    以隔离数据目录和数据库。
+    """
     settings = settings or Settings.from_env()
     handlers: list[logging.Handler] = [logging.StreamHandler()]
     if settings.log_file is not None:
@@ -127,8 +133,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
+        # 启动顺序：先建目录与三套 SQLite/JSON 存储，再按配置装配 ASR/LLM/TTS，
+        # 最后创建唯一一个有状态的 AgentPipeline。任何一步失败都应阻止启动。
         settings.ensure_dirs()
         runtime = RuntimeSettingsStore(settings.data_dir / "agent_settings.json")
+        # defaults() 是"设备未上报时"的兜底值，load() 再叠加持久化的用户设置。
         app.state.runtime_defaults = runtime.defaults(settings)
         runtime.load(settings)
         app.state.runtime = runtime
@@ -142,6 +151,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
         devices = DeviceStore(settings.data_dir / "devices.db")
         devices.init()
+        # 旧版本用 .env 里的 DEVICE_TOKENS 列表，这里一次性导入以兼容升级。
         for index, legacy_token in enumerate(settings.device_tokens, start=1):
             devices.import_legacy_token(legacy_token, index)
         app.state.devices = devices
@@ -155,6 +165,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         app.state.prompt_presets = PromptPresetStore(
             settings.data_dir / "prompt_presets.json"
         )
+        # NLS Token 由首个 ASR/TTS 请求按需获取，这里只占位。
         app.state.nls_tokens = None
         if bool(settings.admin_username) != bool(settings.admin_password):
             logger.warning(
@@ -181,6 +192,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             )
 
         if settings.mock_pipeline:
+            # 本地假实现：无需云端凭据，用于设备联调和端到端测试。
             asr = MockASR()
             llm = MockLLM()
             tts = MockTTS(settings.sample_rate)
@@ -189,6 +201,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             token_provider = NLSTokenProvider(settings)
             app.state.nls_tokens = token_provider
             asr = AlibabaASR(settings, token_provider)
+            # 流式 TTS 能在 LLM 出首句后立即合成，延迟更低；配置可回退到整段合成。
             tts = (
                 AlibabaStreamingTTS(settings, token_provider)
                 if settings.nls_tts_streaming
@@ -201,6 +214,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 llm = OpenAICompatibleLLM(settings)
 
         tools = None
+        # 工具会引入外部网络请求与额外 token 消耗；mock 模式下必须关闭，
+        # 否则假 LLM 无法进行 function-calling 协商。
         if (
             settings.tools_enabled
             and not settings.mock_pipeline
@@ -272,6 +287,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     # Static assets for the admin page. The page itself shows the login form;
     # these files only contain HTML/CSS/JS.
+    # 只挂载静态资源；/admin 本身由路由返回登录页或仪表盘。
     app.mount(
         "/admin/assets",
         StaticFiles(directory=WEB_DIR / "assets"),
@@ -280,6 +296,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.middleware("http")
     async def admin_csrf_guard(request: Request, call_next):
+        # 管理后台的全部写操作做 CSRF 防护：先拒绝跨站，再校验 Origin 主机名。
         path = request.url.path
         if request.method in {"POST", "PUT", "PATCH", "DELETE"} and (
             path == "/admin" or path.startswith("/admin/")
@@ -319,6 +336,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     async def access_log(request: Request, call_next):
         response = await call_next(request)
         if request.url.path.startswith("/admin"):
+            # 后台页面包含账号与配置数据，禁止浏览器/代理缓存。
             response.headers.setdefault("Cache-Control", "no-store")
         logger.info("%s %s -> %s", request.method, request.url.path, response.status_code)
         return response

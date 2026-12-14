@@ -3,6 +3,10 @@
 The tools are deliberately small and return compact JSON.  The model sees the
 results, not the user directly; the pipeline still stores only the final
 assistant answer in the conversation history.
+
+中文职责：定义模型可调用的函数工具及其 JSON Schema，并把模型给出的参数
+安全地转成服务调用；工具只回传紧凑 JSON，最终答复和历史仍由 pipeline
+统一处理，注册表还会按设备的禁用工具和配置动态裁剪工具列表。
 """
 from __future__ import annotations
 
@@ -26,6 +30,7 @@ logger = logging.getLogger(__name__)
 
 _WEEKDAYS = ("星期一", "星期二", "星期三", "星期四", "星期五", "星期六", "星期日")
 
+# 拼进 system 提示的工具说明；新增工具时必须同步这里与 ``_register_all``。
 TOOL_HINT = (
     "你可以调用工具获取实时信息：当前日期时间、农历、天气、空气质量、生活指数、"
     "天气预警、数学计算和单位换算、二十四节气、法定节假日、古诗词、成语故事、"
@@ -35,6 +40,7 @@ TOOL_HINT = (
     "工具结果只用于回答，不要朗读网址、工具名或 Markdown 列表。"
 )
 
+# 所有工具处理函数统一签名：参数字典 + 连接上下文，返回可 JSON 序列化的结果。
 Handler = Callable[[dict[str, Any], "ToolContext"], Awaitable[Any]]
 
 
@@ -46,22 +52,37 @@ class ToolContext:
     ``session_key`` to keep games isolated between devices (and between two
     conversations on the same device).  ``settings`` makes per-device
     timezone/city/tool choices take effect without rebuilding the registry.
+
+    中文说明：``session_key`` 用来把口算游戏等有状态工具按设备/会话隔离；
+    ``settings`` 允许单个连接覆盖时区、默认城市和禁用工具，无需重建注册表。
     """
 
     session_key: str = ""
     settings: Settings | None = None
 
 
+# 最多缓存 8 个时区对象；典型部署只用到 1–2 个。
 @lru_cache(maxsize=8)
 def _resolve_timezone(name: str) -> dt.tzinfo:
+    """Resolve an IANA name to tzinfo, cache it, and fall back to UTC+8.
+
+    中文说明：设备缺少 tzdata 时 ``ZoneInfo`` 会抛异常，这里退回固定 UTC+8，
+    保证天气、节气等工具仍能工作，只记录一条警告。
+    """
     try:
         return ZoneInfo(name)
     except Exception:
         logger.warning("timezone %r is not available, using UTC+8", name)
+        # 缺 tzdata 时按中国时区兜底，宁可近似也不要让工具直接失败。
         return dt.timezone(dt.timedelta(hours=8), "UTC+08:00")
 
 
 def _strict_timezone(name: str) -> dt.tzinfo:
+    """Resolve an IANA name and raise ``ValueError`` when unsupported.
+
+    中文说明：与 ``_resolve_timezone`` 不同，这里把非法时区当参数错误抛出，
+    让模型看到原因并换一个时区，而不是悄悄用 UTC+8 回答。
+    """
     try:
         return ZoneInfo(name)
     except Exception as exc:
@@ -69,6 +90,7 @@ def _strict_timezone(name: str) -> dt.tzinfo:
 
 
 def _format_offset(now: dt.datetime) -> str:
+    """Format a UTC offset as ``+08:00``/``-05:00`` for tool output."""
     offset = now.utcoffset() or dt.timedelta()
     total = int(offset.total_seconds())
     sign = "+" if total >= 0 else "-"
@@ -82,6 +104,11 @@ def _weekday_text(date: dt.date) -> str:
 
 
 def _parse_date(value: Any, today: dt.date) -> dt.date:
+    """Parse a tool ``date`` argument, accepting relative and common formats.
+
+    中文说明：空值或“今天”返回 ``today``；无年份的“8月3日”“8/3”按今年
+    补全；全部格式都失败时抛 ``LunarError``，由 ``execute`` 转成错误 JSON。
+    """
     text = str(value or "").strip()
     if not text or text.lower() in {"today", "今天", "今日"}:
         return today
@@ -90,6 +117,7 @@ def _parse_date(value: Any, today: dt.date) -> dt.date:
     if text.lower() in {"yesterday", "昨天"}:
         return today - dt.timedelta(days=1)
 
+    # 支持 ISO、斜杠、中文和“月/日”简写；最后两种缺年份，按今年补。
     for fmt in ("%Y-%m-%d", "%Y/%m/%d", "%Y年%m月%d日", "%m月%d日", "%m/%d"):
         try:
             parsed = dt.datetime.strptime(text, fmt).date()
@@ -106,7 +134,11 @@ def _error_json(message: str) -> str:
 
 
 class ToolRegistry:
-    """Builds the tool specs and executes the model's tool calls."""
+    """Builds the tool specs and executes the model's tool calls.
+
+    中文说明：构造时按配置注册工具；``weather``/``search`` 可注入替身，便于
+    测试。注册表同时保存函数 schema 和处理函数，执行和展示都由它统一裁剪。
+    """
 
     def __init__(
         self,
@@ -115,6 +147,11 @@ class ToolRegistry:
         weather: Any | None = None,
         search: Any | None = None,
     ):
+        """Build the registry and its tool specs from ``settings``.
+
+        中文说明：未配置联网搜索时不注册 ``web_search``，和风天气未启用时
+        不注册空气质量、生活指数和天气预警，模型因此看不到不可用的工具。
+        """
         self.settings = settings
         self._tz = _resolve_timezone(settings.timezone)
         self._weather = weather or WeatherService(settings)
@@ -134,6 +171,7 @@ class ToolRegistry:
     # Registry API
     # ------------------------------------------------------------------
     def now(self, settings: Settings | None = None) -> dt.datetime:
+        """返回指定设置时区下的当前时间，省略参数时用注册表自身的设置。"""
         current = settings or self.settings
         return dt.datetime.now(_resolve_timezone(current.timezone))
 
@@ -144,6 +182,7 @@ class ToolRegistry:
         return frozenset(str(name) for name in current.disabled_tools)
 
     def specs(self, settings: Settings | None = None) -> list[dict]:
+        """当前启用工具的函数 schema 列表，``disabled_tools`` 中的会被过滤。"""
         disabled = self._disabled_tool_names(settings)
         return [
             spec
@@ -152,7 +191,10 @@ class ToolRegistry:
         ]
 
     def catalog(self) -> list[dict]:
-        """All registered tools with their current enabled state (admin UI)."""
+        """All registered tools with their current enabled state (admin UI).
+
+        中文说明：管理后台用；已禁用工具仍会列出，只是 ``enabled`` 为 False。
+        """
         disabled = self._disabled_tool_names()
         return [
             {
@@ -164,10 +206,14 @@ class ToolRegistry:
         ]
 
     def refresh_runtime(self) -> None:
-        """Re-read settings that the registry caches at construction."""
+        """Re-read settings that the registry caches at construction.
+
+        中文说明：管理页修改时区后调用，重新解析缓存的时区对象。
+        """
         self._tz = _resolve_timezone(self.settings.timezone)
 
     def system_hint(self, settings: Settings | None = None) -> str:
+        """拼给模型的工具提示，包含今天的日期和当前禁用工具列表。"""
         current = settings or self.settings
         now = self.now(current)
         disabled = self._disabled_tool_names(current)
@@ -185,6 +231,12 @@ class ToolRegistry:
         arguments: str | dict | None = None,
         context: ToolContext | None = None,
     ) -> str:
+        """Run one tool call and return either JSON text or an error JSON.
+
+        中文说明：依次处理禁用/未知工具、参数解析、调用和异常；业务异常转
+        ``{"error": ...}`` 让模型能继续组织回答，未预期异常记日志后返回通用
+        提示，避免把堆栈或内部细节播报出去。
+        """
         context = context or ToolContext()
         if name in self._disabled_tool_names(context.settings):
             logger.info("LLM requested disabled tool %r", name)
@@ -195,6 +247,7 @@ class ToolRegistry:
             logger.warning("LLM requested unknown tool %r", name)
             return _error_json(f"未知工具：{name}")
 
+        # 模型偶尔把参数写成字符串，这里两种形态都接受；非法 JSON 直接报错。
         if isinstance(arguments, dict):
             args = arguments
         else:
@@ -214,21 +267,28 @@ class ToolRegistry:
         try:
             result = await handler(args, context)
         except (WeatherError, WebSearchError, LunarError, ValueError) as exc:
+            # 预期内的业务错误：把中文原因交给模型，让它换个方式回答。
             logger.info("tool %s failed: %s", name, exc)
             return _error_json(str(exc))
         except Exception:
+            # 未知异常只记日志并返回通用提示，避免泄露堆栈。
             logger.exception("tool %s crashed", name)
             return _error_json("工具执行失败，请稍后再试")
 
+        # 紧凑 JSON 减少 token，且工具结果保持单行。
         text = json.dumps(result, ensure_ascii=False, separators=(",", ":"))
         logger.info("tool %s ok: %s", name, text[:200])
         return text
 
     def clear_session(self, session_key: str) -> None:
-        """Drop per-session state (called when a WebSocket session ends)."""
+        """Drop per-session state (called when a WebSocket session ends).
+
+        中文说明：WebSocket 断开时清掉口算游戏等有状态工具的状态。
+        """
         self._quiz.clear_session(session_key)
 
     async def aclose(self) -> None:
+        """关闭天气和搜索服务的 HTTP 客户端，释放连接。"""
         for service in (self._weather, self._search):
             close = getattr(service, "aclose", None)
             if close is not None:
@@ -244,6 +304,7 @@ class ToolRegistry:
         parameters: dict,
         handler: Handler,
     ) -> None:
+        """追加一条函数 schema，并按工具名登记处理函数。"""
         self._specs.append(
             {
                 "type": "function",
@@ -257,6 +318,11 @@ class ToolRegistry:
         self._handlers[name] = handler
 
     def _register_all(self) -> None:
+        """按模型看到的顺序注册内置工具。
+
+        中文说明：未配置的服务（联网搜索、和风天气）不会注册，避免模型调用
+        不可用工具；模型看到的工具 schema 顺序也由注册顺序决定。
+        """
         self._register(
             "get_current_datetime",
             "获取当前日期、时间、星期和时区。用户问今天几号、现在几点、星期几，"
@@ -537,6 +603,7 @@ class ToolRegistry:
             )
 
     async def _tool_datetime(self, args: dict[str, Any], context: ToolContext) -> dict:
+        """先按 city/timezone 解析目标时区，再返回日期、时间、星期和 UTC 偏移。"""
         city = args.get("city")
         timezone = args.get("timezone")
         if city is not None and not isinstance(city, str):
@@ -562,11 +629,13 @@ class ToolRegistry:
         return result
 
     async def _tool_lunar(self, args: dict[str, Any], context: ToolContext) -> dict:
+        """把 date 参数解析成公历日期后交给农历模块；缺省为今天。"""
         today = self.now(context.settings).date()
         target = _parse_date(args.get("date"), today)
         return lunar_info(target).as_dict()
 
     async def _tool_calculate(self, args: dict[str, Any], _context: ToolContext) -> dict:
+        """expression 与单位换算互斥；两者都缺时抛 ValueError，由 execute 转错误 JSON。"""
         expression = args.get("expression")
         from_unit = args.get("from_unit")
         to_unit = args.get("to_unit")
@@ -591,6 +660,7 @@ class ToolRegistry:
     async def _tool_solar_term(
         self, args: dict[str, Any], context: ToolContext
     ) -> dict:
+        """year 缺省为今年，超出 1900–2100 抛参数错误；不传节气名时返回全年列表。"""
         today = self.now(context.settings).date()
         raw_year = args.get("year")
         if raw_year in (None, ""):
@@ -616,6 +686,7 @@ class ToolRegistry:
         return result
 
     async def _tool_holiday(self, args: dict[str, Any], context: ToolContext) -> dict:
+        """优先按 date 查单日，其次按 year 查全年，都缺省时返回今年报告。"""
         date_text = args.get("date")
         if date_text not in (None, ""):
             try:
@@ -636,6 +707,7 @@ class ToolRegistry:
         return cn_holidays.holiday_report(today.year, today)
 
     async def _tool_culture(self, args: dict[str, Any], _context: ToolContext) -> dict:
+        """kind 必填；title/author/keyword 为空时按 None 交给内容库随机或按关键词推荐。"""
         kind = args.get("kind")
         if kind in (None, ""):
             raise ValueError("kind 不能为空")
@@ -654,9 +726,11 @@ class ToolRegistry:
         )
 
     async def _tool_math_quiz(self, args: dict[str, Any], context: ToolContext) -> dict:
+        """把参数原样交给 MathQuiz，并用 session_key 隔离不同设备/会话的进度。"""
         return self._quiz.handle(args, context.session_key)
 
     async def _tool_weather(self, args: dict[str, Any], context: ToolContext) -> dict:
+        """days 非法或缺失时静默回落到 2 天，避免一次坏参数让整轮回答失败。"""
         current = context.settings or self.settings
         city = args.get("city")
         if city is not None and not isinstance(city, str):
@@ -665,12 +739,14 @@ class ToolRegistry:
         try:
             days = int(args.get("days") or 2)
         except (TypeError, ValueError):
+            # 参数坏掉时用默认 2 天，不把解析错误抛给用户。
             days = 2
         return await self._weather.get_weather(city, days)
 
     async def _tool_air_quality(
         self, args: dict[str, Any], context: ToolContext
     ) -> dict:
+        """city 缺省用设备默认城市；未启用和风天气时该工具不会注册。"""
         current = context.settings or self.settings
         city = args.get("city")
         if city is not None and not isinstance(city, str):
@@ -680,6 +756,7 @@ class ToolRegistry:
     async def _tool_life_index(
         self, args: dict[str, Any], context: ToolContext
     ) -> dict:
+        """types 允许单个整数或列表，统一转成 list 后交给和风天气。"""
         current = context.settings or self.settings
         city = args.get("city")
         if city is not None and not isinstance(city, str):
@@ -694,6 +771,7 @@ class ToolRegistry:
     async def _tool_weather_warning(
         self, args: dict[str, Any], context: ToolContext
     ) -> dict:
+        """city 缺省用默认城市；没有预警时返回空列表，由模型自然表达。"""
         current = context.settings or self.settings
         city = args.get("city")
         if city is not None and not isinstance(city, str):
@@ -701,6 +779,7 @@ class ToolRegistry:
         return await self._weather.get_weather_warning(city or current.default_city)
 
     async def _tool_web_search(self, args: dict[str, Any], _context: ToolContext) -> dict:
+        """未配置搜索或查询为空时抛 WebSearchError；count 非法时回落到 3。"""
         if self._search is None:
             raise WebSearchError("联网搜索未配置")
         query = args.get("query")

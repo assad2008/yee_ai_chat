@@ -4,6 +4,10 @@ The evaluator walks a Python AST instead of calling :func:`eval`, so the model
 cannot execute arbitrary code.  Unit conversion covers the units a child is
 likely to ask about (length, mass, temperature, area, volume, speed, time,
 data size and pressure) and accepts Chinese aliases.
+
+负责 ``calculate`` 工具的安全算术求值与单位换算：表达式按 AST 白名单逐节点
+求值，单位表覆盖儿童常问的长度、质量、温度、面积、体积、速度、时间、数据
+量与压强，并接受中文单位名。
 """
 from __future__ import annotations
 
@@ -12,12 +16,17 @@ import math
 import operator
 from typing import Any, Callable
 
+# 表达式长度上限，避免超长输入拖慢解析。
 _MAX_EXPRESSION = 200
+# 结果绝对值上限，超过即视为溢出。
 _MAX_RESULT = 1e100
 
 
 class CalcError(ValueError):
-    """A user-safe calculation error."""
+    """A user-safe calculation error.
+
+    消息会直接返回给用户，因此只写中文提示，不暴露内部实现细节。
+    """
 
 
 # ---------------------------------------------------------------------------
@@ -39,9 +48,11 @@ _UNARY_OPS: dict[type, Callable[[Any], Any]] = {
 
 
 def _factorial(number: Any) -> int:
+    """计算阶乘，输入限定为 0 到 100 的整数。"""
     if isinstance(number, float) and not number.is_integer():
         raise CalcError("阶乘只支持整数")
     value = int(number)
+    # 上限 100 用于拦住超大阶乘，否则结果会触达 _MAX_RESULT 上限。
     if value < 0 or value > 100:
         raise CalcError("阶乘只支持 0 到 100 的整数")
     return math.factorial(value)
@@ -68,6 +79,7 @@ _FUNCS: dict[str, Callable[..., Any]] = {
 }
 _CONSTS = {"pi": math.pi, "e": math.e}
 
+# 把中文/全角运算符换成 Python 运算符；^ 统一改写为幂运算。
 _TRANSLATION = str.maketrans(
     {
         "×": "*",
@@ -87,7 +99,11 @@ _TRANSLATION = str.maketrans(
 
 
 def clean_number(value: Any) -> int | float:
-    """Round floats to 10 decimals and collapse integral values to int."""
+    """Round floats to 10 decimals and collapse integral values to int.
+
+    浮点数先四舍五入到 10 位小数以消除 0.30000000000000004 之类的尾差，
+    整数值统一转回 ``int``；非有限值、布尔值和超限值都抛 :class:`CalcError`。
+    """
     if isinstance(value, bool):
         raise CalcError("不支持布尔值")
     if isinstance(value, int):
@@ -107,12 +123,18 @@ def clean_number(value: Any) -> int | float:
 
 
 def _checked(value: Any) -> Any:
+    """拒绝复数结果，并统一走 :func:`clean_number` 规整数值。"""
     if isinstance(value, complex):
         raise CalcError("不支持复数")
     return clean_number(value)
 
 
 def _eval_node(node: ast.AST) -> Any:
+    """递归求值一个 AST 节点，只放行白名单内的语法。
+
+    安全边界：节点类型与运算符全部查表，函数名只能来自 ``_FUNCS``，且不允许
+    属性访问、下标、关键字参数、推导式等语法，因此模型无法触达任意代码。
+    """
     if isinstance(node, ast.Constant):
         if isinstance(node.value, bool) or not isinstance(node.value, (int, float)):
             raise CalcError("表达式包含不支持的常量")
@@ -130,6 +152,7 @@ def _eval_node(node: ast.AST) -> Any:
         left = _eval_node(node.left)
         right = _eval_node(node.right)
         if isinstance(node.op, ast.Pow):
+            # 指数与底数都设上限，防止 2**100000 之类的巨量计算。
             if abs(right) > 1000 or abs(left) > 1e6:
                 raise CalcError("指数太大")
         try:
@@ -162,7 +185,11 @@ def _eval_node(node: ast.AST) -> Any:
 
 
 def evaluate_expression(expression: str) -> dict:
-    """Evaluate a math expression and return ``{"expression", "result"}``."""
+    """Evaluate a math expression and return ``{"expression", "result"}``.
+
+    文本先做符号归一化并去掉结尾等号，再用 ``ast.parse`` 以 ``eval`` 模式建树，
+    随后交给白名单求值器；任何非法输入都转换成 :class:`CalcError`。
+    """
     text = str(expression or "").strip()
     if not text:
         raise CalcError("表达式不能为空")
@@ -182,10 +209,12 @@ def evaluate_expression(expression: str) -> dict:
 # ---------------------------------------------------------------------------
 # Unit conversion
 # ---------------------------------------------------------------------------
+# 单位名 -> (类别, 相对基准单位的系数)；每个类别的基准单位系数为 1。
 _UNITS: dict[str, tuple[str, float]] = {}
 
 
 def _add(category: str, factor: float, *names: str) -> None:
+    """把一组同类别、同换算系数的单位别名注册进 ``_UNITS``。"""
     for name in names:
         _UNITS[name] = (category, factor)
 
@@ -200,6 +229,7 @@ _add("length", 0.9144, "yd", "yard", "yards", "码")
 _add("length", 0.3048, "ft", "foot", "feet", "英尺")
 _add("length", 0.0254, "in", "inch", "inches", "英寸")
 _add("length", 1852.0, "nmi", "海里")
+# 以下为市制长度：1 里 = 500 米，1 丈 = 10/3 米，1 尺 = 1/3 米，1 寸 = 1/30 米。
 _add("length", 500.0, "里")
 _add("length", 10.0 / 3.0, "丈")
 _add("length", 1.0 / 3.0, "尺")
@@ -212,6 +242,7 @@ _add("mass", 1e-6, "mg", "milligram", "milligrams", "毫克")
 _add("mass", 1000.0, "t", "ton", "tons", "tonne", "吨")
 _add("mass", 0.45359237, "lb", "lbs", "pound", "pounds", "磅")
 _add("mass", 0.028349523125, "oz", "ounce", "ounces", "盎司")
+# 市制质量：1 斤 = 500 克，1 两 = 50 克（1 斤 = 10 两）。
 _add("mass", 0.5, "斤")
 _add("mass", 0.05, "两")
 
@@ -220,6 +251,7 @@ _add("area", 1.0, "m2", "平方米", "平米")
 _add("area", 1e6, "km2", "平方千米", "平方公里")
 _add("area", 1e-4, "cm2", "平方厘米")
 _add("area", 10000.0, "ha", "hectare", "hectares", "公顷")
+# 市制面积：1 亩 = 2000/3 ≈ 666.67 平方米。
 _add("area", 2000.0 / 3.0, "亩")
 _add("area", 4046.8564224, "acre", "acres", "英亩")
 _add("area", 0.09290304, "ft2", "平方英尺")
@@ -264,6 +296,7 @@ _add("pressure", 133.322387415, "mmhg", "毫米汞柱")
 _add("pressure", 6894.757293168, "psi")
 
 _TEMPERATURES = {
+    # 摄氏度、华氏度、开尔文的别名统一成 C、F、K 三个内部标记。
     "c": "C",
     "celsius": "C",
     "°c": "C",
@@ -281,6 +314,7 @@ _TEMPERATURES = {
 
 
 def _normalize_unit(unit: str) -> str:
+    """去掉首尾空白和空格并转小写，把上标 ²/³ 与合字单位还原成 ASCII 写法。"""
     text = str(unit or "").strip().lower().replace(" ", "")
     return (
         text.replace("²", "2")
@@ -291,6 +325,7 @@ def _normalize_unit(unit: str) -> str:
 
 
 def _to_celsius(value: float, unit: str) -> float:
+    """把摄氏、华氏或开尔文数值换算成摄氏度。"""
     if unit == "C":
         return value
     if unit == "F":
@@ -299,6 +334,7 @@ def _to_celsius(value: float, unit: str) -> float:
 
 
 def _from_celsius(value: float, unit: str) -> float:
+    """把摄氏度数值换算回目标单位。"""
     if unit == "C":
         return value
     if unit == "F":
@@ -307,7 +343,11 @@ def _from_celsius(value: float, unit: str) -> float:
 
 
 def convert_units(value: Any, from_unit: str, to_unit: str) -> dict:
-    """Convert ``value`` between two units and return a compact result."""
+    """Convert ``value`` between two units and return a compact result.
+
+    温度走单独的摄氏中转公式；其他单位按“数值 × 源系数 ÷ 目标系数”换算。
+    单位未知、类别不一致或数值非法时抛 :class:`CalcError`。
+    """
     try:
         number = float(value)
     except (TypeError, ValueError) as exc:

@@ -20,6 +20,7 @@ from .core.settings import Settings
 
 
 def _store() -> AdminStore:
+    """打开与 Web 后台完全相同的数据目录，避免 CLI 改到另一个库里。"""
     settings = Settings.from_env()
     settings.ensure_dirs()
     store = AdminStore(settings.data_dir / "admin.db")
@@ -28,6 +29,7 @@ def _store() -> AdminStore:
 
 
 def _password(prompt: str, supplied: str | None) -> str:
+    """读取密码：命令行已给出就直接用（便于脚本/CI），否则交互输入两遍。"""
     if supplied:
         return supplied
     first = getpass.getpass(prompt)
@@ -43,6 +45,7 @@ def _cmd_list(store: AdminStore) -> int:
         print("还没有管理员账号。")
         return 1
     for user in users:
+        # 以中文短标签把账号状态追加在行尾，方便运维一眼看出异常账号。
         flags = []
         if user["disabled"]:
             flags.append("已停用")
@@ -82,6 +85,7 @@ def _cmd_reset(args: argparse.Namespace, store: AdminStore) -> int:
             _password("设置新密码：", args.password),
             must_change_password=not args.no_force_change,
         )
+        # 改密后清空该账号的登录会话，让旧 cookie 立即失效。
         store.delete_user_sessions(int(user["id"]))
     except AdminAuthError as exc:
         print(f"修改失败：{exc}", file=sys.stderr)

@@ -13,6 +13,20 @@ Frame layout (little endian, 16-byte header + PCM payload):
 
 The CRC table is copied from
 `bk_aidk/projects/common_components/network_transfer/bk_wss/bk_wss.c`.
+
+中文说明：本模块实现 BK7258 设备与云端之间的二进制音频帧编解码。帧头固定
+16 字节、按小端排列，各字段的偏移与含义如下（偏移相对帧头首字节）：
+
+- magic（uint16，偏移 0）：固定 0xF0D5，用于丢弃非本协议的二进制消息；
+- flags（uint16，偏移 2）：标志位，bit0 为 1 表示本帧 CRC 有效（当前恒置位）；
+- timestamp（uint32，偏移 4）：发送端毫秒时间戳，仅用于时延/抖动统计；
+- sequence（uint16，偏移 8）：帧序号，65535 后回绕，供接收侧检测乱序；
+- length（uint16，偏移 10）：payload 字节数，不含 16 字节帧头；
+- crc（uint8，偏移 12）：payload 的 CRC8 校验值，初值为 0xFF；
+- reserved（3 字节，偏移 13~15）：保留字段，发送时填 0，解析时忽略；
+- payload（紧随帧头）：PCM s16le 单声道采样数据。
+
+一个 WebSocket 二进制消息可携带多帧，解析时按帧头中的 length 逐帧推进偏移。
 """
 from __future__ import annotations
 
@@ -22,14 +36,18 @@ import time
 from dataclasses import dataclass
 from typing import Iterable
 
+# 帧头格式：小端；H=magic、H=flags、I=timestamp、H=sequence、H=length、B=crc、3s=保留。
 HEADER = struct.Struct("<HHIHHB3s")
 HEADER_SIZE = HEADER.size
 MAGIC = 0xF0D5
+# flags 的 bit0：置位表示 CRC 已计算；其余位保留，解析时不作判断。
 FLAG_CRC = 1
+# CRC8 初值，与固件 bk_wss.c 的实现保持一致。
 CRC8_INIT = 0xFF
 
 SAMPLE_RATE = 16000
 FRAME_MS = 20
+# 每帧字节数：16000 Hz × 20 ms ÷ 1000 × 2 字节/采样 = 640 字节（不含帧头）。
 FRAME_BYTES = SAMPLE_RATE * FRAME_MS // 1000 * 2  # 640 bytes
 
 _CRC8_TABLE = (
@@ -53,11 +71,15 @@ _CRC8_TABLE = (
 
 
 class ProtocolError(ValueError):
+    """设备上报的二进制帧或 hello 消息不符合协议时抛出。"""
+
     pass
 
 
 @dataclass(slots=True)
 class Frame:
+    """解析后的单帧：帧头字段 + 原始 payload（不做 CRC 校验）。"""
+
     magic: int
     flags: int
     timestamp: int
@@ -69,6 +91,8 @@ class Frame:
 
 @dataclass(slots=True)
 class HelloInfo:
+    """hello 中协商出的音频参数；默认值与 BK7258 固件一致（PCM 单声道 16 kHz）。"""
+
     encoding: str = "pcm"
     decoding: str = "pcm"
     sample_rate: int = SAMPLE_RATE
@@ -78,13 +102,18 @@ class HelloInfo:
 
 
 def crc8(data: bytes, crc: int = CRC8_INIT) -> int:
+    """逐字节查表累加 CRC8；查表数据由固件 bk_wss.c 复制而来。"""
     for value in data:
         crc = _CRC8_TABLE[(crc ^ value) & 0xFF]
     return crc
 
 
 def pack_frame(payload: bytes, sequence: int) -> bytes:
-    """Build one binary frame for the device."""
+    """Build one binary frame for the device.
+
+    时间戳取当前毫秒数并截断为 32 位；序号与长度按 16 位回绕；
+    CRC 只覆盖 payload，不含帧头。返回值可直接作为 WebSocket 二进制消息。
+    """
     timestamp = int(time.time() * 1000) & 0xFFFFFFFF
     header = HEADER.pack(
         MAGIC,
@@ -99,7 +128,11 @@ def pack_frame(payload: bytes, sequence: int) -> bytes:
 
 
 def unpack_frames(data: bytes) -> list[Frame]:
-    """Parse one or more frames from a WebSocket binary message."""
+    """Parse one or more frames from a WebSocket binary message.
+
+    头部不足 16 字节、magic 不符或 length 越界时抛 ``ProtocolError``。
+    地址偏移按 length 推进，因此单条消息可含多帧；本函数不校验 CRC。
+    """
     frames: list[Frame] = []
     offset = 0
     while offset < len(data):
@@ -120,6 +153,11 @@ def unpack_frames(data: bytes) -> list[Frame]:
 
 
 def parse_hello(text: str) -> HelloInfo:
+    """解析首条 hello 文本消息，取出编解码格式、音频参数与能力列表。
+
+    JSON 非法或 ``type`` 不是 ``hello`` 时抛 ``ProtocolError``；
+    ``config``/``audio`` 等层级缺失时按空字典处理并回落到默认音频参数。
+    """
     try:
         root = json.loads(text)
     except json.JSONDecodeError as exc:
@@ -131,6 +169,7 @@ def parse_hello(text: str) -> HelloInfo:
     to_server = audio.get("to_server") or {}
     from_server = audio.get("from_server") or {}
     raw_caps = config.get("capabilities") or []
+    # 能力列表去重并剔除空项，后续与服务端声明的能力取交集。
     capabilities: list[str] = []
     if isinstance(raw_caps, (list, tuple)):
         for item in raw_caps:
@@ -149,6 +188,7 @@ def parse_hello(text: str) -> HelloInfo:
 
 # Capabilities this server can provide.  A device only gets the intersection
 # with the list it advertises in hello.config.capabilities.
+# 中文补充：设备未声明同名能力时对应功能保持关闭，用于兼容旧固件。
 SERVER_CAPABILITIES: tuple[str, ...] = (
     "turn_v1",
     "text_delta_v1",
@@ -164,6 +204,7 @@ def hello_response(
     send_greeting: bool | None = None,
     idle_timeout_s: float | None = None,
 ) -> str:
+    """构造 hello_response；可选字段仅在调用方显式传入时才下发。"""
     payload: dict = {
         "type": "hello_response",
         "code": 200,
@@ -178,6 +219,7 @@ def hello_response(
 
 
 def turn_state(turn_id: int, state: str) -> str:
+    """下发回合状态变更（如 listening/thinking/speaking）。"""
     return json.dumps(
         {"type": "turn.state", "turn_id": int(turn_id), "state": state},
         ensure_ascii=False,
@@ -185,6 +227,7 @@ def turn_state(turn_id: int, state: str) -> str:
 
 
 def response_text_delta(turn_id: int, seq: int, text: str) -> str:
+    """下发增量文本片段；``seq`` 从 0 递增，供设备拼接与去重。"""
     return json.dumps(
         {
             "type": "response.text.delta",
@@ -197,6 +240,7 @@ def response_text_delta(turn_id: int, seq: int, text: str) -> str:
 
 
 def response_text_done(turn_id: int, seq: int) -> str:
+    """下发文本结束标记，``seq`` 与最后一个 delta 对应。"""
     return json.dumps(
         {"type": "response.text.done", "turn_id": int(turn_id), "seq": int(seq)},
         ensure_ascii=False,
@@ -204,6 +248,7 @@ def response_text_done(turn_id: int, seq: int) -> str:
 
 
 def turn_cancelled(turn_id: int) -> str:
+    """通知设备该回合已被取消（用户打断或服务端超时）。"""
     return json.dumps(
         {"type": "turn.cancelled", "turn_id": int(turn_id)},
         ensure_ascii=False,
@@ -211,6 +256,7 @@ def turn_cancelled(turn_id: int) -> str:
 
 
 def turn_done(turn_id: int, reason: str = "ok") -> str:
+    """回合正常结束；``reason`` 供设备日志区分正常完成与降级完成。"""
     return json.dumps(
         {"type": "turn.done", "turn_id": int(turn_id), "reason": reason},
         ensure_ascii=False,
@@ -218,6 +264,7 @@ def turn_done(turn_id: int, reason: str = "ok") -> str:
 
 
 def turn_error(turn_id: int, message: str, retryable: bool = True) -> str:
+    """下发回合级错误；``retryable`` 决定设备是否自动重试。"""
     return json.dumps(
         {
             "type": "turn.error",
@@ -230,6 +277,7 @@ def turn_error(turn_id: int, message: str, retryable: bool = True) -> str:
 
 
 def reply_text(text: str, turn_id: int | None = None) -> str:
+    """旧协议的单条完整回复文本（不支持流式时使用）。"""
     payload = {"type": "reply_text", "text": text}
     if turn_id is not None:
         payload["turn_id"] = int(turn_id)
@@ -237,13 +285,16 @@ def reply_text(text: str, turn_id: int | None = None) -> str:
 
 
 def request_text(text: str, turn_id: int | None = None) -> str:
+    """把 ASR 结果作为 request_text 回显给设备，便于端侧显示。"""
     payload = {"type": "request_text", "text": text}
     if turn_id is not None:
         payload["turn_id"] = int(turn_id)
     return json.dumps(payload, ensure_ascii=False)
 
 
+# mode 默认值 "mutil-chat" 是设备端既有协议值（拼写保持原样），改动会破坏兼容。
 def response_audio_done(mode: str = "mutil-chat", turn_id: int | None = None) -> str:
+    """通知设备本回合音频已发完，可开始播放缓冲。"""
     payload = {"type": "response.audio.done", "mode": mode}
     if turn_id is not None:
         payload["turn_id"] = int(turn_id)
@@ -251,18 +302,25 @@ def response_audio_done(mode: str = "mutil-chat", turn_id: int | None = None) ->
 
 
 def agent_command(action: str, **fields) -> str:
-    """Device control message (show weather, end the conversation, ...)."""
+    """Device control message (show weather, end the conversation, ...).
+
+    ``fields`` 原样并入消息体；具体 action 的字段约定由固件侧解析。
+    """
     payload = {"type": "agent.command", "action": action}
     payload.update(fields)
     return json.dumps(payload, ensure_ascii=False)
 
 
 def agent_activity() -> str:
-    """Tell the device that speech started, so its local idle timer resets."""
+    """Tell the device that speech started, so its local idle timer resets.
+
+    由服务端在检测到用户开口时下发，避免设备端空闲计时误触发。
+    """
     return json.dumps({"type": "agent.activity"}, ensure_ascii=False)
 
 
 def chunk_pcm(pcm: bytes, frame_bytes: int = FRAME_BYTES) -> Iterable[bytes]:
+    """把连续 PCM 按固定帧长切片；末片补零，保证设备侧始终收到定长帧。"""
     for offset in range(0, len(pcm), frame_bytes):
         chunk = pcm[offset : offset + frame_bytes]
         if chunk:

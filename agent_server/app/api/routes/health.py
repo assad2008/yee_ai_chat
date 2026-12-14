@@ -1,4 +1,8 @@
-"""Service metadata and health endpoints."""
+"""Service metadata and health endpoints.
+
+中文说明：服务自述与健康检查接口，供浏览器、运维探针和部署平台读取
+运行状态。
+"""
 from __future__ import annotations
 
 from datetime import datetime, timezone
@@ -15,11 +19,14 @@ router = APIRouter()
 
 
 def _now_iso() -> str:
+    """返回秒级精度的 UTC ISO 时间字符串。"""
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
 @router.get("/")
 async def root(settings: Settings = Depends(get_settings)):
+    """服务根路径：返回版本、配置状态与主要端点清单。"""
+    # 端点清单是给前端与运维的索引文本，不参与路由注册。
     return {
         "service": settings.service_name,
         "version": SERVICE_VERSION,
@@ -53,11 +60,14 @@ async def healthz(
     settings: Settings = Depends(get_settings),
     store: SessionStore = Depends(get_store),
 ):
+    """健康检查：返回存储状态、配置、设备在线数与语音参数。"""
     state = request.app.state
     devices = getattr(state, "devices", None)
     live = getattr(state, "live_sessions", {})
+    # presence 依据实时 WebSocket 连接与设备最近活跃时间判定在线设备。
     online = devices.presence(live) if devices else {}
     return {
+        # 存储 ping 失败即视为实例不健康，供探针据此摘除流量。
         "ok": store.ping(),
         "configured": settings.configured(),
         "mock_pipeline": settings.mock_pipeline,

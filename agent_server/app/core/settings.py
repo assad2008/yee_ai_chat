@@ -1,4 +1,8 @@
-"""Runtime configuration for the self-hosted WebSocket agent."""
+"""Runtime configuration for the self-hosted WebSocket agent.
+
+中文说明：全项目的配置入口。dataclass 字段给出默认值，``Settings.from_env``
+读取进程环境变量（存在 .env 时先加载）并覆盖，下游模块只读取组装好的对象。
+"""
 from __future__ import annotations
 
 import logging
@@ -17,6 +21,7 @@ except ImportError:  # pragma: no cover
 
 
 def _env(name: str, default: str = "") -> str:
+    """读取环境变量并去除首尾空白；变量不存在时返回 ``default``，存在但为空则返回空串。"""
     value = os.getenv(name)
     if value is None:
         return default
@@ -24,6 +29,7 @@ def _env(name: str, default: str = "") -> str:
 
 
 def _env_int(name: str, default: int) -> int:
+    """读取整数；未设置或空串时用默认值，非数字内容由 ``int()`` 抛 ValueError。"""
     raw = _env(name, "")
     if raw == "":
         return default
@@ -31,6 +37,7 @@ def _env_int(name: str, default: int) -> int:
 
 
 def _env_float(name: str, default: float) -> float:
+    """读取浮点数；未设置或空串时用默认值，单位由调用处字段名标注。"""
     raw = _env(name, "")
     if raw == "":
         return default
@@ -38,6 +45,7 @@ def _env_float(name: str, default: float) -> float:
 
 
 def _env_bool(name: str, default: bool = False) -> bool:
+    """读取布尔值；仅 1/true/yes/on（不区分大小写）为真，其余一律为假。"""
     raw = _env(name, "")
     if raw == "":
         return default
@@ -45,14 +53,22 @@ def _env_bool(name: str, default: bool = False) -> bool:
 
 
 def _env_list(name: str) -> tuple[str, ...]:
+    """按逗号分隔读取列表；丢弃空白项，返回不可变 tuple 便于安全共享。"""
     return tuple(item.strip() for item in _env(name, "").split(",") if item.strip())
 
 
+# 兼容占位：旧代码可能仍从这里导入提示词，实际内容已统一由 prompt_stages 提供。
 DEFAULT_SYSTEM_PROMPT = ""  # retired; the prompt comes from prompt_stages
 
 
 @dataclass(slots=True)
 class Settings:
+    """进程级配置快照；字段默认值即“未配置”时的安全取值。
+
+    ``from_env`` 负责组装实例；运行时覆盖由 runtime_settings 负责，
+    本类只保存最终值，不做 I/O。
+    """
+
     service_name: str = "bk7258-wss-agent"
     host: str = "0.0.0.0"
     port: int = 8000
@@ -72,8 +88,10 @@ class Settings:
     # is authoritative.  Set both to empty to use the /admin first-run form.
     admin_username: str = ""
     admin_password: str = ""
+    # 管理端登录态有效期 7 天、空闲 24 小时后失效；这两个字段的单位都是秒。
     admin_session_ttl_s: int = 7 * 24 * 3600
     admin_session_idle_s: int = 24 * 3600
+    # 连续登录失败 5 次后锁定 600 秒，用于阻挡在线暴力猜解。
     admin_login_max_failures: int = 5
     admin_login_lock_s: int = 600
     # auto | always | never. "never" is a workaround for proxies that
@@ -96,8 +114,11 @@ class Settings:
     # pauses, but the acoustic endpoint still owns the final decision.
     nls_asr_intermediate: bool = False
     nls_asr_ws_url: str = ""
+    # 传给 NLS 的 max_sentence_silence：连续静音 1000 ms 判定一句结束（限制 200~2000）。
     nls_asr_silence_ms: int = 1000
     # Streaming ASR must finish in bounded time even when its sender died.
+    # 中文补充：开始、排空、取最终结果、收尾与降级各段都有上界，
+    # 避免上行发送端消失后整条链路永久挂起。
     asr_start_timeout_s: float = 3.0
     asr_drain_timeout_ms: int = 300
     asr_final_timeout_ms: int = 800
@@ -108,6 +129,7 @@ class Settings:
     nls_tts_streaming: bool = True
     nls_tts_ws_url: str = ""
     nls_tts_voice: str = "zhixiaobai"
+    # NLS 音量取值 0~100；语速与音调是 -500~500 的整数偏移，0 表示原声。
     nls_tts_volume: int = 50
     nls_tts_speed: int = 0
     nls_tts_pitch: int = 0
@@ -119,6 +141,7 @@ class Settings:
     llm_api_key: str = ""
     llm_model: str = "qwen-plus"
     llm_temperature: float = 0.7
+    # 限制单次生成长度：语音播报不宜过长，过大则单轮播报时间与 token 开销都会上升。
     llm_max_tokens: int = 200
     llm_timeout: float = 20.0
     # DeepSeek/Qwen thinking mode costs latency and tokens; off by default.
@@ -133,6 +156,7 @@ class Settings:
     # One of the six reviewed role templates.  ``system_prompt`` is derived
     # from this id and cannot be overridden by free text.
     stage_id: str = DEFAULT_STAGE_ID
+    # 保留的历史对话轮数上限（每轮含用户与助手两条消息），调大会增加延迟与开销。
     max_history: int = 12
     greeting_text: str = "你好呀，我是小艾，很高兴见到你。"
     # End the conversation after this many seconds without a new utterance.
@@ -144,6 +168,7 @@ class Settings:
     disabled_tools: tuple[str, ...] = field(default_factory=tuple)
     timezone: str = "Asia/Shanghai"
     default_city: str = "西安"
+    # 单次工具调用 12 秒超时；同一回合最多 3 轮工具往返，防止递归调用失控。
     tool_timeout: float = 12.0
     tool_max_rounds: int = 3
 
@@ -154,6 +179,7 @@ class Settings:
     qweather_kid: str = ""
     qweather_project_id: str = ""
     qweather_private_key: str = ""
+    # JWT 有效期 3600 秒：需覆盖单次请求耗时，并为时钟偏差与重试留出余量。
     qweather_token_ttl: int = 3600
 
     # DeepSeek Search API used by the web_search tool.
@@ -166,6 +192,7 @@ class Settings:
     # "energy" keeps the legacy mean-square threshold (rollback path).
     # "adaptive" removes DC, learns the noise floor and counts voiced ms.
     vad_provider: str = "adaptive"  # adaptive | energy | webrtcvad
+    # 旧版 energy 模式的均方能量阈值，按 16 kHz 单声道 PCM 的实测底噪调校。
     vad_energy_threshold: float = 450.0
     vad_start_ms: int = 160
     vad_end_ms: int = 400
@@ -175,16 +202,23 @@ class Settings:
     vad_slow_end_ms: int = 760
     vad_preroll_ms: int = 300
     vad_onset_window_ms: int = 160
+    # 自适应 VAD：起音窗口内至少 5 帧命中才判定开口；起音需高出底噪 9 dB、
+    # 维持语音需 4 dB；起始/维持的绝对门限为 -50/-55 dBFS，初始底噪按 -65 dBFS。
     vad_onset_hits: int = 5
     vad_onset_snr_db: float = 9.0
     vad_hold_snr_db: float = 4.0
     vad_min_onset_dbfs: float = -50.0
     vad_min_hold_dbfs: float = -55.0
     vad_initial_noise_dbfs: float = -65.0
+    # 启动后先采集 300 ms 估计初始底噪，再进入正常的逐帧判定。
     vad_calibration_ms: int = 300
+    # 底噪滑动窗口 3 秒，兼顾对突发噪声的鲁棒性与响应速度。
     vad_noise_window_ms: int = 3000
+    # 用窗口内能量的低分位数（默认 20%）估计底噪，避免偶发响声把底噪整体抬高。
     vad_noise_quantile: float = 0.2
+    # 冷启动校准窗口内能量标准差 ≤5 dB 视为平稳（风扇/电流声），可直接当底噪。
     vad_stationarity_db: float = 5.0
+    # 校准完成前只有响度达到 -38 dBFS 才允许触发起音，避免吞掉第一句话。
     vad_loud_onset_dbfs: float = -38.0
     vad_text_assist: bool = True
     vad_tail_keep_ms: int = 200
@@ -194,7 +228,9 @@ class Settings:
     # A steady loud level that passed onset (e.g. a fan switching on later)
     # is rejected instead of waiting for the 15 s ceiling.  0 disables it.
     vad_stationary_reject_ms: int = 3000
+    # webrtcvad 的灵敏度 0~3，数值越大越激进地把音频判为语音。
     vad_aggressiveness: int = 2
+    # 设备音频固定 16 kHz、20 ms 一帧（单帧 640 字节）。
     sample_rate: int = 16000
     frame_ms: int = 20
     send_greeting: bool = True
@@ -209,6 +245,7 @@ class Settings:
     tts_prebuffer_ms: int = 200
     tts_buffer_low_ms: int = 240
     tts_burst_ms: int = 80
+    # 发送节拍 20 ms，与设备播放帧长一致；每 80 ms 按 tts_burst_ms 突发一批。
     tts_send_tick_ms: int = 20
     # A reply that never produces its first PCM block must fail in bounded
     # time instead of waiting for the provider's 20 s HTTP timeout.
@@ -216,12 +253,18 @@ class Settings:
 
     @property
     def system_prompt(self) -> str:
-        """The controlled, composed prompt for the selected stage."""
+        """The controlled, composed prompt for the selected stage.
+
+        提示词完全由 ``stage_id`` 决定，管理端不能用自由文本覆盖。
+        """
         return compose_stage_prompt(self.stage_id)
 
     @property
     def qweather_enabled(self) -> bool:
-        """True when either QWeather auth style is fully configured."""
+        """True when either QWeather auth style is fully configured.
+
+        API Key 或 JWT（kid + ProjectID + 私钥）任一套完整即可调用和风天气。
+        """
         if self.qweather_api_key:
             return True
         return bool(
@@ -232,6 +275,7 @@ class Settings:
 
     @classmethod
     def from_env(cls) -> "Settings":
+        """从环境变量（可选 .env）组装配置；未设置的项使用字段默认值。"""
         if load_dotenv is not None:
             load_dotenv()
 
@@ -240,6 +284,7 @@ class Settings:
         tokens = list(_env_list("DEVICE_TOKENS"))
         single = _env("DEVICE_TOKEN", "")
         if single and single not in tokens:
+            # DEVICE_TOKEN 是单个 token 的简写：去重后放在列表首位，两种写法可混用。
             tokens.insert(0, single)
 
         region = _env("NLS_REGION", "cn-shanghai")
@@ -250,10 +295,12 @@ class Settings:
             if region.startswith("cn-")
             else f"nlsmeta.{region}.aliyuncs.com"
         )
+        # 国内区沿用 2019-02-28 版本，海外区为 2019-07-17，以各自端点为准。
         default_token_version = (
             "2019-02-28" if region.startswith("cn-") else "2019-07-17"
         )
         provider = _env("LLM_PROVIDER", "dashscope").lower()
+        # provider 只决定默认地址与模型；显式 LLM_BASE_URL/LLM_MODEL 仍然优先。
         default_llm_url = {
             "dashscope": "https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions",
             "deepseek": "https://api.deepseek.com/chat/completions",
@@ -266,6 +313,7 @@ class Settings:
             "openai": "gpt-4o-mini",
             "ollama": "qwen2.5:7b",
         }.get(provider, "qwen-plus")
+        # LLM_API_KEY 优先；未设置时回落到旧的 DASHSCOPE_API_KEY，兼容旧部署。
         llm_api_key = _env("LLM_API_KEY", _env("DASHSCOPE_API_KEY", ""))
         # The standalone DeepSeek Search API uses the same key as the DeepSeek
         # LLM.  When the LLM is proxied or another provider is used, a separate
@@ -277,12 +325,14 @@ class Settings:
         stage_raw = _env("AGENT_STAGE", DEFAULT_STAGE_ID)
         stage_id = normalize_stage_id(stage_raw)
         if stage_raw and stage_id != stage_raw:
+            # 非法 stage 只告警不阻断启动，回落到默认模板，避免服务直接起不来。
             logger.warning(
                 "AGENT_STAGE=%r is not a reviewed stage id; using %s",
                 stage_raw,
                 stage_id,
             )
         if _env("AGENT_SYSTEM_PROMPT", ""):
+            # 旧版自由提示词配置：只提示已废弃，不读取其内容。
             logger.warning(
                 "AGENT_SYSTEM_PROMPT is retired and ignored; select AGENT_STAGE instead"
             )
@@ -304,6 +354,7 @@ class Settings:
             require_device_token=_env_bool("REQUIRE_DEVICE_TOKEN", True),
             admin_username=_env("ADMIN_USERNAME", ""),
             admin_password=_env("ADMIN_PASSWORD", ""),
+            # 环境变量以小时为单位，Settings 统一存秒；168 小时即 7 天。
             admin_session_ttl_s=_env_int("ADMIN_SESSION_TTL_HOURS", 168) * 3600,
             admin_session_idle_s=_env_int("ADMIN_SESSION_IDLE_HOURS", 24) * 3600,
             admin_login_max_failures=_env_int("ADMIN_LOGIN_MAX_FAILURES", 5),
@@ -314,6 +365,7 @@ class Settings:
             aliyun_access_key_secret=_env("ALIYUN_ACCESS_KEY_SECRET", ""),
             nls_app_key=_env("NLS_APP_KEY", ""),
             nls_region=region,
+            # 默认域名/版本/URL 均按 NLS_REGION 推导，显式环境变量优先。
             nls_token_domain=_env("NLS_TOKEN_DOMAIN", default_token_domain),
             nls_token_version=_env("NLS_TOKEN_VERSION", default_token_version),
             nls_asr_url=_env(
@@ -419,6 +471,7 @@ class Settings:
         )
 
     def nls_configured(self) -> bool:
+        """NLS 语音链路是否配置齐全：AccessKey ID、Secret 与 AppKey 缺一不可。"""
         return bool(
             self.aliyun_access_key_id
             and self.aliyun_access_key_secret
@@ -426,19 +479,23 @@ class Settings:
         )
 
     def llm_configured(self) -> bool:
+        """LLM 是否可用；ollama/mock 是本地实现，不要求 API Key。"""
         if self.llm_provider in {"ollama", "mock"}:
             return True
         return bool(self.llm_api_key)
 
     def web_search_configured(self) -> bool:
+        """联网搜索是否同时满足“已启用”与“已配置密钥”两个条件。"""
         return bool(self.web_search_enabled and self.web_search_api_key)
 
     def configured(self) -> bool:
+        """服务能否完整跑通：mock 模式恒真，否则要求 NLS 与 LLM 都就绪。"""
         if self.mock_pipeline:
             return True
         return self.nls_configured() and self.llm_configured()
 
     def ensure_dirs(self) -> None:
+        """创建数据目录与数据库父目录；可重复调用，已存在时无副作用。"""
         self.data_dir.mkdir(parents=True, exist_ok=True)
         if self.db_path.parent and not self.db_path.parent.exists():
             self.db_path.parent.mkdir(parents=True, exist_ok=True)

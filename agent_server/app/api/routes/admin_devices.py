@@ -1,4 +1,8 @@
-"""Admin API for per-device tokens and configuration."""
+"""Admin API for per-device tokens and configuration.
+
+中文说明：后台设备管理接口，负责设备清单、在线状态、增删改、设备级配置
+覆盖与令牌轮换。
+"""
 from __future__ import annotations
 
 import logging
@@ -35,16 +39,19 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/admin/api/devices", tags=["admin-devices"])
 
 # Creating, editing, rotating or deleting a device is an operator action.
+# 新增、编辑、轮换令牌与删除属于运维写操作，仅超级管理员与运维角色可用。
 require_device_writer = require_roles("superadmin", "operator")
 
 
 def _presence(request: Request) -> dict[int, str]:
+    """计算各设备最近活跃时间，供设备清单与详情共用。"""
     state = request.app.state
     return state.devices.presence(getattr(state, "live_sessions", {}))
 
 
 @router.get("/presence")
 async def device_presence(request: Request, _: None = Depends(require_admin)):
+    """返回设备在线数量、总数与最近活跃时间。"""
     state = request.app.state
     seen = _presence(request)
     return {
@@ -59,13 +66,17 @@ def _public_device(
     settings: Settings,
     seen: dict[int, str] | None = None,
 ) -> dict[str, Any]:
+    """构造对外设备视图：脱敏令牌、在线状态与最终生效配置。"""
     effective = build_device_settings(settings, device.get("config") or {})
     data = dict(device)
+    # 额外提供令牌掩码，页面在无需完整令牌时用它展示，避免误复制。
     data["token_masked"] = mask_token(device["token"])
     data["online"] = int(device["id"]) in (_presence(request) if seen is None else seen)
     data["overrides"] = dict(device.get("config") or {})
     data["override_count"] = len(device.get("config") or {})
+    # 旧固件上报的自由提示词已被忽略，这里把标记透出给前端提示。
     data["legacy_prompt_ignored"] = bool(device.get("legacy_prompt_ignored"))
+    # effective 是“全局默认 + 设备覆盖”合并后的最终生效配置。
     data["effective"] = device_config_payload(effective)
     return data
 
@@ -85,6 +96,7 @@ def _audit(
     target: str,
     detail: str,
 ) -> None:
+    """写入管理员操作审计，自动填充操作者与来源 IP。"""
     store.audit(
         action,
         username=admin.get("username", ""),
@@ -96,6 +108,7 @@ def _audit(
 
 
 async def _json_body(request: Request) -> dict:
+    """解析 JSON 请求体，要求顶层必须是对象。"""
     try:
         payload = await request.json()
     except Exception as exc:
@@ -112,7 +125,9 @@ async def list_devices(
     devices: DeviceStore = Depends(get_device_store),
     _: None = Depends(require_admin),
 ):
+    """返回全部设备及其在线状态。"""
     rows = devices.list()
+    # 只遍历一次连接表，避免每台设备都重复计算在线状态。
     seen = _presence(request)
     items = [_public_device(request, row, settings, seen) for row in rows]
     return {
@@ -131,18 +146,22 @@ async def create_device(
     admin: dict = Depends(require_device_writer),
     admin_store: AdminStore = Depends(get_admin_store),
 ):
+    """新增设备并生成设备令牌。"""
     payload = await _json_body(request)
     config = payload.get("config")
     if config is not None and not isinstance(config, dict):
+        # 设备级覆盖项必须是 JSON 对象，否则无法逐字段校验。
         raise HTTPException(status_code=400, detail="config 必须是 JSON 对象")
     try:
         device = devices.create(
             payload.get("name"),
             device_id=payload.get("device_id") or None,
             config=config,
+            # 传入全局设置作为基准，用于校验覆盖项取值范围。
             base=settings,
         )
     except DeviceConflict as exc:
+        # device_id 重复属于资源冲突，返回 409 与其他校验错误区分。
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     except DeviceError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -167,12 +186,14 @@ async def device_detail(
     presets: PromptPresetStore = Depends(get_prompt_presets),
     _: None = Depends(require_admin),
 ):
+    """返回单台设备的详情、全局默认值、音色与工具清单。"""
     device = _get_or_404(devices, device_pk)
     pipeline = getattr(request.app.state, "pipeline", None)
     tools = getattr(pipeline, "tools", None)
     return {
         "ok": True,
         "device": _public_device(request, device, settings),
+        # defaults 供前端展示“未覆盖时继承的全局取值”。
         "defaults": device_config_payload(settings),
         "voices": VOICES,
         "tools": tools.catalog() if tools is not None else [],
@@ -192,6 +213,7 @@ async def update_device(
     admin: dict = Depends(require_device_writer),
     admin_store: AdminStore = Depends(get_admin_store),
 ):
+    """更新设备名称或启用状态。"""
     payload = await _json_body(request)
     name = payload.get("name")
     enabled = payload.get("enabled")
@@ -200,6 +222,7 @@ async def update_device(
     if enabled is not None and not isinstance(enabled, bool):
         raise HTTPException(status_code=400, detail="enabled 必须是布尔值")
     if name is None and enabled is None:
+        # 只支持 name 与 enabled，两个字段都缺省时视为空请求。
         raise HTTPException(status_code=400, detail="没有可更新的字段")
     try:
         device = devices.update(device_pk, name=name, enabled=enabled)
@@ -209,6 +232,7 @@ async def update_device(
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     changes = []
+    # 审计明细只记录本次真正发生的变更。
     if name is not None:
         changes.append(f"名称={name}")
     if enabled is not None:
@@ -233,9 +257,11 @@ async def update_device_config(
     admin: dict = Depends(require_device_writer),
     admin_store: AdminStore = Depends(get_admin_store),
 ):
+    """更新设备级配置覆盖；``reset=true`` 时清空覆盖、恢复继承全局。"""
     payload = await _json_body(request)
     config = payload.get("config")
     if isinstance(config, dict):
+        # 兼容两种提交格式：嵌套 config 对象与直接平铺字段。
         payload = {**payload, **config}
     try:
         device = devices.update_config(device_pk, payload, base=settings)
@@ -267,6 +293,8 @@ async def regenerate_device_token(
     admin: dict = Depends(require_device_writer),
     admin_store: AdminStore = Depends(get_admin_store),
 ):
+    """重新生成设备令牌，旧令牌立即失效。"""
+    # 轮换后旧令牌无法再通过鉴权，需要重新烧录到设备。
     try:
         device = devices.regenerate_token(device_pk)
     except DeviceNotFound as exc:
@@ -290,8 +318,11 @@ async def delete_device(
     admin: dict = Depends(require_device_writer),
     admin_store: AdminStore = Depends(get_admin_store),
 ):
+    """删除设备及其配置。"""
+    # 先读一次记录，便于审计日志保留被删设备的名称与 device_id。
     device = _get_or_404(devices, device_pk)
     if not devices.delete(device_pk):
+        # 并发删除时记录可能已被其他请求删掉，按不存在处理。
         raise HTTPException(status_code=404, detail="设备不存在")
     _audit(
         admin_store,

@@ -4,12 +4,16 @@ The conversion itself comes from the small pure-Python ``lunardate`` package
 (1900-2099).  This module only turns its numeric result into the names a
 Chinese speaker expects (``冬月初一``, ``丙午年``, ``属马``) and adds a few
 traditional festivals.
+
+农历换算依赖纯 Python 包 ``lunardate``（支持 1900—2099 年），本模块不自带
+换算表；该包缺失或年份超出范围时直接抛 :class:`LunarError`，不做近似降级。
 """
 from __future__ import annotations
 
 import datetime as dt
 from dataclasses import dataclass
 
+# 农历月名，索引 0 对应正月。
 MONTH_NAMES = (
     "正月",
     "二月",
@@ -25,7 +29,9 @@ MONTH_NAMES = (
     "腊月",
 )
 
+# 初一至初十用到的数字，索引为 day-1。
 _DAY_DIGITS = "一二三四五六七八九十"
+# 天干、地支与生肖序列；六十甲子以公元 4 年为甲子年起点，故统一用 year-4 取模。
 _HEAVENLY_STEMS = "甲乙丙丁戊己庚辛壬癸"
 _EARTHLY_BRANCHES = "子丑寅卯辰巳午未申酉戌亥"
 _ZODIACS = "鼠牛虎兔龙蛇马羊猴鸡狗猪"
@@ -47,11 +53,15 @@ _FESTIVALS: dict[tuple[int, int], str] = {
 
 
 class LunarError(ValueError):
-    """Raised when the lunar library is missing or the date is unsupported."""
+    """Raised when the lunar library is missing or the date is unsupported.
+
+    缺少 ``lunardate`` 包或日期超出 1900—2099 年时抛出，消息面向用户。
+    """
 
 
 @dataclass(frozen=True, slots=True)
 class LunarInfo:
+    """一次农历换算的结果；``text`` 提供“农历丙午年正月初一”式表述。"""
     solar_date: dt.date
     lunar_year: int
     lunar_month: int
@@ -65,9 +75,11 @@ class LunarInfo:
 
     @property
     def text(self) -> str:
+        """拼成“农历{干支}年{月名}{日名}”的口语化文本。"""
         return f"农历{self.ganzhi_year}年{self.month_name}{self.day_name}"
 
     def as_dict(self) -> dict:
+        """转成可直接 JSON 序列化的字典，日期字段用 ISO 字符串。"""
         return {
             "solar_date": self.solar_date.isoformat(),
             "weekday": _WEEKDAYS[self.solar_date.weekday()],
@@ -85,6 +97,7 @@ class LunarInfo:
 
 
 def _day_name(day: int) -> str:
+    """把数字日转换成“初一/十五/廿三/三十”等传统写法。"""
     if day <= 10:
         return "初" + _DAY_DIGITS[day - 1]
     if day < 20:
@@ -97,19 +110,23 @@ def _day_name(day: int) -> str:
 
 
 def _month_name(month: int, leap: bool) -> str:
+    """取农历月名，闰月前面加“闰”字。"""
     name = MONTH_NAMES[month - 1]
     return f"闰{name}" if leap else name
 
 
 def _ganzhi(year: int) -> str:
+    """由农历年份推出天干地支，公元 4 年为甲子年。"""
     return _HEAVENLY_STEMS[(year - 4) % 10] + _EARTHLY_BRANCHES[(year - 4) % 12]
 
 
 def _zodiac(year: int) -> str:
+    """由农历年份推出生肖，与干支共用同一个 year-4 基准。"""
     return _ZODIACS[(year - 4) % 12]
 
 
 def _lunar_class():
+    """延迟导入 ``lunardate``，避免该依赖缺失时影响整个模块导入。"""
     try:
         from lunardate import LunarDate
     except ImportError as exc:  # pragma: no cover - deployment issue
@@ -118,7 +135,11 @@ def _lunar_class():
 
 
 def lunar_info(date: dt.date | None = None) -> LunarInfo:
-    """Return the lunar date for ``date`` (defaults to today)."""
+    """Return the lunar date for ``date`` (defaults to today).
+
+    ``date`` 省略时取今天；换算失败抛 :class:`LunarError`，节日表只覆盖
+    固定农历日期的传统节日。
+    """
     date = date or dt.date.today()
     LunarDate = _lunar_class()
     try:
@@ -126,6 +147,7 @@ def lunar_info(date: dt.date | None = None) -> LunarInfo:
     except (ValueError, IndexError) as exc:
         raise LunarError(f"无法换算 {date.isoformat()} 的农历日期") from exc
 
+    # 闰月不重复过节，因此闰月里的日期不查节日表。
     leap = bool(lunar.isLeapMonth)
     festival = None
     if not leap:

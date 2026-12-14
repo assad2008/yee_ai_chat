@@ -9,6 +9,9 @@ because a wrong direct call is worse than a slower correct one.
 The router is pure: it never performs I/O and never validates tool results.
 ``pipeline`` executes the returned call and falls back to the model path when
 the tool reports an error.
+
+中文职责：用关键词和正则把高置信度的说法直接映射成工具调用，省掉一轮工具
+选择；匹配模糊或拿不准参数时返回 ``None``，由模型带着完整工具列表判断。
 """
 from __future__ import annotations
 
@@ -21,6 +24,8 @@ from .intent import normalize
 # ---------------------------------------------------------------------------
 # Date and time
 # ---------------------------------------------------------------------------
+# 覆盖“现在几点/今天星期几/现在日期”等口语变体；最后一行只匹配整句仅有
+# 这些词的短问句，防止长句被误判成时间查询。
 _DATETIME_RE = re.compile(
     r"(现在|当前|目前|此刻|这会儿)(是)?(几点|几点钟|多少点|什么时间|时间是多少)"
     r"|(今天|明天|昨天|现在)(是)?(几号|几日|多少号|星期几|周几|礼拜几|什么日子)"
@@ -32,6 +37,7 @@ _DATETIME_RE = re.compile(
 # ---------------------------------------------------------------------------
 # Weather and environment
 # ---------------------------------------------------------------------------
+# 天气实词：出现后才考虑直连天气工具，是否真的直连还要看否定词、城市或疑问词。
 _WEATHER_WORDS = (
     "天气",
     "气温",
@@ -81,11 +87,14 @@ _WEATHER_QUESTION = (
     "看看",
 )
 
+# 匹配前 text 已转小写，所以英文缩写只写小写形式。
 _AIR_WORDS = ("空气质量", "雾霾", "霾", "pm2", "pm25", "aqi", "戴口罩", "能见度")
 
 # A city outside the built-in table cannot be passed to a direct weather call;
 # the model can still extract it and let the weather service geocode it.
+# 正则含义：2–4 个汉字 + 可选的“的” + “天气/气温”，用来截出城市名。
 _CITY_PREFIX_RE = re.compile(r"([\u4e00-\u9fff]{2,4})(?:的)?(?:天气|气温)")
+# 这些前缀是时间或泛指词，不是城市名，截出来时跳过。
 _CITY_PREFIX_GENERIC = (
     "今天",
     "明天",
@@ -135,6 +144,7 @@ _LIFE_WORDS = (
 )
 _LIFE_NEGATIVE = ("颜色", "好看", "搭配", "牌子", "品牌")
 _LIFE_QUESTION = ("今天", "现在", "明天", "指数", "适合", "要不要", "能不能", "怎么样", "建议")
+# 数值直接对应和风天气生活指数接口，改动时要和工具 schema 的 1–16 同步。
 _LIFE_TYPES: tuple[tuple[str, int], ...] = (
     ("穿衣", 3),
     ("穿什么", 3),
@@ -158,6 +168,7 @@ _LIFE_TYPES: tuple[tuple[str, int], ...] = (
 # ---------------------------------------------------------------------------
 # Calendar
 # ---------------------------------------------------------------------------
+# 先粗筛四位年份，再由 ``_year`` 收紧到 1900–2100。
 _YEAR_RE = re.compile(r"(?:19|20|21)\d{2}")
 
 # ---------------------------------------------------------------------------
@@ -177,6 +188,7 @@ _CN_DIGITS = {
     "八": 8,
     "九": 9,
 }
+# 位权单位：``_chinese_number`` 按段累加“十/百/千”。
 _CN_UNITS = {"十": 10, "百": 100, "千": 1000}
 _CN_NUMBER_RE = re.compile(r"[零〇一二两三四五六七八九十百千]+")
 _CALC_QUESTION = (
@@ -192,6 +204,8 @@ _CALC_QUESTION = (
     "求",
 )
 _CALC_SYMBOLS: tuple[tuple[str, str], ...] = (
+    # 长词必须排在短词前（“乘以”先于“乘”、“除以”先于“除”），否则会
+    # 被短词抢先替换，留下无法计算的残字。
     ("乘以", "*"),
     ("乘上", "*"),
     ("乘", "*"),
@@ -208,6 +222,7 @@ _CALC_SYMBOLS: tuple[tuple[str, str], ...] = (
     ("＋", "+"),
     ("－", "-"),
 )
+# 口算题里的口语填充词，删掉后剩下的才是算式。
 _CALC_FILLERS = (
     "帮我",
     "请问",
@@ -237,6 +252,7 @@ _CALC_FILLERS = (
 # ---------------------------------------------------------------------------
 # Web search
 # ---------------------------------------------------------------------------
+# 搜索意图词；命中的句子还要经 ``_search_query`` 去掉前后缀才算有效查询。
 _SEARCH_WORDS = (
     "搜索",
     "搜一下",
@@ -252,6 +268,7 @@ _SEARCH_WORDS = (
     "最新消息",
     "实时",
 )
+# 句首说法逐个剥离；长词放前面，避免只删掉短前缀后留下残字。
 _QUERY_LEAD = (
     "帮我",
     "请",
@@ -275,6 +292,7 @@ _QUERY_LEAD = (
     "查",
     "搜",
 )
+# 句尾疑问词和语气词逐个剥离，剩下的才是搜索关键词。
 _QUERY_TAIL = ("是什么", "是啥", "怎么样", "如何", "呢", "吗", "吧", "啊", "呀", "的")
 
 
@@ -283,13 +301,22 @@ def _pick(
     args: dict,
     available: set[str] | None,
 ) -> tuple[str, dict] | None:
+    """Return the call only when the tool is currently enabled.
+
+    中文说明：``available`` 为 ``None`` 表示不做过滤；否则工具名不在启用
+    列表里就放弃直连，把请求交给模型路径处理。
+    """
     if available is not None and name not in available:
         return None
     return name, args
 
 
 def _has_unknown_city(text: str) -> bool:
-    """True when a weather question names a city we cannot pass on directly."""
+    """True when a weather question names a city we cannot pass on directly.
+
+    中文说明：从“XX天气”里截出前缀，跳过“今天/现在”等泛指词；内置城市表
+    里查不到就返回 True，此时不直连，交给模型让天气服务做地名解析。
+    """
     for match in _CITY_PREFIX_RE.finditer(text):
         prefix = match.group(1)
         if prefix in _CITY_PREFIX_GENERIC:
@@ -300,6 +327,7 @@ def _has_unknown_city(text: str) -> bool:
 
 
 def _year(text: str) -> int | None:
+    """返回文本里第一个 1900–2100 的年份；找不到返回 ``None``。"""
     match = _YEAR_RE.search(text)
     if match is None:
         return None
@@ -308,6 +336,11 @@ def _year(text: str) -> int | None:
 
 
 def _chinese_number(text: str) -> int | None:
+    """Convert a Chinese numeral such as “一百二十三” to an integer.
+
+    中文说明：按位权分段累加，返回 ``None`` 表示这段文字不是合法数字，
+    调用方据此放弃直连计算。例如“十五”省略了“一”，十位仍按 1 起算。
+    """
     section = 0
     number = 0
     seen = False
@@ -318,7 +351,9 @@ def _chinese_number(text: str) -> int | None:
         elif char in _CN_UNITS:
             unit = _CN_UNITS[char]
             if number == 0:
+                # “十五”“十二”这类省略了前导的“一”，十位按 1 计。
                 number = 1
+            # 遇到位权单位就把当前数字折算进高位段，个位留在 number 里最后相加。
             section += number * unit
             number = 0
             seen = True
@@ -330,7 +365,12 @@ def _chinese_number(text: str) -> int | None:
 
 
 def _expression(text: str) -> str | None:
-    """Turn "一加一等于几" into "1+1", or return ``None`` when unsure."""
+    """Turn "一加一等于几" into "1+1", or return ``None`` when unsure.
+
+    中文说明：只有句子带计算类疑问词时才尝试；替换运算符、中文数字并删掉
+    口语填充词后，还要通过字符集、二元运算符、操作数个数三道校验，任一
+    不满足就放弃直连，避免把“帮我算一下”之类的空请求当算式。
+    """
     if not any(word in text for word in _CALC_QUESTION):
         return None
 
@@ -344,6 +384,7 @@ def _expression(text: str) -> str | None:
         value = value.replace(filler, "")
     value = value.replace("=", "").replace(" ", "").strip()
 
+    # 三道校验：只允许四则运算字符、必须含二元运算符、至少两个操作数。
     if not value or any(char not in "0123456789+-*/().%" for char in value):
         return None
     if not any(op in value for op in "+-*/"):
@@ -354,6 +395,12 @@ def _expression(text: str) -> str | None:
 
 
 def _search_query(text: str) -> str | None:
+    """Strip polite prefixes/suffixes and return a search keyword.
+
+    中文说明：只做字符串裁剪，不判断语义；去掉前后缀后没有有效内容时返回
+    ``None``（例如整句就是“搜索一下”），此时不直连搜索。结果截到 128 个
+    字符，与工具参数上限一致。
+    """
     value = text
     for lead in _QUERY_LEAD:
         if value.startswith(lead):
@@ -375,6 +422,11 @@ def route_tool(
 
     ``available`` holds the tool names currently registered and enabled; a
     call for any other tool is not returned so the model path can handle it.
+
+    中文说明：按“越具体越先判”的顺序检查——预警、空气质量、生活指数、农历、
+    节气、节假日、日期时间、计算、天气、搜索，命中即返回，后面的规则不再
+    生效，避免“预警”被当成普通天气这类覆盖。``arguments`` 只包含能可靠
+    推导出的字段，不猜测缺失参数。
     """
     raw = (text or "").strip()
     if not raw:
@@ -418,9 +470,12 @@ def route_tool(
             if city:
                 args["city"] = city
             if types:
+                # 去重并截到 8 个，与工具参数允许的上限一致。
                 args["types"] = sorted({index for index in types})[:8]
             return _pick("get_life_index", args, available)
 
+    # 农历、节气、节假日都依赖明确的日期词或年份，放在通用日期时间之前，
+    # 避免“今年立春是哪天”被当成普通日期查询。
     if "农历" in value or "阴历" in value:
         if any(
             word in value
@@ -473,10 +528,12 @@ def route_tool(
     if expression:
         return _pick("calculate", {"expression": expression}, available)
 
+    # 天气规则放最后：它的词面最泛，容易覆盖前面更专用的规则。
     if any(word in value for word in _WEATHER_WORDS):
         if any(word in value for word in _WEATHER_NEGATIVE) or _has_unknown_city(value):
             return None
         if city or any(word in value for word in _WEATHER_QUESTION):
+            # 按提问覆盖的天数取预报长度：今天 1 天、明天 2 天、后天 3 天。
             days = 3 if "后天" in value else 2 if "明天" in value else 1
             args = {"days": days}
             if city:

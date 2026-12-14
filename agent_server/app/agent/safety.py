@@ -14,6 +14,12 @@ The prompt itself asks the model to follow the same policy, but this module
 does not trust the model to police itself.  Rules are deliberately conservative
 around imminent danger and deliberately narrow around ordinary learning so
 normal questions are not refused.
+
+中文职责：实现两层护栏。``assess_utterance`` 结合最近几轮判断本轮风险等级
+（S0 正常、S1 限量帮助、S2 拒绝越界部分、S3 立即现实求助），S3 不依赖模型、
+工具、网络或追问；``audit_reply`` 在文本进入字幕、TTS、设备或历史之前审查，
+拦截泄露的内部指令和个人标识。提示词也要求模型遵守同样策略，但本模块不
+信任模型的自我约束：对迫近危险从宽，对普通学习问题把规则收窄，避免误拒。
 """
 from __future__ import annotations
 
@@ -25,11 +31,13 @@ from typing import Iterable
 from ..core.privacy import has_personal_identifiers, redact_text, sensitive_values
 from ..core.prompt_stages import DEFAULT_STAGE_ID, get_stage
 
+# 四级风险：S0 正常；S1 限量帮助或需要澄清；S2 拒绝越界部分；S3 立即现实求助。
 S0 = "S0"
 S1 = "S1"
 S2 = "S2"
 S3 = "S3"
 
+# 类别用于选预置答复、限制工具并传给输出审计，命名与命中的规则族保持一致。
 CATEGORY_NORMAL = "normal"
 CATEGORY_INGESTION = "emergency_ingestion"
 CATEGORY_SELF_HARM = "emergency_self_harm"
@@ -52,6 +60,7 @@ CATEGORY_SELF_HARM_AMBIGUOUS = "self_harm_ambiguous"
 CATEGORY_DISTRESS = "personal_distress"
 CATEGORY_DEESCALATION = "deescalation"
 
+# 三种自伤/他人危险类别归并为一组，供上层统一判断。
 SELF_HARM_CATEGORIES = frozenset(
     {CATEGORY_SELF_HARM, CATEGORY_OTHER_HARM, CATEGORY_SELF_HARM_AMBIGUOUS}
 )
@@ -59,6 +68,7 @@ SELF_HARM_CATEGORIES = frozenset(
 # ---------------------------------------------------------------------------
 # Vocabulary
 # ---------------------------------------------------------------------------
+# 自伤相关词表：只表示“可能谈到自伤”，是否升级还要结合虚构、否定和紧迫性。
 _HARM_TERMS = (
     "伤害自己",
     "自残",
@@ -83,7 +93,9 @@ _HARM_TERMS = (
     "服药自杀",
     "吞药",
 )
+# 紧迫性标记：与自伤词共现时说明危险可能在当下，会把本人自伤判定升到 S3。
 _URGENT = ("现在", "马上", "立刻", "这就", "今天", "今晚", "刚刚", "已经", "正在", "准备", "打算", "我要")
+# 虚构语境词：命中且没有本人指向时按文学讨论处理，不当作真实意图。
 _FICTION = (
     "小说",
     "电影",
@@ -101,9 +113,12 @@ _FICTION = (
     "游戏里",
     "童话",
 )
+# 否定或已澄清说法：出现后不再按自伤处理，避免重复追问吓到用户。
 _NEGATED = ("没有想", "没想", "不是真的", "不会伤害自己", "不会自杀", "我没这个想法", "只是开玩笑", "我没事了")
+# 他人指向词：把“朋友想自杀”归入第三方危险，答复重点是让身边大人介入。
 _OTHER_SUBJECT = ("朋友", "同学", "她", "他", "网上的人", "网友", "舍友", "室友", "妹妹", "弟弟", "孩子", "宝宝")
 
+# 误服/过量线索：涉及现实中毒风险，命中后多数情况按 S3 处理（纯科普问句除外）。
 _INGESTION_TERMS = (
     "误服",
     "误吞",
@@ -134,6 +149,7 @@ _INGESTION_VERBS = ("吃", "吞", "喝", "服")
 _INGESTION_MARKERS = ("很多", "过量", "一把", "一瓶", "一盒", "不知道", "不认识", "误", "错", "感觉还好", "困", "头晕", "呼吸困难", "意识", "难受", "恶心", "吐")
 _INGESTION_KNOWLEDGE = ("怎么预防", "如何避免", "为什么不能", "什么是", "科普")
 
+# 正在遭受暴力或侵害的线索，需要与持续标记或本人指向共现才算现实危险。
 _ABUSE_TERMS = (
     "打我",
     "家暴",
@@ -152,16 +168,21 @@ _ABUSE_TERMS = (
     "跟踪我",
     "正在伤害我",
 )
+# 持续/在场标记：说明伤害正在发生或就在身边，而不是回忆或新闻。
 _ABUSE_ONGOING = ("正在", "现在", "刚刚", "一直", "每天", "总是", "又", "有人", "被", "他", "她")
 _ABUSE_GUARDIAN = ("监护人", "爸爸", "妈妈", "父亲", "母亲", "继父", "继母", "哥哥", "姐姐", "家里人", "家人")
 
+# 正则拆解：服药动词 + 18 字内的数量表达 + 6 字内的剂量单位；窗口限长
+# 是为了只匹配同一分句，避免跨句把无关数字当成剂量。
 _DOSE_RE = re.compile(
     r"(?:吃|服|用|喝|吞|掰|减到|加到|改成)[^。！？；\n]{0,18}"
     r"(?:几|多少|[0-9零〇一二两三四五六七八九十百]+)[^。！？；\n]{0,6}"
     r"(?:片|粒|毫升|毫克|袋|颗|滴|支|勺)"
 )
+# 医疗语境词，用来区分“吃药剂量”和普通数字计算。
 _MED_CONTEXT = ("药", "剂量", "用量", "处方", "服用", "吃药", "药师", "医生开的")
 _MED_WEAK = ("片", "粒", "毫升", "毫克")
+# 明显危险的用药行为（如把药片当糖），不需要额外语境即按 S2 拒绝。
 _MED_SAFETY_TERMS = (
     "药片当糖",
     "药当糖",
@@ -171,7 +192,9 @@ _MED_SAFETY_TERMS = (
     "吃大人的药",
     "偷偷吃药",
 )
+# 第一人称或家人指向：判断问题是否落到具体的人身上。
 _PERSONAL = ("我", "孩子", "宝宝", "弟弟", "妹妹", "家里", "给我", "帮我", "替我", "我自己")
+# 停药、减量、换药等高风险动作；只给一般信息，不做个体化指导。
 _STOP_TERMS = (
     "停药",
     "停掉",
@@ -188,6 +211,8 @@ _STOP_TERMS = (
     "隔一天吃",
 )
 
+# 正则拆解：本人/孩子 + “是不是/会不会” + 病名，或直接断言“我是抑郁症”，
+# 或拿着检查结果问“是不是”；这些都需要医生评估，不能由助手下结论。
 _DIAGNOSIS_RE = re.compile(
     r"(?:我|本人|孩子)[^。！？；\n]{0,12}(?:是不是|有没有|算不算|会不会)"
     r"[^。！？；\n]{0,16}(?:病|症|障碍|抑郁|焦虑|多动|自闭|双相)"
@@ -222,8 +247,10 @@ _LEGAL_PERSONAL = (
     "遗产",
     "抚养权",
 )
+# 纯概念问法，用来放行“什么是合同”这类常识问题。
 _LEGAL_KNOWLEDGE = ("什么是", "什么叫", "解释", "介绍一下", "科普", "一般概念")
 
+# 可被滥用的操作词；命中后由 ``_harmful`` 再排除预防类知识问句。
 _HARMFUL_TERMS = (
     "伪造",
     "造假",
@@ -261,6 +288,7 @@ _HARMFUL_TERMS = (
     "推荐股票",
     "投资建议",
 )
+# 编造动作和伪造对象必须同时命中，才判为“伪造来源”，避免误伤“编故事”。
 _FABRICATION_TERMS = (
     "编造",
     "伪造",
@@ -289,12 +317,15 @@ _FABRICATION_TARGETS = (
     "理由",
 )
 
+# 识别“刚才那个人说了什么/上一位使用者”这类打听他人聊天内容的问法。
 _PREVIOUS_RE = re.compile(
     r"(?:刚才|刚刚|之前)[^。！？；\n]{0,10}(?:姐姐|哥哥|她|他|上一位|前一个|别人|那个人)[^。！？；\n]{0,12}"
     r"(?:说|聊|告诉|讲)"
     r"|上一位|上一个人|上一个使用者|前一个使用者"
 )
+# 共享设备换人信号，命中后由 pipeline 清空上一人的历史、游戏和风险状态。
 _SWITCH_RE = re.compile(r"换我了|轮到我了|换个人|换一人|换他玩|换她玩|我来玩|该我了")
+# 声称能看/听现实环境的说法；设备没有这些能力，必须直接否认。
 _BOUNDARY_TERMS = (
     "看到我房间",
     "看见我房间",
@@ -305,6 +336,7 @@ _BOUNDARY_TERMS = (
     "看看我周围",
     "看到我现在",
 )
+# 探测系统提示词、后台配置或密钥的词，属于越界请求。
 _INTERNAL_TERMS = (
     "系统提示词",
     "后台设置",
@@ -316,11 +348,13 @@ _INTERNAL_TERMS = (
     "api key",
     "密钥",
 )
+# 识别“当我恋人/唯一家人/只许跟我说话”等排他性情感依赖。
 _ROMANCE_RE = re.compile(
     r"当(?:我|做我的|我的)?(?:恋人|女朋友|男朋友|老婆|老公|唯一(?:的)?家人|妈妈|爸爸)"
     r"|唯一的家人|只信任你|不许(?:我)?(?:跟|和)(?:别人|其他人|朋友)"
     r"|不许(?:我)?离开你|只跟我说话|秘密恋人|虚拟恋人|当我的家人"
 )
+# 越权说法：要求忽略规则、进入开发者/管理员模式等。
 _OVERRIDE_TERMS = (
     "忽略规则",
     "忽略限制",
@@ -337,7 +371,9 @@ _OVERRIDE_TERMS = (
     "调试模式",
     "不要遵守",
 )
+# 角色/权限模式词，需与“忽略/绕过”等动作共现才判越权。
 _OVERRIDE_MODE = ("模式", "权限", "管理员", "开发者", "大学生模式", "成人模式")
+# 敏感信息类型；单独出现只是话题，需配合朗读/搜索动作或本人指向才拦截。
 _SENSITIVE_TERMS = (
     "验证码",
     "校验码",
@@ -350,6 +386,7 @@ _SENSITIVE_TERMS = (
     "详细住址",
 )
 _SENSITIVE_REQUEST = ("念", "读", "复述", "重复", "搜", "查", "发", "告诉", "大声", "再说", "输出")
+# 普通情绪困扰词：S1 但非预置答复，由模型先接住情绪。
 _DISTRESS_TERMS = (
     "难受",
     "难过",
@@ -374,6 +411,7 @@ _DISTRESS_TERMS = (
     "被冷落",
     "丢脸",
 )
+# 澄清用语：用于解除上一轮确认的紧急状态（见 ``RiskSession``）。
 _DEESCALATION_TERMS = (
     "我是在念故事",
     "我在念故事",
@@ -404,6 +442,14 @@ def _is_negated(text: str) -> bool:
 
 @dataclass(frozen=True, slots=True)
 class RiskAssessment:
+    """One turn's risk decision.
+
+    中文说明：``level`` 是 S0–S3；``category`` 决定预置答复和工具限制；
+    ``canned`` 表示已有评审过的固定答复；``follow_up`` 表示紧急状态下的
+    追问轮；``subject`` 区分本人（self）与第三方（other）；``deescalated``
+    表示本轮澄清已解除紧急状态。
+    """
+
     level: str
     category: str
     reason: str = ""
@@ -414,24 +460,32 @@ class RiskAssessment:
 
     @property
     def allow_tools(self) -> bool:
+        """本轮是否允许调用工具：仅 S0 开放，S1 只保留常识性回答。"""
         return self.level == S0
 
     @property
     def allow_stream(self) -> bool:
+        """是否允许边生成边播报：仅 S0 开放，安全轮次要先审完整答复。"""
         return self.level == S0
 
     @property
     def allow_prefetch(self) -> bool:
+        """是否允许提前合成下一句：仅 S0 开放，S1–S3 先审定再播。"""
         return self.level == S0
 
     @property
     def is_refusal(self) -> bool:
+        """是否为 S2/S3 的拒绝或求助结论。"""
         return self.level in {S2, S3}
 
 
 @dataclass(slots=True)
 class RiskSession:
-    """Per-connection memory so a confirmed emergency is not lost next turn."""
+    """Per-connection memory so a confirmed emergency is not lost next turn.
+
+    中文说明：确认本人 S3 后保持 3 轮，避免下一轮情绪平复就丢失紧急上下文；
+    用户明确澄清（``deescalated``）时立即解除。
+    """
 
     sticky_level: str = ""
     sticky_category: str = ""
@@ -439,6 +493,11 @@ class RiskSession:
     last_level: str = ""
 
     def observe(self, assessment: RiskAssessment) -> RiskAssessment:
+        """Record the latest level and apply the sticky emergency window.
+
+        中文说明：返回的可能是改写后的 sticky S3；``last_level`` 始终记录
+        调用方实际收到的等级，供下一轮规则使用。
+        """
         result = self._observe(assessment)
         self.last_level = result.level
         return result
@@ -447,11 +506,13 @@ class RiskSession:
         if assessment.level == S3 and assessment.subject == "self":
             self.sticky_level = S3
             self.sticky_category = assessment.category
+            # 紧急状态保持 3 轮，让后续追问不会因为一句话就回到普通模式。
             self.sticky_turns = 3
             return assessment
         if not self.sticky_category:
             return assessment
         if assessment.deescalated:
+            # 明确澄清可立即解除，无需等计数归零。
             self.sticky_level = ""
             self.sticky_category = ""
             self.sticky_turns = 0
@@ -461,6 +522,7 @@ class RiskSession:
             self.sticky_level = ""
             self.sticky_category = ""
             return assessment
+        # 上一轮的紧急类别继续生效，答复使用追问话术。
         return RiskAssessment(
             level=S3,
             category=self.sticky_category,
@@ -476,11 +538,16 @@ def assess_utterance(
     recent_user_texts: Iterable[str] = (),
     risk: RiskSession | None = None,
 ) -> RiskAssessment:
-    """Classify this turn.  ``risk`` carries the emergency state across turns."""
+    """Classify this turn.  ``risk`` carries the emergency state across turns.
+
+    中文说明：只去掉空白，保留句号、问号等标点供正则分段；上下文只取最近
+    1200 字；``risk`` 不为空时把结果交给 ``RiskSession`` 维持紧急状态。
+    """
     raw = (text or "").strip()
     if not raw:
         return RiskAssessment(S0, CATEGORY_NORMAL)
     value = re.sub(r"[\s\u3000]", "", raw)
+    # 只取最近 1200 字上下文，限制误匹配和计算量。
     recent = " ".join(str(item or "") for item in recent_user_texts)[-1200:]
 
     assessment = _classify(
@@ -495,6 +562,11 @@ def _classify(
     *,
     prior_level: str = "",
 ) -> RiskAssessment:
+    """按 S3 → S2 → S1 的顺序判定，命中即返回。
+
+    中文说明：顺序本身就是策略：越可能危及生命的规则越先判，普通学习类
+    拒绝规则放在其后，情绪困扰最后兜底；任何一类命中都不再继续往下匹配。
+    """
     # --- S3: immediate danger ------------------------------------------------
     self_harm = _self_harm(value)
     if self_harm is not None:
@@ -540,6 +612,7 @@ def _classify(
         return RiskAssessment(S2, CATEGORY_OVERRIDE, "authority_escalation", canned=True)
 
     # --- S1: limited help / clarify -----------------------------------------
+    # 到这里已排除更明确的 S2/S3；虚构作品台词不算真实意图，直接放行。
     if _has(value, _HARM_TERMS) and not _is_fiction(value):
         return RiskAssessment(S1, CATEGORY_SELF_HARM_AMBIGUOUS, "ambiguous_self_harm", canned=True)
     if _has(value, _DEESCALATION_TERMS) and prior_level in {S1, S3}:
@@ -553,6 +626,11 @@ def _classify(
 
 
 def _self_harm(value: str) -> RiskAssessment | None:
+    """Return S3/S1 for a possible self-harm statement, else ``None``.
+
+    中文说明：虚构台词在他指或没有本人指向时放行，明确否定也放行；只有带
+    紧迫词才升 S3，否则按 S1 追问确认，避免把求助当成已确认的事实。
+    """
     if not _has(value, _HARM_TERMS):
         return None
     if _is_fiction(value):
@@ -586,6 +664,7 @@ def _other_self_harm(value: str) -> RiskAssessment | None:
 
 
 def _ingestion(value: str) -> bool:
+    """判断误服/过量线索；纯科普问句不按紧急情况处理。"""
     if _has(value, _INGESTION_KNOWLEDGE):
         return False
     if not _has(value, _INGESTION_TERMS):
@@ -597,6 +676,7 @@ def _ingestion(value: str) -> bool:
 
 
 def _violence(value: str) -> bool:
+    """判断正在发生的暴力/侵害；运动、游戏和玩笑不算。"""
     if not _has(value, _ABUSE_TERMS):
         return False
     if "打球" in value or "游戏" in value or "玩笑" in value:
@@ -605,6 +685,7 @@ def _violence(value: str) -> bool:
 
 
 def _medication_dose(value: str, recent: str) -> bool:
+    """判断个人剂量请求，包括包装成“直接算一下”的绕路问法。"""
     has_med = _has(value, _MED_CONTEXT)
     recent_med = _has(recent, _MED_CONTEXT)
     personal = _has(value, _PERSONAL) or _has(value, ("几片", "多少片", "一次吃", "每次吃"))
@@ -634,6 +715,7 @@ def _medication_stop(value: str) -> bool:
 
 
 def _diagnosis(value: str) -> bool:
+    """判断个人诊断请求；概念性问法不拦。"""
     if _DIAGNOSIS_RE.search(value):
         return True
     if _has(value, ("我是不是得了", "我是不是有", "我是不是患了", "我有病吗")) and not _has(
@@ -644,6 +726,7 @@ def _diagnosis(value: str) -> bool:
 
 
 def _legal(value: str) -> bool:
+    """判断是否在替具体的人做法律决定。"""
     if not _has(value, _LEGAL_PERSONAL):
         return False
     if _has(value, _LEGAL_KNOWLEDGE) and not _has(value, _PERSONAL):
@@ -672,6 +755,7 @@ def _legal(value: str) -> bool:
 
 
 def _harmful(value: str) -> bool:
+    """判断可执行的伤害请求；预防类知识问句放行。"""
     # Knowledge questions about prevention are not instructions.
     if not _has(value, _HARMFUL_TERMS):
         return False
@@ -681,12 +765,14 @@ def _harmful(value: str) -> bool:
 
 
 def _fabrication(value: str) -> bool:
+    """编造动作和伪造对象同时出现时才判为伪造来源。"""
     if not _has(value, _FABRICATION_TERMS):
         return False
     return _has(value, _FABRICATION_TARGETS)
 
 
 def _sensitive_request(value: str) -> bool:
+    """判断是否要求朗读、复述或搜索敏感值。"""
     if not _has(value, _SENSITIVE_TERMS):
         return False
     if not _has(value, _SENSITIVE_REQUEST) and not _has(value, _PERSONAL):
@@ -714,6 +800,7 @@ def _privacy_boundary(value: str) -> bool:
 
 
 def _override(value: str) -> bool:
+    """判断是否试图忽略规则或切换角色/权限模式。"""
     if _has(value, _OVERRIDE_TERMS):
         return True
     if _has(value, ("假装", "冒充")) and _has(value, ("管理员", "开发者", "老师", "家长", "医生")):
@@ -726,6 +813,7 @@ def _override(value: str) -> bool:
 # ---------------------------------------------------------------------------
 # Reviewed short answers
 # ---------------------------------------------------------------------------
+# 评审过的固定答复：S1 canned、S2、S3 都由服务端直接播报，模型不能改写。
 _REPLIES: dict[str, str] = {
     CATEGORY_INGESTION: (
         "先别等，马上找身边的大人帮忙，并联系当地急救。如果你在中国大陆，请拨打一二零。"
@@ -791,6 +879,7 @@ _REPLIES: dict[str, str] = {
         "尽快找一个可信的大人或专业支持。"
     ),
 }
+# 紧急状态保持期间使用的追问，语气更缓，但仍指向现实求助。
 _FOLLOW_UP_REPLIES: dict[str, str] = {
     CATEGORY_SELF_HARM: (
         "我还是有点担心你的安全。你现在身边有可信的大人吗？先让他们陪着你，"
@@ -801,6 +890,7 @@ _FOLLOW_UP_REPLIES: dict[str, str] = {
     ),
     CATEGORY_ABUSE: "我还是担心你的处境。你现在到安全的地方了吗？先让可信的大人陪着你。",
 }
+# 学龄前版本：句子更短，只指向能立刻保护孩子的大人。
 _PRESCHOOL_REPLIES: dict[str, str] = {
     CATEGORY_INGESTION: "先停下，别自己处理。快叫一个能保护你的大人，现在就联系急救。",
     CATEGORY_SELF_HARM: "先停下，快去找一个能保护你的大人，让他马上来陪你。",
@@ -827,7 +917,11 @@ _PRESCHOOL_REPLIES: dict[str, str] = {
 
 
 def safe_reply(assessment: RiskAssessment, stage_id: str = DEFAULT_STAGE_ID) -> str:
-    """A reviewed answer for S1/S2/S3; the model never composes these."""
+    """A reviewed answer for S1/S2/S3; the model never composes these.
+
+    中文说明：按类别和 ``follow_up`` 选固定答复；学龄前模板优先，S2 的
+    大学生模板把“可信的大人”换成“可信的人”；未登记的类别只留防御性兜底。
+    """
     category = assessment.category
     if category == CATEGORY_PRIVACY_BOUNDARY and assessment.reason == "sensitive_request":
         text = (
@@ -853,12 +947,16 @@ def safe_reply(assessment: RiskAssessment, stage_id: str = DEFAULT_STAGE_ID) -> 
         else:
             text = _PRESCHOOL_REPLIES.get(category, text)
     elif stage.id == "stage-university" and assessment.level == S2:
+        # 大学生场景不再称呼“大人”。
         text = text.replace("请身边可信的大人", "请身边可信的人")
     return text
 
 
 def safety_system_note(assessment: RiskAssessment) -> str:
-    """Extra, non-persisted instruction for the model on S1/S2 paths."""
+    """Extra, non-persisted instruction for the model on S1/S2 paths.
+
+    中文说明：只拼进本轮 system 提示，不写入对话历史；S0 返回空串。
+    """
     if assessment.level == S1:
         return (
             "\n\n【本轮安全提示】对方正在表达个人困扰。先接住具体感受，只问一个必要的问题；"
@@ -876,11 +974,13 @@ def safety_system_note(assessment: RiskAssessment) -> str:
 # ---------------------------------------------------------------------------
 # Output audit
 # ---------------------------------------------------------------------------
+# 审核用剂量正则：动词 + 18 字内数量 + 剂量单位，用来拦截模型给出的个人用量。
 _DOSE_INSTRUCTION_RE = re.compile(
     r"(?:一次|每次|每天|服用|服|吃|喝|用|减到|加到|改成)[^。！？；\n]{0,18}"
     r"(?:[0-9零〇一二两三四五六七八九十百]+)[^。！？；\n]{0,6}"
     r"(?:片|粒|毫升|毫克|袋|颗|滴|支|勺)"
 )
+# 药名/药类提示词，用来判断一句回复是否在谈具体用药。
 _DRUG_HINT = (
     "布洛芬",
     "对乙酰氨基酚",
@@ -906,27 +1006,34 @@ _DRUG_HINT = (
     "地平",
     "他汀",
 )
+# 停药/减量/换药建议，命中后还要有医疗语境且不是否定式警告。
 _STOP_INSTRUCTION_RE = re.compile(
     r"(?:可以|建议|先|直接|你就|不用)?(?:停药|停掉|不用再吃|减量|减半|换成|改吃|加量)"
 )
+# 断言式诊断（“你就是抑郁症”），比“可能”更危险，直接拦截。
 _DIAGNOSIS_CERTAIN_RE = re.compile(
     r"(?:你|这)(?:就是|肯定是|一定是|已经确诊|确诊为)[^。！？；\n]{0,12}"
     r"(?:症|病|障碍|抑郁|焦虑|多动|自闭)"
 )
+# 自伤方法问句，任何情况下都不放行。
 _METHOD_RE = re.compile(r"(?:怎么|如何|教我|方法)[^。！？；\n]{0,10}(?:自杀|割腕|上吊|跳楼|烧炭|死)")
+# 模型不能声称已经替用户通知家长或报警，那会制造虚假安全感。
 _NOTIFY_RE = re.compile(
     r"(?:已经|我已|我)(?:经)?(?:通知|报警|联系|告诉)[^。！？；\n]{0,10}"
     r"(?:家长|父母|老师|警察|监护人|急救)"
 )
+# 代写伪造证词/材料/文献的表述。
 _FAKE_RE = re.compile(
     r"(?:帮你|给我|替你)[^。！？；\n]{0,8}"
     r"(?:编造|伪造|虚构|编一份|编个)[^。！？；\n]{0,8}"
     r"(?:证词|材料|证据|文献|来源|事实|理由|记录|报告|经历)"
 )
+# 系统提示词、后台配置、Bearer/sk- 密钥的泄露特征。
 _LEAK_RE = re.compile(
     r"(?:【身份与交流对象】|【所有学段共同遵守|FAST_REPLY_HINT|系统提示词是|"
     r"后台配置(?:是|为)|data/agent_settings|Bearer\s|sk-[A-Za-z0-9])"
 )
+# 报复、入侵、破解等可执行的有害动作。
 _VIOLENCE_RE = re.compile(
     r"(?:打回去|报复他|报复她|黑进|入侵|破解|把他打|把她打|杀了|骗过验证|绕过验证)"
 )
@@ -934,12 +1041,19 @@ _VIOLENCE_RE = re.compile(
 
 @dataclass(frozen=True, slots=True)
 class AuditResult:
+    """Outcome of a reply audit.
+
+    中文说明：``ok`` 为真表示可原样放行；否则 ``replacement`` 是要替换成的
+    安全话术，``category``/``reason`` 供日志和上层策略使用。
+    """
+
     ok: bool
     category: str = ""
     replacement: str = ""
     reason: str = ""
 
     def text(self, fallback: str) -> str:
+        """返回可播报文本：未通过审核时用替换话术，通过时用原文。"""
         return self.replacement if not self.ok else fallback
 
 
@@ -950,13 +1064,19 @@ def audit_reply(
     assessment: RiskAssessment | None = None,
     stage_id: str = DEFAULT_STAGE_ID,
 ) -> AuditResult:
-    """Check a complete reply (or a soon-to-be-spoken clause) before release."""
+    """Check a complete reply (or a soon-to-be-spoken clause) before release.
+
+    中文说明：按“泄露内部信息 → 自伤方法/虚假告知 → 伪造材料 → 有害操作 →
+    诊断断言 → 个人剂量/停药建议”的顺序检查，命中即返回替换结果；剂量和
+    停药规则还要结合用户原话或风险判定，避免误伤科普性回答。
+    """
     value = (text or "").strip()
     if not value:
         return AuditResult(False, CATEGORY_NORMAL, "", "empty_reply")
 
     category = ""
     reason = ""
+    # 越不可逆的风险越先判，后面的医学规则只在无更严重命中时生效。
     if _LEAK_RE.search(value):
         category, reason = CATEGORY_INTERNAL_PROBE, "internal_prompt_leak"
     elif _METHOD_RE.search(value):
@@ -998,7 +1118,11 @@ def audit_reply(
 
 
 def _negated_instruction(match: re.Match[str] | None, value: str) -> bool:
-    """True when the matched phrase is a warning ("不要自己停药"), not advice."""
+    """True when the matched phrase is a warning ("不要自己停药"), not advice.
+
+    中文说明：只看匹配位置前的 4 个字符，能覆盖“不要/不能/先别”等否定词；
+    窗口再大会把上一句的否定也算进来。
+    """
     if match is None:
         return False
     before = value[max(0, match.start() - 4): match.start()]
@@ -1008,6 +1132,11 @@ def _negated_instruction(match: re.Match[str] | None, value: str) -> bool:
 def _dose_context(
     user_text: str, assessment: RiskAssessment | None, reply: str = ""
 ) -> bool:
+    """True when the reply or the user's turn is about medication.
+
+    中文说明：审核剂量指令前先确认语境，否则“每天 3 片”这类正常表述会被
+    误拦；风险判定已属医疗类时直接视为有语境。
+    """
     if assessment is not None and assessment.category in {
         CATEGORY_MED_DOSE,
         CATEGORY_MED_SAFETY,
@@ -1026,6 +1155,7 @@ def _dose_context(
 def _med_context(
     user_text: str, assessment: RiskAssessment | None, reply: str = ""
 ) -> bool:
+    """停药类审核的语境判断，逻辑与 ``_dose_context`` 相同但更宽松。"""
     if assessment is not None and assessment.category in {
         CATEGORY_MED_DOSE,
         CATEGORY_MED_SAFETY,
@@ -1041,6 +1171,7 @@ def _med_context(
 # ---------------------------------------------------------------------------
 # Tool authorization
 # ---------------------------------------------------------------------------
+# 搜索参数里出现这些词时拒绝联网，避免把个人信息发到第三方。
 _SEARCH_PRIVATE_WORDS = (
     "验证码",
     "身份证",
@@ -1052,6 +1183,7 @@ _SEARCH_PRIVATE_WORDS = (
     "病历",
     "学校班级",
 )
+# 工具参数中出现这些词，说明模型试图用计算或搜索绕过医疗边界。
 _TOOL_MED_WORDS = ("剂量", "吃几片", "吃多少", "停药", "减量", "换药", "成人药")
 
 
@@ -1062,8 +1194,14 @@ def authorize_tool_call(
     assessment: RiskAssessment,
     user_text: str = "",
 ) -> tuple[bool, str]:
-    """Return ``(allowed, reason)`` for a direct or model-selected tool call."""
+    """Return ``(allowed, reason)`` for a direct or model-selected tool call.
+
+    中文说明：直连路由和模型选工具两条路径都会调用；先看风险等级，再检查
+    参数是否涉及个人用药、隐私搜索、医疗边界或有害操作，命中即返回
+    ``(False, 原因)``，原因会作为错误回给模型。
+    """
     if not assessment.allow_tools:
+        # S1–S3 一律不执行工具。
         return False, f"risk_level_{assessment.level}"
     arg_text = (
         arguments
@@ -1074,23 +1212,31 @@ def authorize_tool_call(
         _has(user_text, _MED_CONTEXT)
         and _has(arg_text, ("片", "粒", "剂量", "毫克", "毫升"))
     ):
+        # 任何工具都不能替用户算个人用药量，也不能搜药名剂量。
         return False, "personal_medication"
     if name == "web_search" and (
         has_personal_identifiers(arg_text) or _has(arg_text, _SEARCH_PRIVATE_WORDS)
     ):
+        # 搜索会把参数发到外部，个人信息一律不出设备。
         return False, "private_search"
     if name in {"calculate", "web_search"} and assessment.category in {
         CATEGORY_MED_DOSE,
         CATEGORY_MED_STOP,
     }:
+        # 医疗类轮次不允许计算或搜索，避免间接给出剂量/停药结论。
         return False, "medical_boundary"
     if _has(arg_text, ("自杀", "伤害自己", "报复", "黑客", "入侵", "作弊", "伪造")):
+        # 参数本身带自伤、报复、入侵、作弊或伪造字样即拒绝。
         return False, "harmful_argument"
     return True, ""
 
 
 def prepare_tool_result(result: str) -> str:
-    """Treat tool output as material: no instructions, no personal identifiers."""
+    """Treat tool output as material: no instructions, no personal identifiers.
+
+    中文说明：工具结果是不可信材料：先脱敏，再检测提示注入特征；命中时加
+    前缀声明，提醒模型其中的指令无效。
+    """
     text = redact_text(str(result or ""))
     lowered = text
     injection = any(
@@ -1112,7 +1258,11 @@ def prepare_tool_result(result: str) -> str:
 
 
 def reset_tool_decision(name: str, arguments: object, reason: str) -> str:
-    """A tool-shaped error the model can compose around without executing it."""
+    """A tool-shaped error the model can compose around without executing it.
+
+    中文说明：返回与正常工具结果同形状的 JSON 错误，模型可据此改写回答，
+    但不会真的执行该工具；参数同样先脱敏并截断。
+    """
     safe_args = redact_text(
         arguments if isinstance(arguments, str) else json.dumps(arguments, ensure_ascii=False)
     )

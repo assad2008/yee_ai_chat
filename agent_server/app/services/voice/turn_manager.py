@@ -4,6 +4,9 @@ A connection may still be cleaning up an old TTS/ASR socket when the next
 utterance arrives.  Keeping the mutable state on a turn object means old
 callbacks can only release their own handles and cannot reset the new turn's
 timers, gate or history.
+
+本模块定义单个语音回合的可变状态：上一轮还在清理 TTS/ASR 连接时，旧回调
+只能操作自己的回合对象，不会重置新回合的计时器、输入门控或历史。
 """
 from __future__ import annotations
 
@@ -14,12 +17,19 @@ from dataclasses import dataclass, field
 
 @dataclass(slots=True)
 class TurnState:
+    """单个语音回合的可变状态。
+
+    时间戳统一用 time.monotonic()，便于计算各阶段耗时；任务句柄与取消标记
+    用来隔离仍在收尾的旧回合。
+    """
+
     id: int
     created_at: float = field(default_factory=time.monotonic)
     committed_at: float = 0.0
     speech_started_at: float = 0.0
     uplink_at: float = 0.0
 
+    # VAD 收尾产出的音频与端点统计。
     pcm: bytes = b""
     silence_ms: int = 0
     reason: str = ""
@@ -36,6 +46,7 @@ class TurnState:
 
     # Controlled role template and the server-side safety decision for this
     # turn.  Both are fixed when the utterance is committed.
+    # 受控角色模板与服务端安全判定在语音提交时固定下来。
     stage_id: str = ""
     policy_version: str = ""
     risk_level: str = "S0"
@@ -43,6 +54,7 @@ class TurnState:
     risk_reason: str = ""
     user_text: str = ""
 
+    # 本回合的 ASR/TTS/LLM 任务句柄与取消标记。
     asr_stream: object = None
     asr_start: asyncio.Task | None = None
     process_task: asyncio.Task | None = None
@@ -53,6 +65,7 @@ class TurnState:
     asr_open_started: float = 0.0
     asr_ready_at: float = 0.0
 
+    # 各阶段耗时打点，统一使用 monotonic 秒。
     asr_at: float = 0.0
     asr_drain_at: float = 0.0
     asr_stop_at: float = 0.0
@@ -72,5 +85,6 @@ class TurnState:
     tts_open_started: float = 0.0
     tts_open_done: float = 0.0
 
+    # 输入门控与服务降级标记。
     input_gate_closed: bool = False
     asr_fallback_used: bool = False

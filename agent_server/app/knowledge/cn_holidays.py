@@ -4,6 +4,9 @@ Data comes from the State Council notices 国办发明电〔2025〕7号 (2026) a
 国办发明电〔2026〕10号 (2027).  The table is static, so a new year must be added
 after the annual notice is published (usually early November of the year
 before).
+
+内置中国法定节假日与调休上班日（2026—2027 年）。数据表随国务院办公厅年度
+通知手工更新，未内置的年份查询时抛 :class:`HolidayError`，不做推算。
 """
 from __future__ import annotations
 
@@ -15,17 +18,22 @@ _WEEKDAYS = ("星期一", "星期二", "星期三", "星期四", "星期五", "�
 
 
 class HolidayError(ValueError):
-    """A user-safe holiday lookup error."""
+    """A user-safe holiday lookup error.
+
+    消息直接展示给用户，会列出当前已内置的年份。
+    """
 
 
 @dataclass(frozen=True)
 class Holiday:
+    """一个节假日区间，``workdays`` 是因调休而需要上班的周末日期。"""
     name: str
     start: dt.date
     end: dt.date
     workdays: tuple[dt.date, ...] = ()
 
 
+# 年份 -> 该年节假日原始表；日期写成 ISO 字符串，workdays 为调休上班日。
 _RAW: dict[int, list[dict]] = {
     2026: [
         {
@@ -84,6 +92,7 @@ _RAW: dict[int, list[dict]] = {
 
 
 def _build(year: int) -> tuple[Holiday, ...]:
+    """把 ``_RAW`` 的字典表转成按开始日期排序的 :class:`Holiday` 元组。"""
     items: list[Holiday] = []
     for raw in _RAW[year]:
         items.append(
@@ -104,10 +113,12 @@ _HOLIDAYS: dict[int, tuple[Holiday, ...]] = {year: _build(year) for year in _RAW
 
 
 def available_years() -> list[int]:
+    """返回已内置数据的年份列表（升序）。"""
     return sorted(_HOLIDAYS)
 
 
 def _year_items(year: int) -> tuple[Holiday, ...]:
+    """取某年的节假日；年份未内置时给出可用年份提示。"""
     items = _HOLIDAYS.get(year)
     if items is None:
         years = "、".join(str(item) for item in available_years())
@@ -116,6 +127,7 @@ def _year_items(year: int) -> tuple[Holiday, ...]:
 
 
 def _serialize(holiday: Holiday) -> dict:
+    """把 :class:`Holiday` 转成可直接 JSON 序列化的字典，``days`` 为含首尾的天数。"""
     return {
         "name": holiday.name,
         "start": holiday.start.isoformat(),
@@ -126,7 +138,10 @@ def _serialize(holiday: Holiday) -> dict:
 
 
 def holiday_year(year: int) -> dict:
-    """All public holidays of ``year``."""
+    """All public holidays of ``year``.
+
+    返回该年全部节假日、数据来源和已内置年份，供模型提示数据范围。
+    """
     return {
         "year": year,
         "source": SOURCE,
@@ -136,7 +151,10 @@ def holiday_year(year: int) -> dict:
 
 
 def status_for(day: dt.date) -> dict:
-    """Whether ``day`` is a holiday, a make-up workday, or a normal day."""
+    """Whether ``day`` is a holiday, a make-up workday, or a normal day.
+
+    周末默认休息，但落在调休上班日时按工作日处理；法定节假日区间内同样休息。
+    """
     if day.year not in _HOLIDAYS:
         years = "、".join(str(item) for item in available_years())
         raise HolidayError(f"暂未内置 {day.year} 年节假日数据（已内置 {years} 年）")
@@ -150,6 +168,7 @@ def status_for(day: dt.date) -> dict:
             if day in item.workdays:
                 makeup = item
 
+    # 调休上班日优先于周末与节假日规则，当天一律按工作日处理。
     is_weekend = day.weekday() >= 5
     return {
         "date": day.isoformat(),
@@ -163,7 +182,10 @@ def status_for(day: dt.date) -> dict:
 
 
 def next_holiday(day: dt.date) -> dict | None:
-    """The next holiday that starts after ``day``."""
+    """The next holiday that starts after ``day``.
+
+    没有更晚的节假日时返回 None；``days_until`` 为距离开放假首日的天数。
+    """
     candidates = [
         item for items in _HOLIDAYS.values() for item in items if item.start > day
     ]
@@ -176,6 +198,7 @@ def next_holiday(day: dt.date) -> dict | None:
 
 
 def holiday_report(year: int, today: dt.date) -> dict:
+    """汇总某年节假日，并附带 ``today`` 的状态与下一个节假日。"""
     report = holiday_year(year)
     report["today"] = today.isoformat()
     report["status"] = status_for(today)
@@ -184,6 +207,7 @@ def holiday_report(year: int, today: dt.date) -> dict:
 
 
 def date_report(day: dt.date) -> dict:
+    """汇总 ``day`` 的节假日状态、数据来源与下一个节假日。"""
     return {
         "date": day.isoformat(),
         "source": SOURCE,

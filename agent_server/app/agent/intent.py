@@ -5,11 +5,15 @@ The offline Wanson wake-word engine on the board only knows a fixed word list
 recognised here, from the full sentence transcript returned by the cloud ASR.
 Only short whole sentences are treated as commands; ordinary chat answers that
 merely mention "再见" or "天气" are left to the LLM.
+
+中文职责：在云端 ASR 的整句转写里匹配“结束对话”和“切到屏幕显示”两类短指令；
+只认短整句，超长句子交给模型，避免把普通聊天误判成设备指令。
 """
 from __future__ import annotations
 
 import re
 
+# pipeline 用这两个返回值区分语音命令分支。
 INTENT_END = "end"
 INTENT_SHOW_DISPLAY = "show_display"
 
@@ -53,6 +57,7 @@ _END_KEYWORDS = (
     "关闭对话",
 )
 
+# 规范化后完全相等的短语才切页，因此不会命中问句里的“显示天气”。
 _SHOW_EXACT = {
     "屏幕显示",
     "显示屏幕",
@@ -76,23 +81,33 @@ _SHOW_KEYWORDS = (
 
 
 def normalize(text: str) -> str:
-    """Strip whitespace and punctuation so ASR variants match reliably."""
+    """Strip whitespace and punctuation so ASR variants match reliably.
+
+    中文说明：去掉空白和中英文标点，让“再见。”和“再见！”这类识别变体落到
+    同一条短语后再比较。
+    """
     return _PUNCT_RE.sub("", text or "")
 
 
 def detect_intent(text: str) -> str | None:
-    """Return ``INTENT_END``, ``INTENT_SHOW_DISPLAY``, or ``None``."""
+    """Return ``INTENT_END``, ``INTENT_SHOW_DISPLAY``, or ``None``.
+
+    中文说明：先比对完全相等的短语，再在长度上限内做包含匹配；超过上限的
+    句子更像普通聊天，返回 ``None`` 交给模型。16/24 是短指令的经验上限。
+    """
     normalized = normalize(text)
     if not normalized:
         return None
 
     if normalized in _END_EXACT:
         return INTENT_END
+    # 短句里出现关键词才算结束，长句可能只是顺带提到“再见”。
     if len(normalized) <= 16 and any(word in normalized for word in _END_KEYWORDS):
         return INTENT_END
 
     if normalized in _SHOW_EXACT:
         return INTENT_SHOW_DISPLAY
+    # 显示指令同样限长，避免“为什么屏幕会显示天气”这类问句被切页。
     if len(normalized) <= 24 and any(word in normalized for word in _SHOW_KEYWORDS):
         return INTENT_SHOW_DISPLAY
 

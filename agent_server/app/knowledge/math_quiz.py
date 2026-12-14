@@ -4,6 +4,10 @@ The game state is keyed by the WebSocket session, not by the LLM conversation:
 the device's ``ConnectionSession`` passes its ``session_key`` to
 ``ToolRegistry.execute``.  Questions and answers never leave the server until
 the child answers, so the model cannot accidentally reveal the answer.
+
+按 ``session_key`` 隔离每局口算游戏；难度分 easy/medium/hard，每局默认 5 题
+（可设 3—10 题），答错两次才公布答案并进入下一题。题目与答案只留在服务端，
+模型看不到答案，避免提前泄题。
 """
 from __future__ import annotations
 
@@ -13,6 +17,7 @@ import time
 from dataclasses import dataclass, field
 
 _LEVEL_ALIASES = {
+    # 难度中英文别名，统一成 easy/medium/hard。
     "easy": "easy",
     "简单": "easy",
     "容易": "easy",
@@ -25,6 +30,7 @@ _LEVEL_ALIASES = {
     "难": "hard",
 }
 _TOPIC_ALIASES = {
+    # 题型中英文别名，统一成 add/sub/mul/div/mixed。
     "add": "add",
     "加法": "add",
     "加": "add",
@@ -45,6 +51,7 @@ _TOPIC_ALIASES = {
     "混合": "mixed",
 }
 _CN_DIGITS = {
+    # 中文数字字符到数值的映射，用于解析孩子的口头答案。
     "零": 0,
     "〇": 0,
     "一": 1,
@@ -61,15 +68,20 @@ _CN_DIGITS = {
 _CN_UNITS = {"十": 10, "百": 100, "千": 1000}
 _FULLWIDTH_DIGITS = str.maketrans("０１２３４５６７８９", "0123456789")
 _NUMBER_RE = re.compile(r"\d+|[零〇一二两三四五六七八九十百千]+")
+# 生成新题时最多重试次数，用于避开与上一题完全相同的表达式。
 _LAST_EXPRESSIONS = 20
 
 
 class MathQuizError(ValueError):
-    """A user-safe maths-quiz error."""
+    """A user-safe maths-quiz error.
+
+    消息面向用户，只说明当前操作的问题和可行做法。
+    """
 
 
 @dataclass(slots=True)
 class _Question:
+    """一道题的全部字段；``answer`` 只在服务端使用，不进入公开结果。"""
     index: int
     op: str
     a: int
@@ -82,6 +94,7 @@ class _Question:
 
 @dataclass(slots=True)
 class _QuizState:
+    """单局状态；``updated_at`` 用单调时钟，供 TTL 过期清理。"""
     level: str
     topic: str
     total: int
@@ -94,6 +107,11 @@ class _QuizState:
 
 
 def _chinese_number(text: str) -> int | None:
+    """把“十五”“一百零二”之类的中文数字串解析成整数，无法识别时返回 None。
+
+    按位累加：十/百/千 作为单位与当前数字相乘后并入 ``section``，最后加上
+    个位数。只支持 0—9999 的口算范围，不处理“万”及以上的单位。
+    """
     section = 0
     number = 0
     seen = False
@@ -116,7 +134,11 @@ def _chinese_number(text: str) -> int | None:
 
 
 def parse_answer(value: object) -> int | None:
-    """Parse an Arabic or Chinese number from the child's utterance."""
+    """Parse an Arabic or Chinese number from the child's utterance.
+
+    全角数字先转半角，再取句子里最后一个数字片段，兼容“我算的是 15”这类
+    回答；结果限定在 0—10000，超出范围视为没听清。
+    """
     text = str(value or "").translate(_FULLWIDTH_DIGITS)
     matches = list(_NUMBER_RE.finditer(text))
     if not matches:
@@ -132,17 +154,27 @@ def parse_answer(value: object) -> int | None:
 
 
 class MathQuiz:
-    """Generate questions and keep one quiz per session."""
+    """Generate questions and keep one quiz per session.
+
+    一个实例持有全局状态表，按 ``session_key`` 为每台设备保存独立进度；
+    空闲超过 ``ttl`` 秒的对局会在下次调用时清理。
+    """
 
     def __init__(self, ttl: float = 30 * 60.0) -> None:
+        """``ttl`` 为单局空闲超时秒数，默认 30 分钟。"""
         self._states: dict[str, _QuizState] = {}
         self._ttl = ttl
 
     def clear_session(self, session_key: str) -> None:
+        """会话断开时丢弃该会话的对局进度；空键不做任何事。"""
         if session_key:
             self._states.pop(session_key, None)
 
     def handle(self, args: dict, session_key: str = "") -> dict:
+        """按 ``action`` 分发到开始、答题、换题、停止、查询状态等动作。
+
+        未传 ``session_key`` 时统一归到 ``anonymous`` 槽位，保证调用仍可用。
+        """
         self._prune()
         key = session_key or "anonymous"
         action = str(args.get("action") or "").strip().lower()
@@ -164,6 +196,7 @@ class MathQuiz:
     # Actions
     # ------------------------------------------------------------------
     def _start(self, args: dict, key: str) -> dict:
+        """校验难度、题型和题量并开始新一局，覆盖同会话的旧进度。"""
         level = _normalize_level(args.get("level"))
         topic = _normalize_topic(args.get("topic"))
         total = _normalize_count(args.get("count"))
@@ -179,6 +212,7 @@ class MathQuiz:
         }
 
     def _answer(self, args: dict, key: str) -> dict:
+        """判分：答对进入下一题，答错第一次给提示，第二次公布答案并跳过。"""
         state = self._states.get(key)
         if state is None or state.question is None:
             raise MathQuizError("还没有开始数学游戏，请先开始一局。")
@@ -259,6 +293,7 @@ class MathQuiz:
         }
 
     def _next(self, key: str) -> dict:
+        """跳过当前题并计入已答题数；已到最后一题则直接结算。"""
         state = self._states.get(key)
         if state is None or state.question is None:
             raise MathQuizError("还没有开始数学游戏，请先开始一局。")
@@ -283,6 +318,7 @@ class MathQuiz:
         }
 
     def _stop(self, key: str) -> dict:
+        """结束对局并返回成绩汇总；没有进行中的对局时给出提示。"""
         state = self._states.get(key)
         if state is None:
             return {
@@ -301,6 +337,7 @@ class MathQuiz:
         )
 
     def _status(self, key: str) -> dict:
+        """返回当前进度和当前题目，不改变任何状态。"""
         state = self._states.get(key)
         if state is None or state.question is None:
             raise MathQuizError("现在没有正在进行的数学游戏。")
@@ -326,6 +363,7 @@ class MathQuiz:
         action: str,
         extra: dict,
     ) -> dict:
+        """移除对局状态并拼出最终结果；``extra`` 里的 message 会并入汇总。"""
         self._states.pop(key, None)
         result = {
             "action": action,
@@ -340,6 +378,7 @@ class MathQuiz:
 
     @staticmethod
     def _summary(state: _QuizState) -> str:
+        """根据答对数量生成一句鼓励性的成绩总结。"""
         if state.answered == 0:
             return "这一轮还没有答题。"
         base = f"这一轮做了 {state.answered} 道题，答对 {state.correct} 道。"
@@ -351,6 +390,7 @@ class MathQuiz:
 
     @staticmethod
     def _public_question(state: _QuizState) -> dict:
+        """只暴露题干和进度，绝不包含答案，供工具结果返回给模型。"""
         question = state.question
         if question is None:
             return {}
@@ -362,12 +402,14 @@ class MathQuiz:
         }
 
     def _advance(self, state: _QuizState) -> None:
+        """题号加一、重置连错次数并生成新题。"""
         state.index += 1
         state.attempts = 0
         state.question = self._new_question(state)
         state.updated_at = time.monotonic()
 
     def _new_question(self, state: _QuizState) -> _Question:
+        """生成新题；若与上一题表达式相同则重试，最多 ``_LAST_EXPRESSIONS`` 次。"""
         previous = state.question.expression if state.question else ""
         question: _Question | None = None
         for _ in range(_LAST_EXPRESSIONS):
@@ -380,6 +422,7 @@ class MathQuiz:
 
     @staticmethod
     def _pick_op(state: _QuizState) -> str:
+        """确定本题运算类型；mixed 在简单难度只出加减，其他难度四则混合。"""
         if state.topic != "mixed":
             return state.topic
         if state.level == "easy":
@@ -388,7 +431,14 @@ class MathQuiz:
 
     @staticmethod
     def _make_question(state: _QuizState, op: str) -> _Question:
+        """按难度和运算类型生成题目、答案、口语题干与提示语。
+
+        easy 控制在 20 以内的加减、5 以内的乘除；medium 到 100；hard 到
+        1000。除法先随机商和除数再乘出被除数，保证整除且答案范围可控。
+        """
         level = state.level
+        # 三个难度只在数值范围上不同：easy 加法不超过 20，medium 不超过 100，
+        # hard 不超过 1000；减法保证结果非负，除法保证整除。
         if level == "easy":
             if op == "add":
                 a = random.randint(1, 12)
@@ -465,6 +515,7 @@ class MathQuiz:
         )
 
     def _prune(self) -> None:
+        """清理空闲时间超过 ``self._ttl`` 的对局，防止状态表无限增长。"""
         now = time.monotonic()
         expired = [
             key
@@ -476,6 +527,7 @@ class MathQuiz:
 
 
 def _normalize_level(value: object) -> str:
+    """解析难度别名，默认 easy，未知取值抛 :class:`MathQuizError`。"""
     key = str(value or "easy").strip().lower()
     level = _LEVEL_ALIASES.get(key)
     if level is None:
@@ -484,6 +536,7 @@ def _normalize_level(value: object) -> str:
 
 
 def _normalize_topic(value: object) -> str:
+    """解析题型别名，默认 mixed，未知取值抛 :class:`MathQuizError`。"""
     key = str(value or "mixed").strip().lower()
     topic = _TOPIC_ALIASES.get(key)
     if topic is None:
@@ -492,6 +545,7 @@ def _normalize_topic(value: object) -> str:
 
 
 def _normalize_count(value: object) -> int:
+    """解析题量：无效输入回落默认 5 题，最终结果夹在 3—10 之间。"""
     try:
         count = int(value or 5)
     except (TypeError, ValueError):

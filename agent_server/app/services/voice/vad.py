@@ -8,6 +8,10 @@ Design goals (stage A of the latency plan):
 * count *effective voiced milliseconds*, not frames or raw buffer length;
 * ignore isolated high-energy spikes when deciding the endpoint;
 * expose the reason (silence / short word / max duration / noise) for logs.
+
+本模块实现 16-bit 单声道 20 ms 帧的自适应端点 VAD：先去除直流再计算能量，
+在线估计房间底噪并保留信噪比余量，用 300 ms 预卷避免轻声起音被截掉，统计
+“有效语音毫秒数”而不是帧数或缓冲长度，并在日志中暴露收尾原因。
 """
 from __future__ import annotations
 
@@ -34,6 +38,11 @@ webrtcvad_available = _webrtcvad is not None
 
 @dataclass(slots=True)
 class VADResult:
+    """一次 VAD 处理的结果；服务端据此判断起音、收尾或噪声拒绝。
+
+    event 为空表示本帧没有状态变化；utterance 仅在正常收尾时携带音频。
+    """
+
     event: str | None = None  # "start" | "end" | "reject"
     utterance: bytes | None = None
     silence_ms: int = 0
@@ -49,7 +58,10 @@ class VADResult:
 
 
 class AdaptiveVAD:
-    """Energy + adaptive noise floor (+ optional WebRTC voice evidence)."""
+    """Energy + adaptive noise floor (+ optional WebRTC voice evidence).
+
+    以帧能量为主、可选融合 WebRTC 语音证据，并根据房间底噪动态抬高阈值。
+    """
 
     actual_provider = "adaptive"
 
@@ -58,9 +70,11 @@ class AdaptiveVAD:
         self.requested_provider = (settings.vad_provider or "adaptive").lower()
         self._frame_ms = max(1, settings.frame_ms)
         self._sample_rate = settings.sample_rate
+        # 最长语音时长换算成字节数（16-bit 单声道每毫秒 sample_rate*2 字节）。
         self._max_bytes = (
             settings.vad_max_speech_ms * settings.sample_rate * 2 // 1000
         )
+        # 预卷、起音窗口等毫秒配置统一换算为帧数，至少保留 1 帧。
         self._preroll_frames = max(1, settings.vad_preroll_ms // self._frame_ms)
         self._onset_window = max(1, settings.vad_onset_window_ms // self._frame_ms)
         self._onset_hits_required = max(1, settings.vad_onset_hits)
@@ -77,6 +91,7 @@ class AdaptiveVAD:
         )
         self.degraded_reason = ""
         self._webrtc = None
+        # WebRTC 不可用时记录降级原因，诊断接口会原样暴露。
         if _webrtcvad is None:
             if self.requested_provider in {"webrtcvad"}:
                 self.degraded_reason = "webrtcvad 未安装，已降级为能量+底噪自适应"
@@ -91,6 +106,7 @@ class AdaptiveVAD:
         self._pre: deque[tuple[bytes, bool, FrameStats, int | None]] = deque(
             maxlen=self._preroll_frames
         )
+        # 起音窗口：窗口内命中足够多帧才判定开始说话，抑制偶发噪声。
         self._onset: deque[bool] = deque(maxlen=self._onset_window)
         self._buffer = bytearray()
         self._in_speech = False
@@ -100,6 +116,7 @@ class AdaptiveVAD:
         self._pending_sequence: int | None = None
         self._voiced_frames = 0
         self._voiced_rms_sum = 0.0
+        # 最近约 3 秒的人声电平，用于识别持续不变的噪声（如风扇）。
         self._speech_levels: deque[float] = deque(
             maxlen=max(1, 3000 // self._frame_ms)
         )
@@ -116,10 +133,14 @@ class AdaptiveVAD:
     # ------------------------------------------------------------------
     @property
     def in_speech(self) -> bool:
+        """当前是否处于说话状态。"""
         return self._in_speech
 
     def force_end(self, reason: str = "interrupted") -> VADResult:
-        """Bounded endpoint when the uplink stops mid-utterance."""
+        """Bounded endpoint when the uplink stops mid-utterance.
+
+        上行链路中途断开时强制收尾；有效语音不足最短时长则按噪声拒绝。
+        """
         if not self._in_speech:
             return VADResult()
         if self._voiced_frames * self._frame_ms < self._min_speech_ms:
@@ -128,17 +149,21 @@ class AdaptiveVAD:
 
     @property
     def noise_floor_dbfs(self) -> float:
+        """当前估计的环境噪声底（dBFS）。"""
         return self._noise.floor_dbfs
 
     def onset_threshold_dbfs(self) -> float:
+        """起音阈值（dBFS）：底噪加信噪比余量，并高于保持阈值。"""
         floor = self._noise.floor_dbfs
         value = max(
             floor + self._settings.vad_onset_snr_db,
             self._settings.vad_min_onset_dbfs,
         )
+        # 起音阈值比保持阈值高 3 dB，形成迟滞，避免在阈值附近反复触发。
         return max(value, self.hold_threshold_dbfs() + 3.0)
 
     def hold_threshold_dbfs(self) -> float:
+        """保持阈值（dBFS）：已在说话时使用，比起音阈值更宽松。"""
         floor = self._noise.floor_dbfs
         return max(
             floor + self._settings.vad_hold_snr_db,
@@ -146,6 +171,7 @@ class AdaptiveVAD:
         )
 
     def _voice_hit(self, frame: bytes, stats: FrameStats, threshold_dbfs: float) -> bool:
+        """判断一帧是否为人声；有 WebRTC 时把语音证据与能量证据融合。"""
         energy = stats.rms_db >= threshold_dbfs
         if self._webrtc is None:
             return energy
@@ -166,6 +192,7 @@ class AdaptiveVAD:
     # Audio processing
     # ------------------------------------------------------------------
     def process(self, frame: bytes, sequence: int | None = None) -> VADResult:
+        """处理一帧 20 ms 的 PCM 数据，返回本帧产生的 VAD 结果。"""
         stats = analyze_frame(frame)
         if stats is None:
             return VADResult()
@@ -177,6 +204,7 @@ class AdaptiveVAD:
     def _process_listening(
         self, frame: bytes, stats: FrameStats, sequence: int | None
     ) -> VADResult:
+        """未进入说话状态：更新底噪、起音窗口与预卷，等待起音条件成立。"""
         calibrating = not self._noise.calibrated
         if calibrating:
             # Calibrate from every frame in the short cold-start window.  The
@@ -187,6 +215,7 @@ class AdaptiveVAD:
         voice = self._voice_hit(frame, stats, onset_dbfs)
 
         if not calibrating:
+            # 明显高于起音阈值的帧不参与学习，防止把语音当成噪声。
             allow_noise = (not voice) or (stats.rms_db < onset_dbfs + 6.0)
             self._noise.observe(stats.rms_db, allow=allow_noise)
             updated = self.onset_threshold_dbfs()
@@ -197,6 +226,7 @@ class AdaptiveVAD:
         self._onset.append(voice)
         self._pre.append((frame, voice, stats, sequence))
         hits = sum(1 for item in self._onset if item)
+        # 校准完成前，只有达到“高响度起音”阈值才允许触发，避免吞掉第一句话。
         ready = self._noise.calibrated or stats.rms_db >= self._settings.vad_loud_onset_dbfs
 
         if ready and voice and hits >= self._onset_hits_required:
@@ -211,6 +241,7 @@ class AdaptiveVAD:
         return VADResult()
 
     def _begin_speech(self) -> None:
+        """进入说话状态：把预卷音频并回缓冲，并重置本轮的统计与文本证据。"""
         self._in_speech = True
         self._buffer = bytearray()
         self._voiced_frames = 0
@@ -221,6 +252,7 @@ class AdaptiveVAD:
         self._noise_at_start = self._noise.floor_dbfs
         self._last_voice_seq = -1
 
+        # 预卷帧按原顺序并入缓冲，其中被标记为人声的帧计入有效语音。
         for data, voiced, stats, sequence in self._pre:
             self._buffer.extend(data)
             if voiced:
@@ -236,9 +268,11 @@ class AdaptiveVAD:
         self._sentence_end = False
 
     def _count_voiced(self, stats: FrameStats, sequence: int | None = None) -> None:
+        """累计一帧有效语音：帧数、RMS 总和、电平历史、峰值与削波比例。"""
         self._voiced_frames += 1
         self._voiced_rms_sum += stats.rms
         self._speech_levels.append(stats.rms_db)
+        # 记录最新的人声帧序号，供上行丢帧或缺帧检测使用。
         if sequence is not None:
             self._last_voice_seq = sequence
         if stats.peak > self._peak:
@@ -249,6 +283,7 @@ class AdaptiveVAD:
     def _process_speaking(
         self, frame: bytes, stats: FrameStats, sequence: int | None
     ) -> VADResult:
+        """说话中：用保持阈值判定人声，并检查噪声、时长与端点条件。"""
         self._buffer.extend(frame)
         hold_dbfs = self.hold_threshold_dbfs()
         voice = self._voice_hit(frame, stats, hold_dbfs)
@@ -258,6 +293,7 @@ class AdaptiveVAD:
             if self._speech_run == 0:
                 # First frame after silence: hold it until a second frame (or
                 # a very loud frame) confirms it.  This ignores single clicks.
+                # 单帧人声先挂起，等第二帧或更高能量确认，避免咔哒声触发。
                 self._speech_run = 1
                 if stats.rms_db >= hold_dbfs + 12.0:
                     confirmed = True
@@ -292,11 +328,14 @@ class AdaptiveVAD:
             and not self._text
             and len(self._speech_levels) >= 50
         ):
+            # 至少积累约 1 秒（50 帧）电平后才做平稳性判断。
             recent = list(self._speech_levels)[-75:]
             mean = sum(recent) / len(recent)
+            # 最近 75 帧（约 1.5 秒）的标准差，越小说明电平越接近恒定。
             variation = math.sqrt(
                 sum((value - mean) ** 2 for value in recent) / len(recent)
             )
+            # 1.5 dB 以内视为风扇/电流之类的稳态噪声，直接拒绝。
             if variation <= 1.5:
                 logger.info(
                     "adaptive VAD rejecting stationary level: voiced_ms=%d "
@@ -310,6 +349,7 @@ class AdaptiveVAD:
                 self._noise.force_floor(mean)
                 return self._finish(reason="noise_rejected", reject=True)
         if len(self._buffer) >= self._max_bytes:
+            # 达到时长上限：有效语音足够则正常结束，否则按噪声拒绝。
             if voiced_ms >= self._min_speech_ms:
                 return self._finish(reason="max_duration", forced=True)
             return self._finish(reason="noise_rejected", reject=True)
@@ -317,8 +357,10 @@ class AdaptiveVAD:
         if voiced_ms < self._min_speech_ms and silence_ms >= self._settings.vad_end_ms:
             # A click/tone shorter than the effective-speech minimum must not
             # keep the detector in speech until the 15 s ceiling.
+            # 无效语音且静音已达结束阈值：按噪声拒绝，避免咔哒声占满整个上限。
             return self._finish(reason="noise_rejected", reject=True)
 
+        # 端点判定交给纯函数，文本证据与各级静音时间窗都在其中处理。
         decision = decide_end(
             silence_ms=silence_ms,
             voiced_ms=voiced_ms,
@@ -335,9 +377,12 @@ class AdaptiveVAD:
         return VADResult()
 
     def _finish(self, *, reason: str, forced: bool = False, reject: bool = False) -> VADResult:
+        """收尾：裁剪拖尾、汇总统计并重置本轮状态。"""
         silence_ms = self._silence_frames * self._frame_ms
         voiced_ms = self._voiced_frames * self._frame_ms
+        # 拖尾保留：只裁掉超出 tail_keep_ms 的尾部静音；强制结束时不裁剪。
         trim_ms = 0 if forced else max(0, silence_ms - self._tail_keep_ms)
+        # 毫秒换算为字节数（16-bit 单声道）。
         trim_bytes = trim_ms * self._sample_rate * 2 // 1000
         if trim_bytes > 0 and len(self._buffer) > trim_bytes:
             utterance = bytes(self._buffer[: len(self._buffer) - trim_bytes])
@@ -352,6 +397,7 @@ class AdaptiveVAD:
         speech_rms_db = (
             20.0 * math.log10(speech_rms / 32768.0) if speech_rms > 0 else -120.0
         )
+        # 被拒绝时不上送音频，只保留原因与统计供诊断。
         result = VADResult(
             event="reject" if reject else "end",
             utterance=None if reject else utterance,
@@ -382,6 +428,7 @@ class AdaptiveVAD:
         return result
 
     def _reset_turn(self) -> None:
+        """清空本轮所有临时状态，为下一句话做准备。"""
         self._buffer = bytearray()
         self._in_speech = False
         self._silence_frames = 0
@@ -404,6 +451,7 @@ class AdaptiveVAD:
     # Transcript evidence (optional, streaming ASR intermediate results)
     # ------------------------------------------------------------------
     def note_text(self, text: str, sentence_end: bool = False) -> None:
+        """记录流式 ASR 的中间文本，作为端点判定的文本证据。"""
         if not self._in_speech:
             return
         value = (text or "").strip()
@@ -422,6 +470,7 @@ class AdaptiveVAD:
 
     @property
     def diagnostics(self) -> dict[str, object]:
+        """返回给日志与监控使用的 VAD 诊断字段。"""
         return {
             "requested_provider": self.requested_provider,
             "actual_provider": self.actual_provider,

@@ -1,4 +1,9 @@
-"""Resolve common city names to IANA time zones for the datetime tool."""
+"""Resolve common city names to IANA time zones for the datetime tool.
+
+按城市名查找 IANA 时区，供 ``datetime`` 类工具使用。别名表只覆盖常见城市；
+查表未命中时依次尝试去掉“市”字、转小写，最后才把形似 IANA 名称的字符串
+当作时区，是否有效由 ``zoneinfo`` 校验。
+"""
 from __future__ import annotations
 
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -128,6 +133,7 @@ _CITY_TIMEZONES: dict[str, str] = {
 
 # Chinese-only names, longest first, used to spot a city in a spoken sentence.
 # "北京时间" is a time phrase, not a city, so it is left out.
+# 按长度降序排列，保证“胡志明市”这类长名优先于其中包含的短名命中。
 _CN_CITY_NAMES: tuple[str, ...] = tuple(
     sorted(
         (
@@ -142,6 +148,7 @@ _CN_CITY_NAMES: tuple[str, ...] = tuple(
 
 
 def _valid_timezone(name: str) -> bool:
+    """检查 ``name`` 能否被 ``zoneinfo`` 加载（系统缺少 tzdata 时返回 False）。"""
     try:
         ZoneInfo(name)
     except (ZoneInfoNotFoundError, ValueError, OSError):
@@ -150,6 +157,7 @@ def _valid_timezone(name: str) -> bool:
 
 
 def _lookup_city(city: str) -> str | None:
+    """按原名、去空格、去“市”字、小写等变体依次查别名表，返回 IANA 名或 None。"""
     text = city.strip()
     compact = text.replace(" ", "")
     candidates = [text, compact]
@@ -167,7 +175,10 @@ def _lookup_city(city: str) -> str | None:
 
 
 def find_city(text: str) -> str | None:
-    """Return the first known Chinese city name mentioned in ``text``."""
+    """Return the first known Chinese city name mentioned in ``text``.
+
+    只匹配纯中文城市名，按最长优先，因此“北京时间”不会被误判成城市。
+    """
     compact = (text or "").replace(" ", "")
     for name in _CN_CITY_NAMES:
         if name in compact:
@@ -184,6 +195,9 @@ def resolve_city_timezone(
 
     An explicit ``timezone`` wins over ``city``.  A city that is not in the
     alias table is accepted only if it looks like an IANA name.
+
+    回退顺序：显式 ``timezone`` → 城市别名表 → 形似 IANA 的城市字段 → 报错。
+    未命中具体城市时 ``matched_city`` 为 None，默认时区照常返回。
     """
     if timezone:
         name = timezone.strip()
@@ -200,6 +214,7 @@ def resolve_city_timezone(
         return timezone_name, matched_city
 
     # Allow the model to pass an IANA name in the city field.
+    # 城市字段里带“/”的字符串按 IANA 名称尝试，避免模型把时区误填进 city。
     if "/" in matched_city and _valid_timezone(matched_city):
         return matched_city, None
 
