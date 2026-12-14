@@ -153,25 +153,13 @@ def decide_end(
         return EndpointDecision(True, "silence_slow")
 
     if text_assist and text:
-<<<<<<< Updated upstream
-        # 短应答词用更短的静音阈值，让“嗯/好”这类话快速结束。
-        if is_short_word(text) and silence_ms >= short_end_ms:
-            return EndpointDecision(True, "short_word")
-=======
->>>>>>> Stashed changes
         if is_incomplete(text):
             # Protection expires at slow_end_ms above, so this cannot wait
             # forever.  A resumed voice clears the silence counter first.
             return EndpointDecision()
-<<<<<<< Updated upstream
-
-    if sentence_end and text_assist and is_short_word(text) and silence_ms >= short_end_ms:
-        # ASR 明确给出句末标记时，短词的结束证据更强。
-        return EndpointDecision(True, "asr_sentence_end")
-=======
         if silence_ms >= short_end_ms and is_short_word(text):
+            # 未完句表达优先保护，独立短词才走更短的静音阈值；句末标记只影响原因。
             return EndpointDecision(True, "asr_sentence_end" if sentence_end else "short_word")
->>>>>>> Stashed changes
 
     # 普通静音阈值：前面规则都未命中时的声学兜底。
     if silence_ms >= end_ms:

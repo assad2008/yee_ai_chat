@@ -108,6 +108,16 @@ static void connection_test() {
     CHECK(call.begin(800,true,true,false));
     call.fail(Failure::Connect,801);
     CHECK(!call.busy());
+    // A transport drop after the upgrade but before hello is transient and
+    // follows the 1 s retry schedule; an auth refusal stays final.
+    call.press(110000);
+    CHECK(call.begin(110000,true,true,false));
+    call.fail(Failure::Lost,110010);
+    CHECK(call.pending());
+    CHECK(!call.begin(110999,true,true,false));
+    CHECK(call.begin(111100,true,true,false));
+    call.fail(Failure::Connect,111110);
+    CHECK(!call.busy());
 }
 static void streaming_test() {
     call.press(40000);
@@ -122,6 +132,8 @@ static void streaming_test() {
         call.receive(2,packet.data(),packet.size(),true,40030+i);
     }
     CHECK(call.session.playback(pcm,40040));
+    event(R"({"type":"response.text.delta","turn_id":1,"seq":2,"text":"好"})",40050);
+    // A duplicated seq is ignored instead of appending the same glyph twice.
     event(R"({"type":"response.text.delta","turn_id":1,"seq":2,"text":"好"})",40050);
     event(R"({"type":"response.text.done","turn_id":1,"seq":2})",40051);
     event(R"({"type":"response.audio.done","turn_id":1})",40060);
@@ -153,6 +165,9 @@ static void tail_test() {
     CHECK(call.session.phase()==Phase::Tail);
     call.tick(60240);
     CHECK(call.session.listening());
+    // RX DMA backlog from playback is dropped before the next upload.
+    CHECK(call.mic.clears(ClearReason::PlaybackEnd)==1);
+    CHECK(call.mic.stale_frames()==4);
 }
 static void cancel_test() {
     call.cancel();
@@ -184,6 +199,152 @@ static void cancel_test() {
     call.tick(50300);
     CHECK(call.session.listening());
 }
+static void per_turn_peak_test() {
+    call.cancel();
+    call.press(70000);
+    CHECK(call.begin(70000,true,true,false));
+    hello_v2(70001);
+    Pcm loud{};
+    for (auto& sample:loud) sample=12000;
+    event(R"({"type":"request_text","text":"loud","turn_id":1})",70010);
+    Packet packet;
+    for (int i=0;i<2;++i) {
+        encode(packet,loud,i,0);
+        call.receive(2,packet.data(),packet.size(),true,70020+i);
+    }
+    event(R"({"type":"response.audio.done","turn_id":1})",70040);
+    CHECK(call.session.tail_ms()==160);
+    uint32_t t=70060;
+    Pcm pcm{};
+    while (call.session.playback(pcm,t)) t+=20;
+    call.tick(t+200);
+    CHECK(call.session.listening());
+    // Same connection, next turn is quiet: only its own peak decides the tail.
+    Pcm soft{};
+    for (auto& sample:soft) sample=1000;
+    event(R"({"type":"request_text","text":"soft","turn_id":2})",t+400);
+    for (int i=0;i<2;++i) {
+        encode(packet,soft,i,0);
+        call.receive(2,packet.data(),packet.size(),true,t+410+i);
+    }
+    event(R"({"type":"response.audio.done","turn_id":2})",t+430);
+    CHECK(call.session.tail_ms()==120);
+}
+static void playback_gap_test() {
+    call.cancel();
+    call.press(71000);
+    CHECK(call.begin(71000,true,true,false));
+    event(R"({"type":"hello_response","code":200,"capabilities":["turn_v1","text_delta_v1","cancel_v1","playback_report_v1"]})",71001);
+    event(R"({"type":"request_text","text":"gap","turn_id":1})",71010);
+    Pcm pcm{};
+    Packet packet;
+    for (int i=0;i<2;++i) {
+        encode(packet,pcm,i,0);
+        call.receive(2,packet.data(),packet.size(),true,71020+i);
+    }
+    CHECK(call.session.phase()==Phase::Play);
+    uint32_t t=71030;
+    CHECK(call.session.playback(pcm,t) && call.session.playback(pcm,t+20));
+    // No more queued audio: playback reports an underrun and starts a gap.
+    CHECK(call.session.playback(pcm,t+40));
+    CHECK(call.session.phase()==Phase::Buffer);
+    // 400 ms later two frames arrive; the first real frame closes the gap.
+    for (int i=0;i<2;++i) {
+        encode(packet,pcm,i,0);
+        call.receive(2,packet.data(),packet.size(),true,71470+i);
+    }
+    CHECK(call.session.playback(pcm,71500));
+    CHECK(call.session.stats().gap_ms>=400);
+    CHECK(call.session.stats().max_gap_ms>=400);
+    event(R"({"type":"response.audio.done","turn_id":1})",71520);
+    uint32_t done_now=71530;
+    while (call.session.playback(pcm,done_now)) done_now+=20;
+    call.tick(done_now+200); // Tail -> Listen completes the turn
+    CHECK(call.session.listening());
+    PlaybackReport report{};
+    CHECK(call.session.take_report(report));
+    CHECK(report.turn==1 && report.underruns==1);
+    CHECK(report.gap_ms>=400 && report.max_gap_ms>=400);
+    CHECK(report.done_ms>=500);
+    CHECK(!call.session.take_report(report)); // one report per turn
+}
+static void fragment_cancel_test() {
+    call.cancel();
+    call.press(72000);
+    CHECK(call.begin(72000,true,true,false));
+    hello_v2(72001);
+    event(R"({"type":"request_text","text":"hello","turn_id":1})",72010);
+    const char message[]=R"({"type":"response.text.delta","turn_id":1,"text":"这是一段很长的字幕"})";
+    const size_t split=sizeof(message)/2;
+    call.receive(1,reinterpret_cast<const uint8_t*>(message),split,false,72020);
+    CHECK(call.failure()==Failure::None);
+    CHECK(call.session.request_cancel(72030));
+    CHECK(call.session.phase()==Phase::Cancel);
+    // The continuation of the half-received message must be discarded to FIN,
+    // not classified as a new control message.
+    call.receive(0,reinterpret_cast<const uint8_t*>(message)+split,
+                 sizeof(message)-1-split,true,72040);
+    CHECK(call.failure()==Failure::None);
+    CHECK(call.session.phase()==Phase::Cancel);
+    event(R"({"type":"turn.cancelled","turn_id":1})",72050);
+    CHECK(call.session.listening());
+    // A late confirmation for the old turn must not stop the next one.
+    event(R"({"type":"request_text","text":"second","turn_id":2})",72060);
+    CHECK(call.session.phase()==Phase::Thinking);
+    event(R"({"type":"turn.cancelled","turn_id":1})",72070);
+    CHECK(call.session.phase()==Phase::Thinking);
+}
+static void finalizing_state_test() {
+    call.cancel();
+    call.press(73000);
+    CHECK(call.begin(73000,true,true,false));
+    hello_v2(73001);
+    const auto epoch=call.epoch();
+    event(R"({"type":"turn.state","turn_id":1,"state":"finalizing"})",73010);
+    CHECK(call.session.recognizing());
+    CHECK(!call.session.listening());
+    CHECK(call.epoch()!=epoch); // capture taken before commit is dropped
+    Pcm pcm{};
+    Packet packet;
+    encode(packet,pcm,1,0);
+    call.receive(2,packet.data(),packet.size(),true,73015);
+    CHECK(call.failure()==Failure::None);
+    CHECK(call.session.recognizing());
+    event(R"({"type":"request_text","text":"hello","turn_id":1})",73020);
+    CHECK(call.session.phase()==Phase::Thinking);
+    event(R"({"type":"turn.state","turn_id":1,"state":"listening"})",73030);
+    CHECK(!call.session.listening()); // state must not open the microphone
+    CHECK(call.session.phase()==Phase::Thinking);
+}
+static void idle_negotiation_test() {
+    call.cancel();
+    call.press(74000);
+    CHECK(call.begin(74000,true,true,false));
+    event(R"({"type":"hello_response","code":200,"idle_timeout_s":10,"capabilities":["turn_v1"]})",74001);
+    CHECK(call.session.idle_ms()==10000);
+    call.tick(83999);
+    CHECK(call.active());
+    call.tick(84002);
+    CHECK(!call.active());
+}
+static void sequence_wrap_test() {
+    call.cancel();
+    call.press(75000);
+    CHECK(call.begin(75000,true,true,false));
+    hello_v2(75001);
+    event(R"({"type":"request_text","text":"wrap","turn_id":1})",75010);
+    Pcm pcm{};
+    Packet packet;
+    encode(packet,pcm,65535,0);
+    call.receive(2,packet.data(),packet.size(),true,75020);
+    encode(packet,pcm,0,0);
+    call.receive(2,packet.data(),packet.size(),true,75021);
+    CHECK(call.failure()==Failure::None);
+    CHECK(call.session.stats().gaps==0);
+    encode(packet,pcm,3,0);
+    call.receive(2,packet.data(),packet.size(),true,75022);
+    CHECK(call.session.stats().gaps==1);
+}
 static void probe_test() {
     std::string url;
     CHECK(endpoint("wss://host:8080/a/ws/",false,url) && url=="wss://host:8080/a/ws");
@@ -214,6 +375,13 @@ int main() {
     streaming_test();
     tail_test();
     cancel_test();
+    per_turn_peak_test();
+    playback_gap_test();
+    fragment_cancel_test();
+    finalizing_state_test();
+    idle_negotiation_test();
+    sequence_wrap_test();
     probe_test();
-    std::puts("PASS capture age, stale DMA, cancellation, bounded recovery, timing, device checks");
+    std::puts("PASS capture age, stale DMA, cancellation, bounded recovery, timing, "
+              "per-turn peak, playback gaps, fragment cancel, finalizing, idle, checks");
 }

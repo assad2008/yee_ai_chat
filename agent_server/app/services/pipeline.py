@@ -16,7 +16,12 @@ import time
 from dataclasses import dataclass, field
 from uuid import uuid4
 
-from ..agent.intent import INTENT_END, INTENT_SHOW_DISPLAY, detect_intent
+from ..agent.intent import (
+    INTENT_END,
+    INTENT_SHOW_DISPLAY,
+    detect_intent,
+    is_plain_chat,
+)
 from ..agent.router import route_tool
 from ..agent.safety import (
     CATEGORY_PERSON_SWITCH,
@@ -51,6 +56,7 @@ from ..core.runtime_settings import RuntimeSettingsError
 from ..core.settings import Settings
 from .llm import OpenAICompatibleLLM
 from .tts import TTSError
+from .voice.pacer import FramePacer
 from .voice.reply_stream import StreamingReply
 from .voice.turn_manager import TurnState
 from .voice.vad import AdaptiveVAD, VADResult, webrtcvad_available
@@ -90,6 +96,18 @@ class StreamResult:
     text: str = ""
     streamed: bool = False
     handled: bool = False
+
+
+@dataclass(slots=True)
+class AudioOutcome:
+    """What one full-answer TTS attempt actually produced.
+
+    中文说明：``frames`` 是发往设备的 PCM 帧数，``failed`` 表示合成中途异常。
+    无音频、部分播放和完整播放必须能区分，避免“有文字没声音”被计为成功。
+    """
+    frames: int = 0
+    failed: bool = False
+    error: str = ""
 
 
 class EnergyVAD:
@@ -395,6 +413,20 @@ class ConnectionSession:
     _uplink_missing: int = 0
     _last_uplink_mono: float = 0.0
     _pending_turn: int = 0
+    # Downlink wrote nothing before the deadline: stop trying to notify this
+    # connection and let the session unwind.
+    _link_failed: bool = False
+    # Uplink format was negotiated as PCM 16 kHz mono 20 ms by a new-protocol
+    # board; only then do malformed frames get rejected instead of observed.
+    _uplink_strict: bool = False
+    _uplink_bad_frames: int = 0
+    _uplink_bad_crc: int = 0
+    _uplink_bad_base: int = 0
+    _uplink_bad_crc_base: int = 0
+    _last_uplink_ts: int = 0
+    _uplink_ts_bad: int = 0
+    _uplink_ts_base: int = 0
+    _pending_stall_ms: int = 0
     # Last role template whose name was written to the log.
     _role_stage_id: str = ""
     # Safety state survives turns so a confirmed emergency is not forgotten
@@ -597,10 +629,15 @@ class ConnectionSession:
         待或取消。
         """
         async def guarded():
+            started = time.monotonic()
             try:
                 await asyncio.wait_for(coro, timeout=3.0)
             except asyncio.TimeoutError:
                 logger.warning("background voice cleanup timed out")
+            finally:
+                elapsed = round((time.monotonic() - started) * 1000)
+                if elapsed >= 500:
+                    logger.info("background voice cleanup took %d ms", elapsed)
 
         task = asyncio.create_task(guarded())
         self._background.add(task)
@@ -638,6 +675,7 @@ class ConnectionSession:
             self._isolated_frames = 0
             self._uplink_at = 0.0
             self._last_uplink_seq = None
+            self._last_uplink_ts = 0
             self._uplink_missing = 0
             self._last_uplink_mono = 0.0
 
@@ -660,7 +698,14 @@ class ConnectionSession:
 
         try:
             # 首条消息必须是 hello：解析采样率、帧长与能力集，决定后续下行格式。
-            first = await self.websocket.receive_text()
+            # A socket that never sends hello must not hold a session slot.
+            try:
+                first = await asyncio.wait_for(
+                    self.websocket.receive_text(), timeout=10.0
+                )
+            except asyncio.TimeoutError:
+                logger.warning("hello timeout: session=%s", self.session_key[:8])
+                return
             hello = protocol.parse_hello(first)
             logger.info(
                 "device hello: format=%s rate=%s channels=%s frame=%sms capabilities=%s",
@@ -682,6 +727,15 @@ class ConnectionSession:
                 capability
                 for capability in SERVER_CAPABILITIES
                 if capability in hello.capabilities
+            )
+            # Only a board that negotiated the new protocol gets strict frame
+            # validation. Legacy boards are observed and counted first so an
+            # existing field deployment is not cut off by one bad frame.
+            self._uplink_strict = bool(hello.capabilities) and (
+                hello.encoding == "pcm"
+                and hello.sample_rate == settings.sample_rate
+                and hello.channels == 1
+                and hello.frame_duration == settings.frame_ms
             )
             await self.send_text(
                 protocol.hello_response(
@@ -748,22 +802,56 @@ class ConnectionSession:
                 except Exception:
                     logger.exception("failed to record session end")
 
+    def _mark_link_failed(self, detail: str = "") -> None:
+        """A failed write means this socket cannot finish the turn.
+
+        中文说明：标记链路失败并结束会话，收尾逻辑不再尝试恢复收音；设备侧
+        会因连接断开走自己的重连流程。
+        """
+        if not self._link_failed:
+            logger.warning(
+                "session %s link failed%s", self.session_key[:8], f": {detail}" if detail else ""
+            )
+        self._link_failed = True
+        self._ending = True
+
+    async def _write(self, kind: str, data) -> None:
+        """Write one frame under the single-writer lock with a hard deadline.
+
+        中文说明：控制消息和 PCM 共用同一把写锁；任何一次写入超过
+        ``ws_send_timeout_s`` 都说明连接已无法保证顺序，立即标记链路失败并
+        抛错，让会话收尾，而不是让控制消息无限等待音频写锁。
+        """
+        if self._link_failed:
+            raise ConnectionError("websocket is no longer writable")
+        timeout = float(getattr(self.settings, "ws_send_timeout_s", 5.0) or 0)
+        try:
+            async with self._send_lock:
+                if timeout > 0:
+                    await asyncio.wait_for(
+                        getattr(self.websocket, kind)(data), timeout=timeout
+                    )
+                else:
+                    await getattr(self.websocket, kind)(data)
+        except asyncio.TimeoutError as exc:
+            logger.error("websocket %s write timed out after %.1f s", kind, timeout)
+            self._mark_link_failed("write timeout")
+            raise ConnectionError("websocket write timed out") from exc
+
     async def send_text(self, text: str) -> None:
         """Send one JSON text frame under the session's single-writer lock.
 
         中文说明：与音频帧共用 ``_send_lock``，保证控制消息不会插进 PCM 帧序
         列中间，半双工固件才能按顺序解析。
         """
-        async with self._send_lock:
-            await self.websocket.send_text(text)
+        await self._write("send_text", text)
 
     async def send_bytes(self, data: bytes) -> None:
         """Send one binary frame under the same lock as control messages.
 
         中文说明：PCM 帧与控制消息串行化，避免下行写入交错导致固件解析错位。
         """
-        async with self._send_lock:
-            await self.websocket.send_bytes(data)
+        await self._write("send_bytes", data)
 
     async def _send_voice(
         self,
@@ -772,47 +860,43 @@ class ConnectionSession:
         started: float,
         silence_ms: int,
         turn: TurnState | None = None,
-    ) -> None:
+    ) -> AudioOutcome:
         """One pacing clock for the entire reply, including all TTS segments.
 
         中文说明：所有 TTS 分段共享同一节拍器——先用 ``tts_prebuffer_ms`` 攒出
         起始信用，之后每发一帧消耗一点信用；信用用尽就按 ``tts_send_tick_ms``
         小步等待，直到队列水位低于 ``tts_buffer_low_ms``，再突发
-        ``tts_burst_ms`` 的帧，使固件 FIFO 既不欠载也不堆积。
+        ``tts_burst_ms`` 的帧，使固件 FIFO 既不欠载也不堆积。合成失败不再
+        假装正常结束：无音频与部分播出分别走失败收尾，保证设备能追问。
         """
         turn = turn or TurnState(id=0)
         settings = self.settings
         loop = asyncio.get_running_loop()
-        frame_ms = settings.frame_ms
-        # 播放节拍参数：预缓冲与突发长度、低水位、发送步长，统一换算成帧或秒。
-        pre_roll = max(1, settings.tts_prebuffer_ms // frame_ms)
-        burst = max(1, settings.tts_burst_ms // frame_ms)
-        low = max(0, settings.tts_buffer_low_ms)
-        tick = max(0.001, settings.tts_send_tick_ms / 1000)
+        pacer = FramePacer(settings)
         sent = 0
-        queued_until = loop.time()
-        # credit 是当前允许连续发送的帧数，防止一次性灌满固件 FIFO。
-        credit = pre_roll
+        failed: TTSError | None = None
         try:
             async for frame in voice.frames(text):
                 # 每帧都检查结束与取消标志：barge-in 时立即停播，不再下发音频。
                 if self._closed or self._ending or turn.cancelled:
-                    return
+                    return AudioOutcome(frames=sent)
                 if not sent:
                     # 首个音频帧之前先下发字幕文本，屏幕与语音同时起步。
                     await self.send_text(
                         reply_text(text, turn_id=self._turn_extra(turn.id))
                     )
                     turn.reply_text_at = time.monotonic()
-                if not credit:
-                    # 信用耗尽：等缓冲水位低于低水位再补一批，期间逐 tick 轮询。
-                    while (delay := queued_until - loop.time() - low / 1000) > 0:
-                        await asyncio.sleep(min(tick, delay))
-                    credit = burst
+                wait_from = loop.time()
+                await pacer.wait_for_credit()
+                turn.credit_wait_ms += round((loop.time() - wait_from) * 1000)
                 if self._closed or self._ending or turn.cancelled:
-                    return
+                    return AudioOutcome(frames=sent)
                 self.sequence = (self.sequence + 1) & 0xFFFF
+                write_from = loop.time()
                 await self.send_bytes(pack_frame(frame, self.sequence))
+                turn.write_wait_ms = max(
+                    turn.write_wait_ms, round((loop.time() - write_from) * 1000)
+                )
                 if not sent:
                     now = time.monotonic()
                     turn.first_frame_at = now
@@ -826,29 +910,105 @@ class ConnectionSession:
                         )
                 # A slow producer drains the buffer. Never accumulate a backlog
                 # of credits during a gap and then overflow the board's FIFO.
-                queued_until = max(queued_until, loop.time()) + frame_ms / 1000
+                pacer.consume()
                 sent += 1
-                credit -= 1
-        except TTSError:
-            logger.exception("Voice output failed after %d frames", sent)
+        except TTSError as exc:
+            failed = exc
+            logger.warning(
+                "voice output failed: turn=%d after=%d frames error=%s",
+                turn.id,
+                sent,
+                exc,
+            )
+        except (ConnectionError, OSError):
+            # The socket is gone; nothing can be delivered to this connection.
+            self._mark_link_failed(f"voice output turn={turn.id}")
+            return AudioOutcome(frames=sent, failed=True, error="link")
         if self._closed or self._ending or turn.cancelled:
-            return
-        if not sent:
-            # Preserve the text even when the TTS backend fails.
-            await self.send_text(reply_text(text, turn_id=self._turn_extra(turn.id)))
-            turn.reply_text_at = time.monotonic()
-        await self.send_text(
-            response_audio_done(turn_id=self._turn_extra(turn.id))
-        )
+            return AudioOutcome(frames=sent, failed=failed is not None)
         turn.frames_sent = sent
+        if not sent and failed is None:
+            # The provider returned no PCM without raising. That is still a
+            # silent failure; never report it as a normal completed turn.
+            failed = TTSError("Speech synthesis produced no audio")
+        if not sent and failed is not None:
+            # Preserve the text even when the TTS backend fails.
+            try:
+                await self.send_text(
+                    reply_text(text, turn_id=self._turn_extra(turn.id))
+                )
+                turn.reply_text_at = time.monotonic()
+            except (ConnectionError, OSError):
+                return AudioOutcome(frames=0, failed=True, error="link")
+        if failed is not None:
+            await self._fail_turn(
+                turn,
+                "回答中断了，请再说一次。",
+                partial=sent > 0,
+                reason="tts_error",
+            )
+            return AudioOutcome(frames=sent, failed=True, error=str(failed))
+        await self._complete_turn(turn)
+        return AudioOutcome(frames=sent)
+
+    async def _complete_turn(self, turn: TurnState, reason: str = "ok") -> None:
+        """Send the single normal terminal sequence for one turn.
+
+        中文说明：正常结束只允许发一次 audio.done（新协议再补 turn.done 与
+        listening）；由本方法统一负责，避免流式、整段和异常路径各自重复结束。
+        """
+        if turn.terminal_sent:
+            return
+        turn.terminal_sent = True
+        turn.outcome = reason
+        try:
+            await self.send_text(
+                response_audio_done(turn_id=self._turn_extra(turn.id))
+            )
+            turn.send_done_at = time.monotonic()
+            if self.supports_turn:
+                await self.send_text(turn_done(turn.id, reason=reason))
+                await self._send_state(turn.id, "listening")
+        except (ConnectionError, OSError):
+            self._mark_link_failed(f"turn {turn.id} terminal")
+            return
+        self.touch()
+        self._prewarm_next_asr()
+
+    async def _fail_turn(
+        self,
+        turn: TurnState,
+        message: str,
+        *,
+        partial: bool = False,
+        reason: str = "error",
+    ) -> None:
+        """Finish a failed turn explicitly so the same connection can retry.
+
+        中文说明：无音频时只提示错误；已经播出部分声音时先补 audio.done 再
+        报错，设备收到 turn.error 会清空队列并回到可聆听状态。写入失败只说
+        明链路已断，不再尝试向旧连接发通知。
+        """
+        if turn.terminal_sent:
+            return
+        turn.terminal_sent = True
+        turn.frames_failed = True
+        turn.error_kind = reason
+        turn.outcome = "error_partial" if partial else "error"
+        try:
+            if partial:
+                await self.send_text(
+                    response_audio_done(turn_id=self._turn_extra(turn.id))
+                )
+            await self.send_text(
+                turn_error(turn.id, message, retryable=True)
+            )
+            await self._send_state(turn.id, "listening")
+        except (ConnectionError, OSError):
+            self._mark_link_failed(f"turn {turn.id} error")
+            return
         turn.send_done_at = time.monotonic()
         self.touch()
-        if self.supports_turn:
-            await self.send_text(turn_done(turn.id))
-            await self._send_state(turn.id, "listening")
-        if turn.input_gate_closed:
-            # 播放结束后才放开输入闸门，避免固件残留帧被当成新一轮语音。
-            self._open_input_gate(turn.id)
         self._prewarm_next_asr()
 
     def touch(self) -> None:
@@ -897,9 +1057,11 @@ class ConnectionSession:
                     )
                     result = self.vad.force_end("interrupted")
                     self._last_uplink_mono = time.monotonic()
+                    self._pending_stall_ms = round(stalled * 1000)
                     if result.event == "end" and result.utterance:
                         self._commit_utterance(result, b"", 0)
                     else:
+                        self._pending_stall_ms = 0
                         await self._drop_asr_stream()
                         self._asr_idle = True
                     continue
@@ -1000,14 +1162,28 @@ class ConnectionSession:
             # 精确取消指定回合，见 _handle_turn_cancel 的降级逻辑。
             await self._handle_turn_cancel(root.get("turn_id"))
         elif msg_type == "playback.report":
-            # Device timing is useful for later calibration; do not log full
-            # payloads here to keep the audio path quiet.
+            # Device timing is useful for calibration; keep one compact line
+            # per turn and never log the audio itself.
+            turn_id = root.get("turn_id")
+            try:
+                turn = self._turns.get(int(turn_id)) if turn_id is not None else None
+            except (TypeError, ValueError):
+                turn = None
+            if turn is not None:
+                turn.playback_report_at = time.monotonic()
             logger.info(
-                "playback report: session=%s turn=%s first_play=%s underruns=%s",
+                "playback report: session=%s turn=%s first_queue=%s first_play=%s "
+                "done=%s underruns=%s gap_ms=%s max_gap_ms=%s drops=%s low=%s",
                 self.session_key[:8],
-                root.get("turn_id"),
+                turn_id,
+                root.get("first_queue_ms"),
                 root.get("first_play_ms"),
+                root.get("playback_done_ms"),
                 root.get("underruns"),
+                root.get("gap_ms"),
+                root.get("max_gap_ms"),
+                root.get("drops"),
+                root.get("low_water"),
             )
         elif msg_type == "ping":
             await self.send_text(json.dumps({"type": "pong"}))
@@ -1191,12 +1367,34 @@ class ConnectionSession:
         try:
             frames = protocol.unpack_frames(data)
         except protocol.ProtocolError as exc:
+            self._uplink_bad_frames += 1
             logger.warning("bad audio frame: %s", exc)
             return
+
+        expected = self.settings.sample_rate * self.settings.frame_ms // 1000 * 2
 
         for index, frame in enumerate(frames):
             if self._ending:
                 return
+            # One frame per 20 ms, exactly 640 B, CRC over the payload. A
+            # truncated or composite frame would otherwise skew the time base
+            # used by the VAD and the ASR.
+            bad = len(frame.payload) != expected
+            if frame.flags & protocol.FLAG_CRC and not bad:
+                bad = protocol.crc8(frame.payload) != frame.crc
+                if bad:
+                    self._uplink_bad_crc += 1
+            if bad:
+                self._uplink_bad_frames += 1
+                if self._uplink_strict:
+                    logger.warning(
+                        "dropping malformed uplink frame: len=%d expected=%d crc_ok=%s",
+                        len(frame.payload),
+                        expected,
+                        not bool(frame.flags & protocol.FLAG_CRC)
+                        or protocol.crc8(frame.payload) == frame.crc,
+                    )
+                    continue
             if not self._input_gate_open:
                 # The previous turn was committed.  A half-duplex board can
                 # still upload residual frames until it receives request_text,
@@ -1216,9 +1414,13 @@ class ConnectionSession:
                 self._vad_start_at = 0.0
                 self._asr_open_started = 0.0
                 self._asr_ready_at = 0.0
+                self._uplink_bad_base = self._uplink_bad_frames
+                self._uplink_bad_crc_base = self._uplink_bad_crc
+                self._uplink_ts_base = self._uplink_ts_bad
             else:
                 self._ensure_vad()
             # 逐帧统计上行序号缺口，供丢帧诊断与 VOICE_TRACE 使用。
+            self._count_uplink_timestamp(frame.timestamp, frame.sequence)
             self._count_uplink(frame.sequence)
             self._last_uplink_mono = time.monotonic()
             if (
@@ -1308,6 +1510,24 @@ class ConnectionSession:
                     self._uplink_missing += gap
         self._last_uplink_seq = sequence
 
+    def _count_uplink_timestamp(self, timestamp: int, sequence: int) -> None:
+        """Compare capture timestamps with the expected 20 ms frame spacing.
+
+        中文说明：序号在发送前丢帧时可能仍然连续，而采音时间戳会露出空档。
+        只对同一次收音内的小范围序号变化做校验，并处理 32 位毫秒回绕；异常
+        只计数，不丢弃音频，避免设备时钟抖动造成误伤。
+        """
+        if self._last_uplink_ts and self._last_uplink_seq is not None:
+            frames = (sequence - self._last_uplink_seq) & 0xFFFF
+            if 0 < frames <= 50:
+                expected = frames * self.settings.frame_ms
+                actual = (timestamp - self._last_uplink_ts) & 0xFFFFFFFF
+                # Allow scheduling jitter and a skipped DMA read; a real gap
+                # is usually at least one 20 ms frame away from the expectation.
+                if abs(actual - expected) > max(40, expected // 2):
+                    self._uplink_ts_bad += 1
+        self._last_uplink_ts = timestamp
+
     def _commit_utterance(
         self,
         result: VADResult,
@@ -1350,12 +1570,17 @@ class ConnectionSession:
             vad_degraded=str(getattr(self.vad, "degraded_reason", "") or ""),
             last_voice_seq=result.last_voice_seq,
             uplink_missing=self._uplink_missing,
+            uplink_bad_frames=self._uplink_bad_frames - self._uplink_bad_base,
+            uplink_bad_crc=self._uplink_bad_crc - self._uplink_bad_crc_base,
+            uplink_ts_bad=self._uplink_ts_bad - self._uplink_ts_base,
+            stall_ms=self._pending_stall_ms,
             asr_stream=stream,
             asr_start=start,
             asr_open_started=self._asr_open_started,
             asr_ready_at=self._asr_ready_at,
             input_gate_closed=True,
         )
+        self._pending_stall_ms = 0
         if self.supports_turn:
             asyncio.create_task(self._send_state(turn.id, "finalizing"))
         self._turns[turn.id] = turn
@@ -1425,20 +1650,6 @@ class ConnectionSession:
         self._asr_ready_at = 0.0
         self._asr_start = asyncio.create_task(self._warm_asr(stream))
 
-<<<<<<< Updated upstream
-    def _on_asr_partial(self, text: str, sentence_end: bool) -> None:
-        """Feed partial transcripts back to the VAD as text evidence.
-
-        中文说明：自适应 VAD 用“文字是否成句”辅助判断端点；能量实现没有该方
-        法，这里吞掉 ``AttributeError`` 即可。
-        """
-        try:
-            self.vad.note_text(text, sentence_end)
-        except AttributeError:
-            pass
-
-=======
->>>>>>> Stashed changes
     async def _drop_asr_stream(self) -> None:
         """Release the current ASR stream without blocking the audio path.
 
@@ -1632,6 +1843,7 @@ class ConnectionSession:
                     )
                     if allowed:
                         direct_seen = True
+                        turn.tools_called += 1
                         if self.supports_turn:
                             await self._send_state(turn.id, "tool")
                         await self.ping_activity()
@@ -1664,6 +1876,20 @@ class ConnectionSession:
                     else:
                         logger.info("direct tool %s blocked: %s", name, why)
 
+            # S0 plain chat, stories and greetings cannot need a tool in this
+            # turn.  Passing an empty tool list keeps the early clause path even
+            # when the registry is enabled; ambiguous/request-dependent turns
+            # keep the full list and the usual flow.
+            plain_chat = (
+                assessment.level == "S0"
+                and assessment.allow_stream
+                and not direct_seen
+                and is_plain_chat(text)
+                and isinstance(self.pipeline.llm, OpenAICompatibleLLM)
+            )
+            model_tools = [] if plain_chat else tool_specs
+            turn.tools_offered = len(model_tools)
+
             # The date in the tool hint is rebuilt every turn so answers and
             # searches stay correct across midnight; neither hint is persisted.
             system = self._compose_system(
@@ -1673,7 +1899,7 @@ class ConnectionSession:
             )
             if direct_note:
                 system += direct_note
-            elif tool_specs:
+            elif model_tools:
                 system = f"{system}\n{tools.system_hint(settings=settings)}"
             messages = [
                 {"role": "system", "content": system},
@@ -1682,23 +1908,40 @@ class ConnectionSession:
 
             reasoning: str | None = None
             turn.llm_at = time.monotonic()
-            if tool_specs and self.supports_turn and not direct_seen:
+            if model_tools and self.supports_turn and not direct_seen:
                 await self._send_state(turn.id, "tool")
-            # 早播条件：流式回复开关 + 文本增量能力 + 安全策略允许 + 无工具 +
+            # 早播条件：流式回复开关 + 文本增量能力 + 安全策略允许 + 本轮无工具 +
             # 兼容的 LLM 与支持流式合成的 TTS 会话。
             early = (
                 settings.voice_stream_reply
                 and self.supports_text_delta
                 and assessment.allow_stream
-                and not tool_specs
+                and not model_tools
                 and isinstance(self.pipeline.llm, OpenAICompatibleLLM)
                 and hasattr(tts_session, "stream")
             )
+            if early:
+                turn.early_path = (
+                    "plain_chat"
+                    if plain_chat
+                    else "direct_tool" if direct_seen else "stream"
+                )
+            else:
+                if not settings.voice_stream_reply:
+                    turn.early_blocked = "stream_reply_off"
+                elif not self.supports_text_delta:
+                    turn.early_blocked = "no_text_delta"
+                elif not assessment.allow_stream:
+                    turn.early_blocked = "safety_stream_blocked"
+                elif model_tools:
+                    turn.early_blocked = "tools_offered"
+                else:
+                    turn.early_blocked = "llm_or_tts"
             streamed = False
             if early:
                 try:
                     result = await self._stream_answer(
-                        messages, settings, turn, tts_session, assessment
+                        messages, settings, turn, tts_session, assessment, voice
                     )
                 except Exception:
                     logger.exception("LLM failed")
@@ -1719,7 +1962,7 @@ class ConnectionSession:
                     and hasattr(self.pipeline.tts, "stream")
                 )
                 try:
-                    if tool_specs or prefetch:
+                    if model_tools or prefetch:
                         # 模型发起的每次工具调用都先过授权审计，执行结果再转成结构化回填。
                         async def run_tool(name: str, arguments: str | dict | None):
                             allowed, why = authorize_tool_call(
@@ -1731,6 +1974,7 @@ class ConnectionSession:
                             if not allowed:
                                 logger.info("model tool %s blocked: %s", name, why)
                                 return reset_tool_decision(name, arguments, why)
+                            turn.tools_called += 1
                             result = await tools.execute(
                                 name,
                                 arguments,
@@ -1758,7 +2002,7 @@ class ConnectionSession:
 
                         answer = await self.pipeline.llm.chat_with_tools(
                             messages,
-                            tool_specs,
+                            model_tools,
                             run_tool,
                             activity_callback=self.ping_activity,
                             settings=settings,
@@ -1795,6 +2039,7 @@ class ConnectionSession:
             logger.info(
                 "voice_turn session=%s turn=%d vad_tail_ms=%d vad_reason=%s "
                 "voiced_ms=%d asr_ms=%d setup_ms=%d llm_tools_ms=%d prefetched=%s streamed=%s "
+                "early=%s early_blocked=%s tools_offered=%d tools_called=%d "
                 "risk=%s/%s stage=%s(%s)",
                 self.session_key[:8],
                 turn.id,
@@ -1806,6 +2051,10 @@ class ConnectionSession:
                 round((turn.answer_at - turn.llm_at) * 1000),
                 bool(voice.prefix and reply.startswith(voice.prefix)),
                 streamed,
+                turn.early_path or "-",
+                turn.early_blocked or "-",
+                turn.tools_offered,
+                turn.tools_called,
                 assessment.level,
                 assessment.category,
                 settings.stage_id,
@@ -1814,16 +2063,15 @@ class ConnectionSession:
             logger.info("assistant: %s", redact_for_log(reply, 300))
             self._record("assistant", reply)
             assistant_message: dict = {"role": "assistant", "content": reply}
-            if tool_specs and reasoning:
+            if model_tools and reasoning:
                 # DeepSeek/Qwen with tools require the previous turn's reasoning
                 # content to be passed back on later requests.
                 assistant_message["reasoning_content"] = reasoning
             self.history.append(assistant_message)
 
             if streamed:
-                # 流式路径已边生成边播放音频，这里只收尾状态，不再重复合成。
-                if self.supports_turn:
-                    await self._send_state(turn.id, "listening")
+                # 流式路径已在 _complete_turn 里发送唯一的结束序列，这里不再
+                # 重复下发 listening（设备只在排空+尾音后才自己开麦）。
                 return
 
             # Run TTS as a cancellable task so a new speech start can barge in.
@@ -1869,12 +2117,14 @@ class ConnectionSession:
         turn: TurnState,
         tts_session,
         assessment,
+        voice: VoiceStream,
     ) -> StreamResult:
         """Stream model deltas through audited clauses into TTS.
 
         中文说明：每个增量先按分句规则切出可播片段并逐段审计，通过后才送入
-        TTS；模型结束或异常时交由 ``StreamingReply`` 收尾。若已发出音频后失
-        败，这里自己补发 audio_done 与可重试错误，调用方不再重复处理。
+        TTS；模型结束或异常时交由 ``StreamingReply`` 收尾。内部合成失败不再
+        标记用户取消：已有声音则明确报错并结束本轮，尚无声音时用剩余预算走
+        一次整段合成降级，两种结果都让同一连接继续接受下一句。
         """
         def audit_clause(chunk: str) -> tuple[bool, str]:
             # 逐句审计：只有通过检查的片段才允许合成与下发。
@@ -1916,21 +2166,56 @@ class ConnectionSession:
             turn.answer_at = time.monotonic()
             await reply.finish()
         except asyncio.CancelledError:
-            await reply.abort()
+            # Only a barge-in / explicit cancel marks the turn cancelled; a
+            # coroutine cancellation from session shutdown does not.
+            await reply.abort(user_cancel=turn.cancelled)
             raise
-        except Exception:
-            logger.exception("streaming reply failed")
-            await reply.abort()
-            if reply.sent_any and not turn.cancelled:
-                await self.send_text(
-                    response_audio_done(turn_id=self._turn_extra(turn.id))
-                )
-                await self.send_text(
-                    turn_error(turn.id, "回答生成中断，请再说一次。", retryable=True)
-                )
-                await self._send_state(turn.id, "listening")
+        except Exception as exc:
+            logger.warning(
+                "streaming reply failed: turn=%d sent_any=%s error=%s",
+                turn.id,
+                reply.sent_any,
+                type(exc).__name__,
+            )
+            await reply.abort(user_cancel=False)
+            if turn.cancelled:
                 return StreamResult(handled=True)
-            raise
+            text = reply.released_text or (
+                answer.text if answer is not None else ""
+            )
+            if reply.sent_audio:
+                # Audio already reached the speaker: stop it and report the
+                # interruption instead of restarting the answer from the top.
+                await self._fail_turn(
+                    turn, "回答中断了，请再说一次。", partial=True, reason="stream_error"
+                )
+                return StreamResult(text=text, streamed=True, handled=True)
+            # Subtitles exist but no sound yet: try the full-answer path once
+            # inside this turn's remaining budget. Keep it cancellable so a
+            # barge-in during the downgrade still stops the speaker.
+            if text:
+                turn.early_blocked = turn.early_blocked or "stream_fallback"
+                turn.tts_task = asyncio.create_task(
+                    self._send_voice(
+                        text, voice, time.monotonic(), turn.silence_ms, turn
+                    )
+                )
+                self._tts_task = turn.tts_task
+                try:
+                    outcome = await turn.tts_task
+                except asyncio.CancelledError:
+                    return StreamResult(text=text, streamed=True, handled=True)
+                finally:
+                    if self._tts_task is turn.tts_task:
+                        self._tts_task = None
+                if outcome.frames and not outcome.failed:
+                    # The fallback played audited text and already sent the
+                    # terminal frames; let the normal path record history.
+                    return StreamResult(text=text, streamed=True, handled=False)
+            await self._fail_turn(
+                turn, "回答合成失败了，请再说一次。", partial=False, reason="stream_error"
+            )
+            return StreamResult(text=text, streamed=False, handled=True)
         finally:
             turn.reply_stream = None
         if turn.cancelled:
@@ -1938,6 +2223,7 @@ class ConnectionSession:
         text = answer.text if answer is not None else ""
         if reply.text_seq == 0:
             return StreamResult(text=text, streamed=False)
+        await self._complete_turn(turn)
         # Only audited clauses were released; the model text may contain a
         # blocked tail that must not be stored or spoken a second time.
         return StreamResult(text=reply.released_text, streamed=True)
@@ -2012,7 +2298,9 @@ class ConnectionSession:
             return
         now = time.monotonic()
         vad_end = turn.committed_at or now
-        forced = bool(turn.forced or turn.reason == "max_duration")
+        forced = bool(
+            turn.forced or turn.reason in {"max_duration", "interrupted"}
+        )
         # With a forced cut there is no trustworthy "last speech" mark.  Keep
         # it empty instead of pretending the 832 ms after-cut time was the
         # complete user wait.
@@ -2032,7 +2320,7 @@ class ConnectionSession:
 
         logger.info(
             "VOICE_TRACE session=%s turn=%d speech_to_first_frame_ms=%d "
-            "vad_tail_ms=%d vad_reason=%s forced_cut=%d voiced_ms=%d "
+            "vad_tail_ms=%d vad_reason=%s forced_cut=%d stall_ms=%d voiced_ms=%d "
             "vad_provider=%s vad_degraded=%s "
             "noise_floor_dbfs=%.1f speech_rms_dbfs=%.1f clip_ratio=%.3f "
             "isolated_frames=%d last_voice_seq=%d uplink_missing=%d "
@@ -2043,14 +2331,19 @@ class ConnectionSession:
             "streamed=%d first_frame_from_llm_ms=%d "
             "tts_first_audio_ms=%d answer_to_first_frame_ms=%d "
             "after_cut_to_first_frame_ms=%d audio_done_ms=%d frames=%d "
-            "send_wall_ms=%d asr_open_ms=%d tts_open_ms=%d "
-            "uplink_to_vad_start_ms=%d stage=%s risk=%s/%s",
+            "send_wall_ms=%d credit_wait_ms=%d write_wait_ms=%d "
+            "asr_open_ms=%d tts_open_ms=%d "
+            "uplink_to_vad_start_ms=%d stage=%s risk=%s/%s "
+            "outcome=%s early=%s early_blocked=%s tools_offered=%d "
+            "tools_called=%d bad_frames=%d bad_crc=%d ts_bad=%d "
+            "playback_report=%d",
             self.session_key[:8],
             turn.id,
             delta(first_frame, last_speech) if first_frame and last_speech else -1,
             turn.silence_ms,
             turn.reason or "unknown",
             1 if forced else 0,
+            turn.stall_ms,
             turn.voiced_ms,
             turn.vad_provider or "unknown",
             turn.vad_degraded or "-",
@@ -2082,6 +2375,8 @@ class ConnectionSession:
             delta(done, last_speech) if done and last_speech else -1,
             turn.frames_sent,
             delta(done, first_frame) if done and first_frame else -1,
+            turn.credit_wait_ms,
+            turn.write_wait_ms,
             (
                 delta(turn.asr_ready_at, turn.asr_open_started)
                 if turn.asr_ready_at and turn.asr_open_started
@@ -2100,6 +2395,19 @@ class ConnectionSession:
             turn.stage_id or "-",
             turn.risk_level,
             turn.risk_category or "-",
+            turn.outcome or ("cancelled" if turn.cancelled else "unknown"),
+            turn.early_path or "-",
+            turn.early_blocked or "-",
+            turn.tools_offered,
+            turn.tools_called,
+            turn.uplink_bad_frames,
+            turn.uplink_bad_crc,
+            turn.uplink_ts_bad,
+            (
+                delta(turn.playback_report_at, vad_end)
+                if turn.playback_report_at
+                else -1
+            ),
         )
         logger.info(
             "VOICE_TRACE timeline session=%s turn=%d first_uplink=%d "
@@ -2187,14 +2495,24 @@ class ConnectionSession:
         """Return a spoken prompt after an ASR miss instead of silence.
 
         中文说明：合成或下发失败只记日志、不再抛出，避免打断回合的收尾流程；
-        音频通道异常时文字仍由 ``_send_voice`` 负责兜底下发。
+        音频通道异常时文字仍由 ``_send_voice`` 负责兜底下发。提示音作为可取消
+        任务运行，用户再次开口时能立即停播。
         """
+        if turn is None:
+            turn = TurnState(id=0)
+        turn.tts_task = asyncio.create_task(
+            self._send_voice(text, voice, time.monotonic(), silence_ms, turn)
+        )
+        self._tts_task = turn.tts_task
         try:
-            await self._send_voice(text, voice, time.monotonic(), silence_ms, turn)
+            await turn.tts_task
         except asyncio.CancelledError:
             raise
         except Exception:
             logger.exception("fallback speech failed")
+        finally:
+            if self._tts_task is turn.tts_task:
+                self._tts_task = None
 
     async def speak(
         self, text: str, add_to_history: bool = True, turn: TurnState | None = None
@@ -2234,11 +2552,13 @@ class ConnectionSession:
             self._tts_task.cancel()
             self._tts_task = None
         # 逐个回合中止流式回复：先取消生成，再让回复流收尾，避免继续写入分句。
+        # barge-in 是用户发起的取消；内部合成失败走不带该标记的 abort。
         for turn in list(self._turns.values()):
             if turn.reply_stream is not None:
+                turn.cancelled = True
                 if turn.llm_task is not None and not turn.llm_task.done():
                     turn.llm_task.cancel()
-                await turn.reply_stream.abort()
+                await turn.reply_stream.abort(user_cancel=True)
 
     async def _handle_turn_cancel(self, requested_turn) -> None:
         """Cancel a specific turn (or the newest one) on the board's request.
@@ -2253,11 +2573,14 @@ class ConnectionSession:
                 turn = self._turns.get(int(requested_turn))
             except (TypeError, ValueError):
                 turn = None
-        if turn is None and self._turns:
+        if turn is None and requested_turn is None and self._turns:
+            # Legacy firmware sends no turn id: keep the old "newest turn"
+            # fallback. An explicit but expired id must not cancel the next
+            # turn; it only gets an idempotent acknowledgement.
             turn = max(self._turns.values(), key=lambda item: item.id)
         if turn is None:
             turn_id = int(requested_turn) if requested_turn is not None else self._turn
-            if self._tts_task is not None and not self._tts_task.done():
+            if requested_turn is None and self._tts_task is not None and not self._tts_task.done():
                 await self.barge_in()
             await self.send_text(turn_cancelled(turn_id))
             return
@@ -2270,7 +2593,7 @@ class ConnectionSession:
         )
         turn.cancelled = True
         if turn.reply_stream is not None:
-            await turn.reply_stream.abort()
+            await turn.reply_stream.abort(user_cancel=True)
         for task in (turn.llm_task, turn.tts_task):
             if task is not None and not task.done():
                 task.cancel()
@@ -2282,17 +2605,21 @@ class ConnectionSession:
         中文说明：给 ``process_task`` 1.5 秒自行退出，超时则强制取消；会话未在
         结束时回 turn.cancelled，并重开输入闸门、预热下一轮 ASR。
         """
+        started = time.monotonic()
+        timed_out = False
         task = turn.process_task
         if task is not None and not task.done():
             try:
                 await asyncio.wait_for(asyncio.shield(task), timeout=1.5)
             except asyncio.TimeoutError:
+                timed_out = True
                 task.cancel()
                 await asyncio.gather(task, return_exceptions=True)
             except asyncio.CancelledError:
                 pass
             except Exception:
                 pass
+        waited = round((time.monotonic() - started) * 1000)
         if not self._ending:
             try:
                 await self.send_text(turn_cancelled(turn.id))
@@ -2300,6 +2627,14 @@ class ConnectionSession:
                 logger.exception("failed to send turn.cancelled")
             self._open_input_gate(turn.id)
             self._prewarm_next_asr()
+        logger.info(
+            "turn cancel finished: session=%s turn=%d wait_ms=%d forced=%s link_failed=%s",
+            self.session_key[:8],
+            turn.id,
+            waited,
+            timed_out,
+            self._link_failed,
+        )
 
     async def cancel_tasks(self) -> None:
         """Cancel every task owned by this session and wait for cleanup.

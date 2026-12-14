@@ -89,6 +89,40 @@ def normalize(text: str) -> str:
     return _PUNCT_RE.sub("", text or "")
 
 
+# Words that can require a tool in this turn.  The early-playback split uses
+# them as a conservative gate: when any of these appear, the model keeps the
+# full tool list.  Missing a tool hint costs latency; wrongly stripping tools
+# would change the answer, so the list deliberately over-includes.
+_TOOL_HINTS = (
+    # weather / environment
+    "天气", "气温", "下雨", "下雪", "风力", "刮风", "几度", "带伞", "冷不冷",
+    "热不热", "空气", "雾霾", "预警", "警报", "限行", "紫外线", "穿衣", "洗车",
+    "感冒", "运动指数", "钓鱼", "晾晒", "黄历", "星座", "运势",
+    # date / time
+    "几点", "时间", "日期", "几号", "星期", "周几", "礼拜", "农历", "阴历",
+    "节气", "放假", "假期", "节假日", "调休", "上班", "上课", "今年", "去年",
+    "明年", "今天", "明天", "昨天", "现在", "刚才",
+    # calculation
+    "加", "减", "乘", "除", "等于", "算", "计算", "数学", "多少", "几",
+    # search / fresh facts
+    "查", "搜", "搜索", "百度", "新闻", "最新", "最近", "介绍", "是什么",
+    "是谁", "在哪", "为什么", "怎么", "如何", "汇率", "股票", "价格",
+)
+
+
+def is_plain_chat(text: str) -> bool:
+    """True only for S0 chat that cannot need a tool in this turn.
+
+    中文说明：早播只对“明确无需工具”的普通闲聊/讲故事生效。命中任何可能
+    需要实时信息、计算、日期或联网搜索的词，就保留完整工具列表，避免为了
+    首音提前而改变答案；``那明天呢`` 这类上下文追问也因命中时间词而保留。
+    """
+    normalized = normalize(text)
+    if not normalized or len(normalized) > 80:
+        return False
+    return not any(word in normalized for word in _TOOL_HINTS)
+
+
 def detect_intent(text: str) -> str | None:
     """Return ``INTENT_END``, ``INTENT_SHOW_DISPLAY``, or ``None``.
 

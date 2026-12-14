@@ -223,6 +223,48 @@ def test_r3_min_speech_ms_is_not_interpreted_as_frames() -> None:
     assert any(event.event == "reject" for event in events)
 
 
+def test_cold_start_weak_onset_waits_for_calibration_then_recalls() -> None:
+    """A quiet first word right after "请说" is the cold-start risk case."""
+    vad = AdaptiveVAD(Settings())
+    weak = tone_frames(200, amplitude=300)  # about -43.8 dBFS
+    events = feed(vad, weak)
+    assert not [event for event in events if event.event in {"start", "end"}]
+
+    # After 400 ms of room noise the floor estimate is usable and the same
+    # weak word is caught with the 300 ms pre-roll intact.
+    feed(vad, silence_frames(400))
+    events = feed(vad, tone_frames(200, amplitude=300) + silence_frames(400))
+    starts = [event for event in events if event.event == "start"]
+    ends = [event for event in events if event.event == "end"]
+    assert len(starts) == 1
+    # Onset lands inside the first 100-120 ms of the weak word; the 300 ms
+    # pre-roll then restores the rest of the word into the submitted buffer.
+    assert 60 <= starts[0].voiced_ms <= 200
+    assert ends and ends[0].voiced_ms >= 160
+    assert ends[0].utterance and len(ends[0].utterance) >= 160 * 32
+
+
+def test_short_word_sentence_end_reason_and_incomplete_priority() -> None:
+    settings = Settings()
+    common = dict(
+        voiced_ms=300,
+        min_speech_ms=settings.vad_min_speech_ms,
+        short_end_ms=settings.vad_short_end_ms,
+        end_ms=settings.vad_end_ms,
+        slow_end_ms=settings.vad_slow_end_ms,
+        text_assist=True,
+    )
+    short = decide_end(silence_ms=220, text="好", sentence_end=False, **common)
+    assert (short.should_end, short.reason) == (True, "short_word")
+    ended = decide_end(silence_ms=220, text="好", sentence_end=True, **common)
+    assert (ended.should_end, ended.reason) == (True, "asr_sentence_end")
+    # An unfinished clause is protected even when ASR also reports a
+    # sentence end: "你好，" must not be cut at the short-word threshold.
+    protected = decide_end(silence_ms=220, text="你好，", sentence_end=True, **common)
+    assert not protected.should_end
+    assert decide_end(silence_ms=760, text="你好，", sentence_end=True, **common).reason == "silence_slow"
+
+
 def test_short_word_and_incomplete_pause_rules() -> None:
     settings = Settings()
     short = decide_end(

@@ -3,13 +3,16 @@ import asyncio
 import json
 
 import httpx
+import pytest
 
 from app.core.protocol import FRAME_BYTES, crc8, unpack_frames
 from app.core.settings import Settings
 from app.services.asr import MockASR
 from app.services.llm import MockLLM, OpenAICompatibleLLM
 from app.services.pipeline import AgentPipeline, ConnectionSession, EnergyVAD
-from app.services.tts import AlibabaTTS, MockTTS
+from app.services.tts import AlibabaTTS, MockTTS, TTSError
+from app.services.voice.reply_stream import StreamingReply
+from app.services.voice.turn_manager import TurnState
 from app.services.voice_stream import VoiceStream
 
 
@@ -289,8 +292,151 @@ def test_partial_tts_error_finishes_once_without_repeating():
     socket = Socket()
     session = ConnectionSession(socket, AgentPipeline(Settings(), None, None, TTS()))
     asyncio.run(session.speak("测试"))
-    assert len(socket.events) == 3
-    assert socket.events[-1]["type"] == "response.audio.done"
+    kinds = [event["type"] for event in socket.events if isinstance(event, dict)]
+    # Partial audio keeps its frame, then closes with audio.done + one
+    # retryable error. It must not claim a normal turn.done.
+    assert kinds.count("response.audio.done") == 1
+    assert kinds.count("turn.error") == 1
+    assert "turn.done" not in kinds
+    assert kinds[-1] == "turn.error"
+
+
+class ReplySocket:
+    """Transport stub that can fail after a fixed number of PCM writes."""
+
+    def __init__(self, fail_after: int | None = None) -> None:
+        self.sequence = 0
+        self.frames = 0
+        self.fail_after = fail_after
+
+    async def send_text(self, _body: str) -> None:
+        return None
+
+    async def send_bytes(self, _data: bytes) -> None:
+        if self.fail_after is not None and self.frames >= self.fail_after:
+            raise OSError("link down")
+        self.frames += 1
+
+
+class EndlessTTS:
+    async def stream(self, _text: str, **_kwargs):
+        for _ in range(200):
+            yield bytes(4096)
+
+
+def test_full_audio_queue_cancel_returns_promptly() -> None:
+    async def run() -> None:
+        settings = Settings(
+            voice_trace=False,
+            tts_reply_queue_ms=600,
+            tts_prebuffer_ms=20,
+        )
+        reply = StreamingReply(ReplySocket(), TurnState(id=1), settings, EndlessTTS())
+        reply.start()
+        # Long clauses keep the producer busy while the sender paces at 20 ms.
+        reply.on_delta(("这是一段很长的话，" * 40))
+        for _ in range(200):
+            if reply._audio_queue.full():
+                break
+            await asyncio.sleep(0.01)
+        assert reply._audio_queue.full()
+        await asyncio.wait_for(reply.abort(), timeout=1.0)
+        assert all(task.done() for task in reply._tasks)
+        assert reply._audio_queue.empty()
+
+    asyncio.run(run())
+
+
+def test_sender_failure_stops_producer_in_bounded_time() -> None:
+    async def run() -> None:
+        settings = Settings(
+            voice_trace=False,
+            tts_reply_queue_ms=3000,
+            tts_prebuffer_ms=200,
+        )
+        reply = StreamingReply(
+            ReplySocket(fail_after=1), TurnState(id=1), settings, EndlessTTS()
+        )
+        reply.start()
+        reply.on_delta("很长的回答，没有标点" * 40)
+        with pytest.raises((OSError, TTSError)):
+            await asyncio.wait_for(reply.finish(), timeout=2.0)
+        assert all(task.done() for task in reply._tasks)
+
+    asyncio.run(run())
+
+
+def test_first_block_shorter_than_one_frame_has_a_deadline() -> None:
+    class ShortThenStall:
+        async def stream(self, _text: str, **_kwargs):
+            yield b"x" * 100
+            await asyncio.Event().wait()
+
+    settings = Settings(
+        voice_trace=False,
+        tts_first_audio_timeout_s=0.15,
+        tts_stall_timeout_s=0.2,
+    )
+
+    async def reply_case() -> None:
+        reply = StreamingReply(ReplySocket(), TurnState(id=1), settings, ShortThenStall())
+        reply.start()
+        reply.on_delta("你好呀，")
+        with pytest.raises(TTSError):
+            await asyncio.wait_for(reply.finish(), timeout=1.5)
+        assert all(task.done() for task in reply._tasks)
+
+    asyncio.run(reply_case())
+
+    async def full_case() -> None:
+        stream = VoiceStream(ShortThenStall(), settings)
+        with pytest.raises(TTSError):
+            async for _frame in stream.frames("你好呀，"):
+                pass
+        await stream.close()
+
+    asyncio.run(full_case())
+
+
+def test_interrupted_submit_is_not_reported_as_normal_first_audio(caplog) -> None:
+    caplog.set_level("INFO")
+    settings = Settings(voice_trace=True)
+    session = ConnectionSession(
+        Socket(), AgentPipeline(settings, None, None, None)
+    )
+    voice = VoiceStream(None, settings)
+    turn = TurnState(
+        id=1,
+        committed_at=10.0,
+        speech_started_at=8.0,
+        uplink_at=8.0,
+        reason="interrupted",
+        silence_ms=0,
+        first_frame_at=10.2,
+        frames_sent=2,
+    )
+    session._log_turn_trace(turn, voice, settings)
+    assert "speech_to_first_frame_ms=-1" in caplog.text
+    assert "forced_cut=1" in caplog.text
+    assert "outcome=unknown" in caplog.text
+
+
+def test_zero_audio_is_reported_not_counted_as_success():
+    class SilentTTS:
+        async def stream(self, _text, **_kwargs):
+            return
+            yield b""  # pragma: no cover
+
+    socket = Socket()
+    session = ConnectionSession(
+        socket, AgentPipeline(Settings(), None, None, SilentTTS())
+    )
+    asyncio.run(session.speak("测试"))
+    kinds = [event["type"] for event in socket.events if isinstance(event, dict)]
+    assert "reply_text" in kinds
+    assert "turn.error" in kinds
+    assert "response.audio.done" not in kinds
+    assert "turn.done" not in kinds
 
 
 def test_streaming_asr_failure_falls_back_to_rest():

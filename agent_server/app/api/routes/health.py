@@ -78,7 +78,10 @@ async def healthz(
         "devices": {
             "total": devices.count() if devices is not None else 0,
             "enabled": devices.enabled_count() if devices is not None else 0,
+            # online includes standby heartbeats; talking is the subset with a
+            # live WebSocket conversation, so the two are not interchangeable.
             "online": len(online),
+            "talking": len(live),
         },
         "runtime": {
             "voice": settings.nls_tts_voice,

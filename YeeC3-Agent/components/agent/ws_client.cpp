@@ -4,6 +4,7 @@
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include <cstdio>
 
 namespace yee {
 uint32_t now_ms() { return uint32_t(esp_timer_get_time()/1000); }
@@ -15,8 +16,12 @@ void socket_event(void* arg,esp_event_base_t,int32_t id,void* data) {
     if (!call.active()) return;
     if (id==WEBSOCKET_EVENT_CONNECTED) { link.connected=true; return; }
     if (id==WEBSOCKET_EVENT_DISCONNECTED || id==WEBSOCKET_EVENT_CLOSED || id==WEBSOCKET_EVENT_ERROR) {
+        // A drop after the WebSocket upgrade is a transient transport failure
+        // and may retry; a failed upgrade (token/HTTP) never reached CONNECTED
+        // and must not reopen the microphone automatically.
+        const bool upgraded=link.connected;
         link.connected=false;
-        call.fail(call.session.phase()==Phase::Hello?Failure::Connect:Failure::Lost,now_ms());
+        call.fail(upgraded?Failure::Lost:Failure::Connect,now_ms());
         return;
     }
     if (id!=WEBSOCKET_EVENT_DATA) return;
@@ -77,26 +82,55 @@ void run_socket(Link& link,const std::string& uri,const std::string& headers,boo
     Pcm pcm;
     for (;;) {
         if (!online()) { fail(Failure::Offline); break; }
-        bool hello=false,send=false,cancel=false;
-        uint32_t time=0, epoch=0;
+        bool hello=false,send=false,cancel=false,report_ready=false;
+        uint32_t time=0, epoch=0, cancel_id=0;
+        PlaybackReport report{};
         {
             Lock lock(link.mutex);
             auto& call=link.call;
             call.tick(now_ms());
             if (!call.active()) break;
             cancel=call.session.cancel_pending();
+            if (cancel) cancel_id=call.session.turn_id();
             hello=link.connected && !sent_hello;
             epoch=call.epoch();
+            // One report per completed reply; never let a diagnostic write
+            // turn into a second retry path. A failure here is ignored.
+            report_ready=call.session.report_capable() &&
+                call.session.take_report(report);
             // Never burst a backlog of old samples after a slow network write.
             const auto current=now_ms();
             if (!call.session.listening()) pacing=false;
             else if (sent_hello && (!pacing || current-last_send>=kFrameMs-2))
                 send=call.mic.take(pcm,current,time);
         }
+        if (report_ready) {
+            char json[384];
+            const int n=std::snprintf(json,sizeof(json),
+                R"({"type":"playback.report","turn_id":%u,"first_queue_ms":%u,"first_play_ms":%u,"playback_done_ms":%u,"underruns":%u,"gap_ms":%u,"max_gap_ms":%u,"drops":%u,"low_water":%u})",
+                unsigned(report.turn),unsigned(report.first_queue_ms),
+                unsigned(report.first_play_ms),unsigned(report.done_ms),
+                unsigned(report.underruns),unsigned(report.gap_ms),
+                unsigned(report.max_gap_ms),unsigned(report.drops),
+                unsigned(report.low_water));
+            // snprintf returns the would-be length; never send past the buffer
+            // when a large turn id makes the JSON longer than expected.
+            if (n>0) {
+                const size_t length=size_t(n)<sizeof(json)?size_t(n):sizeof(json)-1;
+                esp_websocket_client_send_text(client,json,length,
+                                               pdMS_TO_TICKS(100));
+            }
+        }
         if (cancel) {
-            constexpr char message[]=R"({"type":"turn.cancel"})";
-            if (esp_websocket_client_send_text(client,message,sizeof(message)-1,
-                                               pdMS_TO_TICKS(200))!=int(sizeof(message)-1)) {
+            char message[64];
+            const int n=cancel_id
+                ? std::snprintf(message,sizeof(message),
+                    R"({"type":"turn.cancel","turn_id":%u})",unsigned(cancel_id))
+                : std::snprintf(message,sizeof(message),R"({"type":"turn.cancel"})");
+            const size_t length=n>0 && size_t(n)<sizeof(message)
+                ? size_t(n) : sizeof(message)-1;
+            if (esp_websocket_client_send_text(client,message,length,
+                                               pdMS_TO_TICKS(200))!=int(length)) {
                 fail(Failure::Lost); break;
             }
             {

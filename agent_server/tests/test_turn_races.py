@@ -6,12 +6,14 @@ import json
 import math
 import struct
 
+import httpx
 import pytest
 
 from app.core.protocol import pack_frame
 from app.core.settings import Settings
 from app.services import asr as asr_module
 from app.services.asr import ASRError, AlibabaStreamingASR
+from app.services.llm import OpenAICompatibleLLM
 from app.services.pipeline import AgentPipeline, ConnectionSession
 
 FRAME_SAMPLES = 320
@@ -354,6 +356,127 @@ def test_r5_fast_follow_up_is_not_dropped_by_old_cleanup(close_delay: float) -> 
         )
         assert asr.calls == 2
         await session.cancel_tasks()
+
+    asyncio.run(run())
+
+
+class Events(httpx.AsyncByteStream):
+    def __init__(self, iterator) -> None:
+        self.iterator = iterator
+
+    async def __aiter__(self):
+        async for block in self.iterator:
+            yield block
+
+
+def sse(content: str) -> bytes:
+    return (
+        "data: " + json.dumps({"choices": [{"delta": {"content": content}}]}) + "\n\n"
+    ).encode()
+
+
+class SwitchableTTS:
+    """First turn fails at the requested point; later turns play one frame."""
+
+    def __init__(self, fail_after: int) -> None:
+        self.fail_after = fail_after
+        self.sessions = 0
+
+    def new_session(self, _settings):
+        self.sessions += 1
+        return SwitchableSession(fail=(self.sessions == 1), after=self.fail_after)
+
+    async def aclose(self) -> None:
+        return None
+
+
+class SwitchableSession:
+    def __init__(self, *, fail: bool, after: int) -> None:
+        self.fail = fail
+        self.after = after
+
+    async def stream(self, _text: str, **_kwargs):
+        if self.fail:
+            for _ in range(self.after):
+                yield bytes(640)
+            raise RuntimeError("tts disconnected")
+        yield bytes(640)
+
+    async def close(self) -> None:
+        return None
+
+
+class StreamedProvider:
+    async def provider(self):
+        yield sse("你好呀，")
+        yield sse("今天想聊什么？")
+        yield b"data: [DONE]\n\n"
+
+    async def handler(self, _request):
+        return httpx.Response(200, stream=Events(self.provider()))
+
+
+def streaming_session(client, tts, settings: Settings) -> ConnectionSession:
+    pipeline = AgentPipeline(
+        settings, FixedASR("讲个恐龙故事"), OpenAICompatibleLLM(settings, client), tts
+    )
+    return ConnectionSession(
+        FakeSocket(),
+        pipeline,
+        capabilities=frozenset({"turn_v1", "text_delta_v1"}),
+    )
+
+
+@pytest.mark.parametrize("fail_after", [0, 1])
+def test_stream_failure_ends_once_and_next_turn_is_accepted(fail_after: int) -> None:
+    """A TTS failure must not keep the input gate closed for the next turn."""
+
+    async def run() -> None:
+        settings = Settings(
+            voice_trace=False,
+            nls_asr_streaming=False,
+            send_greeting=False,
+            voice_stream_reply=True,
+        )
+        tts = SwitchableTTS(fail_after=fail_after)
+        provider = StreamedProvider()
+        async with httpx.AsyncClient(
+            transport=httpx.MockTransport(provider.handler)
+        ) as client:
+            session = streaming_session(client, tts, settings)
+            await feed(session, utterance_packets())
+
+            await wait_until(
+                lambda: any(
+                    event.get("type") == "turn.error" and event.get("turn_id") == 1
+                    for event in session.websocket.events
+                )
+            )
+            errors = [
+                event
+                for event in session.websocket.events
+                if event.get("type") == "turn.error" and event.get("turn_id") == 1
+            ]
+            assert len(errors) == 1
+            assert not any(
+                event.get("type") == "turn.done" and event.get("turn_id") == 1
+                for event in session.websocket.events
+            )
+            # The first turn has a clear terminal state and hands the mic back.
+            await wait_until(lambda: session._input_gate_open)
+            first_frames = session.websocket.audio_frames
+
+            await feed(session, utterance_packets(seq0=500))
+            await wait_until(
+                lambda: any(
+                    event.get("type") == "turn.done" and event.get("turn_id") == 2
+                    for event in session.websocket.events
+                )
+            )
+            assert session.pipeline.asr.calls == 2
+            assert session.websocket.audio_frames > first_frames
+            assert session._input_gate_open
+            await session.cancel_tasks()
 
     asyncio.run(run())
 

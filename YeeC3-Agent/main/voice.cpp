@@ -32,6 +32,14 @@ void notify_network() { if (network_task) xTaskNotifyGive(network_task); }
 bool clock_ready() {
     return uri.rfind("wss://",0)!=0 || std::time(nullptr)>=1700000000;
 }
+Phase last_phase=Phase::Idle;
+void note_phase(Phase phase) {
+    // Only boundaries need an immediate repaint; the normal 200 ms cadence
+    // stays in place otherwise to keep the idle power profile.
+    if (phase==last_phase) return;
+    last_phase=phase;
+    notify_screen();
+}
 void voice_io(void*) {
     Pcm pcm{};
     bool sounding=false;
@@ -104,6 +112,7 @@ void voice_io(void*) {
             play=call.session.playback(pcm,now_ms());
             listen=call.session.listening();
             tail=call.session.phase()==Phase::Tail;
+            note_phase(call.session.phase());
             if (call.busy() || play || listen || tail) audio_active_at=now_ms();
             if (sounding && !play && !tail) {
                 xmini::speaker(false);
@@ -217,7 +226,13 @@ void network_worker(void*) {
                     const auto now=now_ms();
                     const int32_t left=int32_t(next_check)-int32_t(now);
                     wait=left<=0?0:uint32_t(left);
+                    // While a lost session waits for its 1 s / 4 s retry,
+                    // sleep until that deadline instead of recalculating 0.
+                    const auto retry=link.call.retry_in(now);
+                    if (retry>wait) wait=retry;
                     if (wait>20000) wait=20000;
+                    // Never hot-spin the only idle task when nothing is due.
+                    if (!wait) wait=20;
                 } else wait=200;
             }
         }
@@ -278,6 +293,10 @@ void toggle_voice() {
     set_voice_priority(true);
     xmini::speaker(false);
     notify_network();
+    // The audio task may be in its remaining idle-grace sleep. Wake it too, or
+    // a quick second press waits up to the rest of the 2 s grace before the
+    // first frame is captured.
+    notify_voice();
 }
 void stop_voice() {
     apply_wifi_ps(WifiPs::None);
@@ -328,6 +347,10 @@ void snapshot(VoiceDisplay& view) {
     view.level=session.listening()?peak_level:0;
     peak_level=0;
     view.played_ms=session.played_ms();
+    // "请说" and "识别中" must match the microphone: Recognize means the
+    // utterance was committed and upload has already stopped.
+    view.recognizing=session.recognizing();
+    view.notice=session.notice();
     if (p==Phase::Thinking) view.caption=session.question();
     else if (p==Phase::Buffer || p==Phase::Play || p==Phase::Drain || p==Phase::Tail)
         view.caption=session.reply();

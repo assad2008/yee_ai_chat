@@ -31,17 +31,26 @@ class VoiceStream:
     """
 
     def __init__(self, tts, settings):
-        """Bind one TTS backend and create the bounded block queue.
+        """Bind one TTS backend and create the bounded frame queue.
 
-        中文说明：队列容量 32 块，合成侧比播放侧快时会阻塞在这里，既限制内存
-        占用，也降低厂商侧的限流风险；后面的单调时间戳只用于 VOICE_TRACE 诊断。
+        中文说明：队列按可播放毫秒数限长（默认 3 秒，640 B 一帧），合成侧比
+        播放侧快时会阻塞在这里，既限制内存占用，也降低厂商侧的限流风险；后面的
+        单调时间戳只用于 VOICE_TRACE 诊断。
         """
         self.tts = tts
         self.settings = settings
         self.prefix = ""
         self._producer: asyncio.Task | None = None
         self._remaining: asyncio.Future | None = None
-        self._queue: asyncio.Queue[bytes | Exception | None] = asyncio.Queue(maxsize=32)
+        # Same playable-time bound as the streaming path: queue PCM by 20 ms
+        # frames, not by provider block count (4 KiB × 32 was ~4.1 s).
+        frame_ms = max(1, int(getattr(settings, "frame_ms", 20)))
+        queue_ms = max(
+            frame_ms * 10, int(getattr(settings, "tts_reply_queue_ms", 3000))
+        )
+        self._queue: asyncio.Queue[bytes | Exception | None] = asyncio.Queue(
+            maxsize=max(8, queue_ms // frame_ms)
+        )
         # Monotonic marks for the per-turn VOICE_TRACE log.
         self.first_content_at: float | None = None
         self.prefetch_at: float | None = None
@@ -93,9 +102,9 @@ class VoiceStream:
             await self._queue.put(None)
 
     async def _enqueue(self, block: bytes) -> None:
-        """Split one provider block into 4 KiB pieces and queue them.
+        """Split one provider block into 20 ms frames and queue them.
 
-        中文说明：部分代理会在一次读取里返回整段音频，按 4 KiB 切片可让播放侧
+        中文说明：部分代理会在一次读取里返回整段音频，按 640 B 切片可让播放侧
         尽早拿到首帧，也避免单个元素过大占满队列。
         """
         if not block:
@@ -103,8 +112,9 @@ class VoiceStream:
         if self.first_block_at is None:
             self.first_block_at = time.monotonic()
         # Limit memory even when a proxy delivers a whole response in one read.
-        for offset in range(0, len(block), 4096):
-            await self._queue.put(block[offset:offset + 4096])
+        # 640 B = one 20 ms frame, matching the streaming reply queue.
+        for offset in range(0, len(block), FRAME_BYTES):
+            await self._queue.put(block[offset : offset + FRAME_BYTES])
 
     async def close(self) -> None:
         """Cancel the producer and wait for it to unwind.
@@ -127,7 +137,7 @@ class VoiceStream:
         # 终稿与预取前缀不一致：预取音频作废，丢弃队列后按终稿重新合成。
         if self._producer and not answer.startswith(self.prefix):
             await self.close()
-            self._queue = asyncio.Queue(maxsize=32)
+            self._queue = asyncio.Queue(maxsize=self._queue.maxsize)
         if self._producer:
             self._remaining.set_result(answer[len(self.prefix):])
         else:
@@ -135,25 +145,43 @@ class VoiceStream:
 
         pending = bytearray()
         emitted = False
+        # The deadline covers the first *playable frame*. A provider can return
+        # a 100 B block (first_block_at set) and then stall; waiting without a
+        # deadline after the first block used to hang such a turn forever.
+        first_timeout = float(
+            getattr(self.settings, "tts_first_audio_timeout_s", 0) or 0
+        )
+        first_deadline = (
+            time.monotonic() + first_timeout if first_timeout > 0 else 0.0
+        )
+        stall_timeout = max(
+            0.05, float(getattr(self.settings, "tts_stall_timeout_s", 4.0) or 0)
+        )
         while True:
-            # A reply that never produces its first PCM block must fail in
-            # bounded time instead of waiting for the provider timeout.
-            if not emitted and self.first_block_at is None:
-                # 首次音频预算取自运行期设置，取 0 表示不加额外限制。
-                timeout = float(getattr(self.settings, "tts_first_audio_timeout_s", 0) or 0)
+            if not emitted:
+                wait = (
+                    max(0.0, first_deadline - time.monotonic())
+                    if first_deadline
+                    else None
+                )
+                if wait is not None and wait <= 0:
+                    raise TTSError("Speech synthesis produced no first audio")
                 try:
-                    if timeout > 0:
-                        part = await asyncio.wait_for(self._queue.get(), timeout=timeout)
-                    else:
-                        part = await self._queue.get()
+                    part = (
+                        await asyncio.wait_for(self._queue.get(), timeout=wait)
+                        if wait is not None
+                        else await self._queue.get()
+                    )
                 except asyncio.TimeoutError as exc:
                     raise TTSError("Speech synthesis produced no first audio") from exc
             # While playing, the C3 times out after 5 s without a complete
             # frame. Finish a stalled stream before that watchdog fires.
-            # 播放中队列见底：4 s 内拿不到新块就主动收尾，早于固件看门狗触发。
-            elif emitted and self._queue.empty():
+            # 播放中队列见底：在固件看门狗之前主动收尾。
+            elif self._queue.empty():
                 try:
-                    part = await asyncio.wait_for(self._queue.get(), timeout=4.0)
+                    part = await asyncio.wait_for(
+                        self._queue.get(), timeout=stall_timeout
+                    )
                 except asyncio.TimeoutError as exc:
                     raise TTSError("Audio stalled during playback") from exc
             else:

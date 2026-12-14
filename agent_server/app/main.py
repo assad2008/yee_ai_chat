@@ -21,6 +21,7 @@ from .api.routes import websocket as websocket_routes
 from .core.admin_auth import AdminAuthError, AdminStore
 from .core.devices import DeviceStore
 from .core.paths import WEB_DIR
+from .core.preflight import run_preflight
 from .core.prompt_presets import PromptPresetStore
 from .core.prompt_stages import PROMPT_POLICY_VERSION, get_stage
 from .core.runtime_settings import RuntimeSettingsStore
@@ -133,8 +134,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
-        # 启动顺序：先建目录与三套 SQLite/JSON 存储，再按配置装配 ASR/LLM/TTS，
-        # 最后创建唯一一个有状态的 AgentPipeline。任何一步失败都应阻止启动。
+        # 启动顺序：先做静态预检，再建目录与三套 SQLite/JSON 存储，接着按配置
+        # 装配 ASR/LLM/TTS，最后创建唯一一个有状态的 AgentPipeline。任何一步
+        # 失败都应阻止启动，并保留当前仍在服务的旧实例。
+        try:
+            run_preflight()
+        except RuntimeError as exc:
+            logger.error("startup preflight failed: %s", exc)
+            raise
         settings.ensure_dirs()
         runtime = RuntimeSettingsStore(settings.data_dir / "agent_settings.json")
         # defaults() 是"设备未上报时"的兜底值，load() 再叠加持久化的用户设置。

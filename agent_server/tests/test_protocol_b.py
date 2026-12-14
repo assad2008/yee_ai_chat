@@ -13,6 +13,7 @@ from app.services.llm import MockLLM, OpenAICompatibleLLM
 from app.services.pipeline import AgentPipeline, ConnectionSession
 from app.services.tts import MockTTS
 from app.services.voice.reply_stream import SentenceSplitter
+from app.services.voice.turn_manager import TurnState
 
 
 class Events(httpx.AsyncByteStream):
@@ -260,6 +261,236 @@ def test_turn_cancel_stops_early_audio_and_confirms() -> None:
             await session.cancel_tasks()
 
     asyncio.run(run())
+
+
+class DummyTools:
+    """Tool registry that is enabled but must not run for plain chat."""
+
+    def __init__(self) -> None:
+        self.calls: list[str] = []
+
+    def specs(self, settings=None):  # noqa: ANN001
+        return [
+            {
+                "type": "function",
+                "function": {
+                    "name": f"tool_{index}",
+                    "description": "test tool",
+                    "parameters": {"type": "object", "properties": {}},
+                },
+            }
+            for index in range(8)
+        ]
+
+    def system_hint(self, settings=None) -> str:  # noqa: ANN001
+        return "可用的实时工具。"
+
+    async def execute(self, name, arguments, context):  # noqa: ANN001
+        self.calls.append(name)
+        return "{}"
+
+    def clear_session(self, _key: str) -> None:
+        return None
+
+
+def test_plain_chat_classifier_keeps_tool_needed_turns() -> None:
+    from app.agent.intent import is_plain_chat
+
+    assert is_plain_chat("讲个恐龙故事")
+    assert is_plain_chat("你好小艾")
+    assert is_plain_chat("给我讲个笑话")
+    assert not is_plain_chat("今天天气怎么样")
+    assert not is_plain_chat("那明天呢")
+    assert not is_plain_chat("帮我算一下三十七加四十八")
+    assert not is_plain_chat("现在几点")
+
+
+def test_tools_enabled_but_unused_still_starts_early() -> None:
+    async def run() -> None:
+        gate = asyncio.Event()
+        requests: list[dict] = []
+        settings = Settings(
+            voice_trace=False,
+            nls_asr_streaming=False,
+            send_greeting=False,
+            voice_stream_reply=True,
+            tool_routing=True,
+        )
+
+        async def provider():
+            yield event("小猫出门了，")
+            await gate.wait()
+            yield event("然后呢？")
+            yield b"data: [DONE]\n\n"
+
+        async def handler(request):
+            requests.append(json.loads(request.content))
+            return httpx.Response(200, stream=Events(provider()))
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            socket = EventSocket()
+            tools = DummyTools()
+            pipeline = make_pipeline(settings, client, TTS())
+            pipeline.tools = tools
+            session = ConnectionSession(
+                socket,
+                pipeline,
+                capabilities=frozenset({"turn_v1", "text_delta_v1"}),
+            )
+            async def recognize(_pcm, _settings, _turn):
+                return "讲个恐龙故事"
+
+            session._recognize = recognize  # type: ignore[method-assign]
+            task = asyncio.create_task(session.process_utterance(b"pcm", 400))
+            await asyncio.wait_for(socket.first_audio.wait(), timeout=2.0)
+            assert not gate.is_set()
+            assert requests and "tools" not in requests[0]
+            assert "tool_0" not in json.dumps(requests[0])
+            gate.set()
+            await asyncio.wait_for(task, timeout=3.0)
+            assert tools.calls == []
+            assert "response.audio.done" in types(socket)
+            await session.cancel_tasks()
+
+    asyncio.run(run())
+
+
+def test_tool_needed_request_keeps_full_list_and_waits() -> None:
+    async def run() -> None:
+        gate = asyncio.Event()
+        requests: list[dict] = []
+        settings = Settings(
+            voice_trace=False,
+            nls_asr_streaming=False,
+            send_greeting=False,
+            voice_stream_reply=True,
+            tool_routing=True,
+        )
+
+        async def provider():
+            yield event("我看看，")
+            await gate.wait()
+            yield event("今天适合出门。")
+            yield b"data: [DONE]\n\n"
+
+        async def handler(request):
+            requests.append(json.loads(request.content))
+            return httpx.Response(200, stream=Events(provider()))
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            socket = EventSocket()
+            tools = DummyTools()
+            pipeline = make_pipeline(settings, client, TTS())
+            pipeline.tools = tools
+            session = ConnectionSession(
+                socket,
+                pipeline,
+                capabilities=frozenset({"turn_v1", "text_delta_v1"}),
+            )
+
+            async def recognize(_pcm, _settings, _turn):
+                return "今天天气怎么样"
+
+            session._recognize = recognize  # type: ignore[method-assign]
+            task = asyncio.create_task(session.process_utterance(b"pcm", 400))
+            for _ in range(100):
+                if requests:
+                    break
+                await asyncio.sleep(0.01)
+            assert requests and requests[0].get("tools")
+            assert "tool_0" in json.dumps(requests[0])
+            # No early audio: the answer waits for generation to finish.
+            await asyncio.sleep(0.1)
+            assert not socket.first_audio.is_set()
+            gate.set()
+            await asyncio.wait_for(task, timeout=3.0)
+            assert socket.frames >= 1
+            await session.cancel_tasks()
+
+    asyncio.run(run())
+
+
+def test_stale_explicit_turn_cancel_does_not_cancel_newest() -> None:
+    async def run() -> None:
+        settings = Settings(
+            voice_trace=False,
+            nls_asr_streaming=False,
+            send_greeting=False,
+        )
+        socket = EventSocket()
+        session = ConnectionSession(
+            socket,
+            AgentPipeline(settings, MockASR(), MockLLM(), MockTTS(settings.sample_rate)),
+            capabilities=frozenset({"turn_v1", "cancel_v1"}),
+        )
+        newest = session._turns[2] = TurnState(id=2)
+        await session.on_text(json.dumps({"type": "turn.cancel", "turn_id": 1}))
+        assert not newest.cancelled
+        assert any(
+            event.get("type") == "turn.cancelled" and event.get("turn_id") == 1
+            for event in socket.events
+        )
+        # Without an explicit id the legacy fallback still cancels the newest.
+        await session.on_text(json.dumps({"type": "turn.cancel"}))
+        assert newest.cancelled
+
+    asyncio.run(run())
+
+
+def test_malformed_uplink_frame_is_counted_and_rejected_for_new_protocol() -> None:
+    async def run() -> None:
+        settings = Settings(
+            voice_trace=False,
+            nls_asr_streaming=False,
+            send_greeting=False,
+        )
+        pipeline = AgentPipeline(settings, MockASR(), MockLLM(), MockTTS(settings.sample_rate))
+        session = ConnectionSession(EventSocket(), pipeline)
+        session._uplink_strict = True
+        from app.core.protocol import HEADER, MAGIC
+
+        payload = bytes(320)
+        packet = HEADER.pack(
+            MAGIC, 1, 0, 1, len(payload), 0, b"\x00\x00\x00"
+        ) + payload
+        await session.on_audio(packet)
+        assert session._uplink_bad_frames == 1
+        assert not session.vad.in_speech
+        # A full-size frame with a flipped payload byte is caught by CRC.
+        from app.core.protocol import crc8
+
+        payload = bytes(640)
+        packet = HEADER.pack(
+            MAGIC, 1, 20, 2, len(payload), (crc8(payload) ^ 0xFF), b"\x00\x00\x00"
+        ) + payload
+        await session.on_audio(packet)
+        assert session._uplink_bad_crc == 1
+        assert not session.vad.in_speech
+        # Cleanup must not leave tasks behind.
+        await session.cancel_tasks()
+
+    asyncio.run(run())
+
+
+def test_uplink_timestamp_gap_is_counted_across_wrap() -> None:
+    settings = Settings(voice_trace=False, nls_asr_streaming=False, send_greeting=False)
+    session = ConnectionSession(
+        EventSocket(),
+        AgentPipeline(settings, MockASR(), MockLLM(), MockTTS(settings.sample_rate)),
+    )
+    session._count_uplink_timestamp(1000, 1)
+    session._count_uplink(1)
+    session._count_uplink_timestamp(1020, 2)
+    session._count_uplink(2)
+    assert session._uplink_ts_bad == 0
+    # Sequence is contiguous but the capture timestamp skipped 60 ms.
+    session._count_uplink_timestamp(1100, 3)
+    assert session._uplink_ts_bad == 1
+    # 32-bit millisecond wrap is not a gap.
+    session._last_uplink_ts = 0xFFFFFFF0
+    session._last_uplink_seq = 3
+    session._count_uplink_timestamp(16, 4)
+    assert session._uplink_ts_bad == 1
 
 
 class HelloSocket:

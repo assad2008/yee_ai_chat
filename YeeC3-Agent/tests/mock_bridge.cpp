@@ -4,10 +4,65 @@
 #include <iterator>
 #include <fstream>
 #include <cmath>
+#include <cstdio>
 #include <string>
 using namespace yee;
 static Session s;
+// 30 s of 20 ms playback on a virtual clock. The producer keeps a ~240 ms
+// lead (4-frame refills when the queue drops below 12) and stops delivering
+// for 400 ms at t=1 s, then releases the backlog at once. This mirrors the
+// field case where every frame eventually arrives but playback still gaps.
+static int simulate() {
+    s.start(0);
+    constexpr char hello[]=R"({"type":"hello_response","code":200,"capabilities":["turn_v1","text_delta_v1","cancel_v1","playback_report_v1"]})";
+    constexpr char ask[]=R"({"type":"request_text","text":"sim","turn_id":1})";
+    constexpr char done_msg[]=R"({"type":"response.audio.done","turn_id":1})";
+    if (s.receive(1,reinterpret_cast<const uint8_t*>(hello),sizeof(hello)-1,true,1)!=Result::Ok) return 20;
+    if (s.receive(1,reinterpret_cast<const uint8_t*>(ask),sizeof(ask)-1,true,2)!=Result::Ok) return 21;
+    constexpr int total=1500;
+    int sent=0;
+    Pcm pcm{};
+    Packet packet;
+    auto feed=[&](uint32_t now) {
+        for (int i=0;i<4 && sent<total;++i) {
+            encode(packet,pcm,uint16_t(sent+1),now);
+            s.receive(2,packet.data(),packet.size(),true,now);
+            ++sent;
+        }
+    };
+    for (int i=0;i<14;++i) {
+        encode(packet,pcm,uint16_t(sent+1),0);
+        s.receive(2,packet.data(),packet.size(),true,0);
+        ++sent;
+    }
+    uint32_t t=0;
+    int played=0, zeros=0;
+    while (sent<total || s.buffered() || s.phase()==Phase::Play) {
+        const bool paused=t>=1000 && t<1400;
+        if (s.playback(pcm,t)) {
+            if (s.phase()==Phase::Buffer) ++zeros; else ++played;
+        }
+        if (!paused && s.buffered()<12 && sent<total) feed(t);
+        t+=20;
+        if (t>40000) return 10; // deadlock guard
+    }
+    if (s.receive(1,reinterpret_cast<const uint8_t*>(done_msg),sizeof(done_msg)-1,true,t)!=Result::Ok)
+        return 22;
+    while (s.playback(pcm,t)) ++played,t+=20;
+    s.tick(t+250);
+    if (!s.listening()) return 11;
+    const auto& a=s.stats();
+    if (a.gaps || a.received!=uint32_t(total) || a.underruns<1) return 12;
+    if (a.max_gap_ms<100 || a.max_gap_ms>260) return 13;
+    PlaybackReport report{};
+    if (!s.take_report(report) || report.turn!=1 || report.underruns!=a.underruns) return 14;
+    std::printf("PASS simulate: received=%u played=%d silence_slots=%d underruns=%u "
+                "gap_ms=%u max_gap_ms=%u drops=%u\n",
+                a.received,played,zeros,a.underruns,a.gap_ms,a.max_gap_ms,a.dropped);
+    return 0;
+}
 int main(int argc, char** argv) {
+    if (argc==2 && std::string(argv[1])=="simulate") return simulate();
     if (argc!=3) return 1;
     if (std::string(argv[1])=="probe") {
         Probe p;

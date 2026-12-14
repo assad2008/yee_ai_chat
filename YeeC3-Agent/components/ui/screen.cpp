@@ -22,6 +22,7 @@ View choose_view(const Diagnostics& d,bool online,bool device) {
         case Phase::Greeting: return View::Greeting;
         case Phase::Listen: return View::Listen;
         case Phase::Thinking: return View::Think;
+        case Phase::Recognize: return View::Think;
         case Phase::Cancel: return View::Think;
         case Phase::Buffer: case Phase::Play: case Phase::Drain: case Phase::Tail: return View::Answer;
         default: break;
@@ -229,6 +230,13 @@ struct Canvas {
         label(49,0,"聆听中","LISTEN");
         timer(96,s.elapsed);
         buddy(5,17,s.now);
+        if (!s.notice.empty()) {
+            // A failed turn leaves a readable prompt long enough to notice,
+            // while the microphone is already usable again.
+            label(83,17,"出错了","ERROR");
+            label(64,48,"请再说一次","PLEASE REPEAT");
+            return;
+        }
         label(83,17,s.repeat?"请重说":"请说",s.repeat?"REPEAT":"SPEAK");
         for(int i=0;i<12;++i) {
             int h=i<s.level?9:2;
@@ -245,7 +253,9 @@ struct Canvas {
         if (!chinese || s.caption.empty()) {
             timer(95,thinking?s.elapsed:s.played_ms);
             buddy(7,17,s.now,!thinking);
-            label(84,24,thinking?"思考中":"播报中",thinking?"THINKING":"PLAYING");
+            const bool recognize=thinking && s.recognizing;
+            label(84,24,recognize?"识别中":thinking?"思考中":"播报中",
+                  recognize?"RECOGNIZING":thinking?"THINKING":"PLAYING");
             label(64,48,"短按打断","PRESS TO STOP");
             return;
         }
@@ -276,7 +286,9 @@ struct Canvas {
             }
         }
         if (!page.lengths[2]) {
-            label(64,48,thinking?"正在思考":"短按打断",thinking?"THINKING":"PRESS TO STOP");
+            const bool recognize=thinking && s.recognizing;
+            label(64,48,recognize?"识别中":thinking?"正在思考":"短按打断",
+                  recognize?"RECOGNIZING":thinking?"THINKING":"PRESS TO STOP");
         }
         if (thinking || s.buffering) {
             for(int i=0;i<3;++i) {

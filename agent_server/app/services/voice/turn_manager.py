@@ -43,6 +43,11 @@ class TurnState:
     vad_degraded: str = ""
     last_voice_seq: int = -1
     uplink_missing: int = 0
+    uplink_bad_frames: int = 0
+    uplink_bad_crc: int = 0
+    uplink_ts_bad: int = 0
+    playback_report_at: float = 0.0
+    stall_ms: int = 0
 
     # Controlled role template and the server-side safety decision for this
     # turn.  Both are fixed when the utterance is committed.
@@ -88,3 +93,20 @@ class TurnState:
     # 输入门控与服务降级标记。
     input_gate_closed: bool = False
     asr_fallback_used: bool = False
+
+    # One turn has exactly one terminal owner. ``terminal_sent`` makes the
+    # normal result, a downgraded result and an internal failure idempotent;
+    # ``cancelled`` stays reserved for an explicit user/barge-in cancel.
+    terminal_sent: bool = False
+    outcome: str = ""
+    # Early-playback decision for diagnostics: whether tools were offered and
+    # why the clause path was skipped.
+    tools_offered: int = 0
+    tools_called: int = 0
+    early_path: str = ""
+    early_blocked: str = ""
+    # Per-turn playback/downlink accounting.
+    frames_failed: bool = False
+    error_kind: str = ""
+    credit_wait_ms: int = 0
+    write_wait_ms: int = 0  # worst single WebSocket write, not the sum

@@ -36,6 +36,7 @@ void wake_display(uint32_t now) {
 }
 
 TaskHandle_t ui_task=nullptr;
+volatile bool screen_dirty=false;
 bool key_wake=false;
 volatile bool key_pending=false;
 volatile uint32_t key_at=0;
@@ -198,6 +199,8 @@ void home(uint32_t now,bool show_device,int volume) {
     s.played_ms=voice.played_ms;
     s.buffering=d.phase==Phase::Buffer;
     s.caption=voice.caption;
+    s.recognizing=voice.recognizing;
+    s.notice=voice.notice;
     // Peak hold with a short release. No invented signal during silence.
     if (s.view==View::Listen) {
         level=uint8_t(std::max<int>(voice.level,level-3));
@@ -231,6 +234,15 @@ void home(uint32_t now,bool show_device,int volume) {
     present(s);
 }
 }  // namespace
+
+namespace yee {
+void notify_screen() {
+    // Called from the audio/socket tasks; the flag survives a coalesced
+    // notification so a boundary is never lost between wakes.
+    screen_dirty=true;
+    if (ui_task) xTaskNotifyGive(ui_task);
+}
+}
 
 extern "C" void app_main() {
     static xmini::Board board;
@@ -361,6 +373,10 @@ extern "C" void app_main() {
                 toggle_voice();
             }
             paint=now-200;
+        }
+        if (screen_dirty) {
+            screen_dirty=false;
+            paint=now-200; // repaint this iteration for the state boundary
         }
         if (now-paint>=200) {
             if (show_for && now-show_since>=show_for) {

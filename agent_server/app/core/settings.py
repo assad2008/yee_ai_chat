@@ -250,6 +250,19 @@ class Settings:
     # A reply that never produces its first PCM block must fail in bounded
     # time instead of waiting for the provider's 20 s HTTP timeout.
     tts_first_audio_timeout_s: float = 1.5
+    # Streaming replies queue PCM by playback time, not by provider block count.
+    # 3 s covers a slow provider plus a Wi-Fi burst while staying well below
+    # the firmware's own 800 ms FIFO.
+    tts_reply_queue_ms: int = 3000
+    # Clauses waiting for text/TTS are bounded too; an unbounded text queue can
+    # grow while a full audio queue blocks the producer.
+    tts_reply_clause_limit: int = 24
+    # A stall while playback already started is finished before the firmware's
+    # 5 s watchdog. Kept separate from the first-frame deadline.
+    tts_stall_timeout_s: float = 4.0
+    # Every WebSocket write (control or PCM) gets a deadline so a stuck socket
+    # cannot hold the audio lock forever.
+    ws_send_timeout_s: float = 5.0
 
     @property
     def system_prompt(self) -> str:
@@ -468,6 +481,10 @@ class Settings:
             tts_burst_ms=_env_int("TTS_BURST_MS", 80),
             tts_send_tick_ms=_env_int("TTS_SEND_TICK_MS", 20),
             tts_first_audio_timeout_s=_env_float("TTS_FIRST_AUDIO_TIMEOUT_S", 1.5),
+            tts_reply_queue_ms=_env_int("TTS_REPLY_QUEUE_MS", 3000),
+            tts_reply_clause_limit=_env_int("TTS_REPLY_CLAUSE_LIMIT", 24),
+            tts_stall_timeout_s=_env_float("TTS_STALL_TIMEOUT_S", 4.0),
+            ws_send_timeout_s=_env_float("WS_SEND_TIMEOUT_S", 5.0),
         )
 
     def nls_configured(self) -> bool:

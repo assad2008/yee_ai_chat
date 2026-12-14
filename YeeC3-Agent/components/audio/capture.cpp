@@ -6,20 +6,30 @@ namespace yee {
 #define YEE_STALE_FRAMES 4
 #endif
 void CaptureQueue::reset() {
-    drops_=peak_=0;
-    clear();
+    peak_=0;
+    dma_discard_=full_drop_=age_drop_=0;
+    last_lag_ms_=max_lag_ms_=lag_sum_ms_=lag_count_=0;
+    clears_.fill(0);
+    clear(ClearReason::ColdStart);
 }
-void CaptureQueue::clear() {
+void CaptureQueue::clear(ClearReason reason) {
     head_=size_=consecutive_=0;
+    ++clears_[unsigned(reason)];
     // RX continues to clock during playback. Drain old DMA before uploading.
+    // Four 20 ms frames absorb the DMA backlog, but they are read quickly and
+    // must not be added to the 120/160 ms playback tail.
     stale_=YEE_STALE_FRAMES;
 }
 bool CaptureQueue::capture(const Pcm& frame, uint32_t now) {
-    if (stale_) { --stale_; return true; }
+    if (stale_) {
+        --stale_;
+        ++dma_discard_;
+        return true;
+    }
     if (size_==capacity) {
         head_=(head_+1)%capacity;
         --size_;
-        ++drops_;
+        ++full_drop_;
         if (++consecutive_>=5) return false;
     } else consecutive_=0;
     slots_[(head_+size_)%capacity]={frame,now};
@@ -32,9 +42,14 @@ bool CaptureQueue::take(Pcm& frame, uint32_t now, uint32_t& timestamp) {
         const auto& slot=slots_[head_];
         head_=(head_+1)%capacity;
         --size_;
-        if (now-slot.time>=capacity*kFrameMs) { ++drops_; continue; }
+        const uint32_t lag=now-slot.time;
+        if (lag>=capacity*kFrameMs) { ++age_drop_; continue; }
         frame=slot.pcm;
         timestamp=slot.time;
+        last_lag_ms_=lag;
+        if (lag>max_lag_ms_) max_lag_ms_=lag;
+        lag_sum_ms_+=lag;
+        ++lag_count_;
         return true;
     }
     return false;

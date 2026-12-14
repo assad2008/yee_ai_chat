@@ -3,7 +3,7 @@
 
 namespace yee {
 inline constexpr char kHello[] =
-    R"({"type":"hello","config":{"version":2,"capabilities":["turn_v1","text_delta_v1","cancel_v1"],"audio":{"to_server":{"format":"pcm","sample_rate":16000,"channels":1,"frame_duration":20},"from_server":{"format":"pcm","sample_rate":16000,"channels":1,"frame_duration":20}}}})";
+    R"({"type":"hello","config":{"version":2,"capabilities":["turn_v1","text_delta_v1","cancel_v1","playback_report_v1"],"audio":{"to_server":{"format":"pcm","sample_rate":16000,"channels":1,"frame_duration":20},"from_server":{"format":"pcm","sample_rate":16000,"channels":1,"frame_duration":20}}}})";
 // Host integration tests use the legacy hello to keep the old event order
 // covered while the real firmware negotiates the new capabilities.
 inline constexpr char kHelloLegacy[] =

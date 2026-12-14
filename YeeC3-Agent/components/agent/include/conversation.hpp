@@ -28,6 +28,9 @@ public:
     Failure failure() const { return failure_; }
     uint32_t epoch() const { return epoch_; }
     uint32_t retries() const { return retries_; }
+    // Milliseconds until this conversation may retry, or 0 when it can start
+    // now. The network task sleeps until this deadline instead of spinning.
+    uint32_t retry_in(uint32_t now) const;
 private:
     void invalidate();
     bool pending_=false, interrupted_=false, repeat_=false;

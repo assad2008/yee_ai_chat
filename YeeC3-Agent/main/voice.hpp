@@ -10,9 +10,12 @@ bool request_check();
 bool set_maintenance(bool enter);
 struct VoiceDisplay {
     Diagnostics state;
-    std::string caption;
+    std::string caption, notice;
     uint32_t played_ms=0;
     uint8_t level=0;
+    bool recognizing=false;
 };
 void snapshot(VoiceDisplay& view);
+// Wake the UI task for a state boundary (listening/recognizing/play/cancel).
+void notify_screen();
 }

@@ -11,6 +11,8 @@ static esp_codec_dev_handle_t dev=nullptr;
 static i2s_chan_handle_t tx=nullptr,rx=nullptr;
 static int saved_volume=60;
 static bool initialized=false,enabled=false,pa_ready=false;
+static float applied_gain=-1.0f;
+static bool gain_ok=false;
 
 static bool codec_format(esp_codec_dev_sample_info_t& fmt) {
     fmt.bits_per_sample=16;
@@ -29,6 +31,18 @@ bool codec_resume() {
         esp_codec_dev_set_in_gain(dev,float(YEE_INPUT_GAIN_DB))!=ESP_CODEC_DEV_OK) {
         esp_codec_dev_close(dev);
         return false;
+    }
+    // The codec-layer wrapper does not return the ES8311 set_mic_gain result;
+    // read it back so a silent gain mismatch is visible on the status page
+    // instead of only sounding quieter after a resume.
+    float actual=-1.0f;
+    if (esp_codec_dev_get_in_gain(dev,&actual)==ESP_CODEC_DEV_OK) {
+        applied_gain=actual;
+        const float delta=actual-float(YEE_INPUT_GAIN_DB);
+        gain_ok=delta>-1.0f && delta<1.0f;
+    } else {
+        applied_gain=-1.0f;
+        gain_ok=false;
     }
     enabled=true;
     return true;
@@ -125,4 +139,6 @@ void speaker(bool on) {
     if (pa_ready) gpio_set_level(pa,on && enabled ?1:0);
 }
 float input_gain_db() { return float(YEE_INPUT_GAIN_DB); }
+float input_gain_actual_db() { return applied_gain; }
+bool input_gain_ok() { return gain_ok; }
 }  // namespace xmini

@@ -287,32 +287,9 @@ class AdaptiveVAD:
         self._buffer.extend(frame)
         hold_dbfs = self.hold_threshold_dbfs()
         voice = self._voice_hit(frame, stats, hold_dbfs)
-<<<<<<< Updated upstream
-        confirmed = False
-
-        if voice:
-            if self._speech_run == 0:
-                # First frame after silence: hold it until a second frame (or
-                # a very loud frame) confirms it.  This ignores single clicks.
-                # 单帧人声先挂起，等第二帧或更高能量确认，避免咔哒声触发。
-                self._speech_run = 1
-                if stats.rms_db >= hold_dbfs + 12.0:
-                    confirmed = True
-                else:
-                    self._pending_voice = stats
-                    self._pending_sequence = sequence
-            else:
-                self._speech_run += 1
-                confirmed = self._speech_run >= 2
-                if stats.rms_db >= hold_dbfs + 12.0:
-                    confirmed = True
-        else:
-            self._speech_run = 0
-=======
         if not voice:
             # An isolated click belongs to the elapsed pause, even if loud.
             self._silence_frames += 1 + int(self._pending_voice is not None)
->>>>>>> Stashed changes
             self._pending_voice = None
             self._pending_sequence = None
         elif self._silence_frames and self._pending_voice is None:
@@ -374,13 +351,9 @@ class AdaptiveVAD:
             # 无效语音且静音已达结束阈值：按噪声拒绝，避免咔哒声占满整个上限。
             return self._finish(reason="noise_rejected", reject=True)
 
-<<<<<<< Updated upstream
-        # 端点判定交给纯函数，文本证据与各级静音时间窗都在其中处理。
-=======
         # A partial such as "你好" may lag behind a longer question. Expire
         # it by additional voiced audio, never by time spent pausing.
         continued_ms = (self._voiced_frames - self._text_voiced_frames) * self._frame_ms
->>>>>>> Stashed changes
         decision = decide_end(
             silence_ms=silence_ms,
             voiced_ms=voiced_ms,

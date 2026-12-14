@@ -19,6 +19,7 @@ void Conversation::cancel() {
     interrupted_=active();
     session.stop();
     invalidate();
+    mic.clear(ClearReason::Cancel);
     failure_=Failure::None;
 }
 void Conversation::press(uint32_t now) {
@@ -26,8 +27,9 @@ void Conversation::press(uint32_t now) {
     last_press_=now;
     pressed_=!twice;
     const auto p=session.phase();
-    const bool restart=p==Phase::Thinking || p==Phase::Buffer || p==Phase::Play ||
-                       p==Phase::Drain || p==Phase::Tail || p==Phase::Cancel;
+    const bool restart=p==Phase::Thinking || p==Phase::Recognize || p==Phase::Buffer ||
+                       p==Phase::Play || p==Phase::Drain || p==Phase::Tail ||
+                       p==Phase::Cancel;
     const bool start=!busy();
     if (!twice && session.cancel_capable() && active() && p!=Phase::Listen &&
         session.request_cancel(now)) {
@@ -73,11 +75,15 @@ bool Conversation::begin(uint32_t now,bool online,bool clock_ready,bool greeting
 void Conversation::fail(Failure reason,uint32_t now) {
     if (!active()) return;
     // Never retry authentication/upgrade failures, explicit stop or server commands.
-    const bool established=session.phase()!=Phase::Hello;
+    // A drop after the WebSocket upgrade is reported as Lost even while the
+    // hello exchange is still in progress; that one is transient and may retry.
+    const auto phase=session.phase();
+    const bool established=phase!=Phase::Hello;
     session.stop(true);
     invalidate();
     failure_=reason;
-    if ((reason==Failure::Lost || reason==Failure::Offline) && (established || recovering_)) {
+    if ((reason==Failure::Lost || reason==Failure::Offline) &&
+        (established || recovering_ || phase==Phase::Hello)) {
         if (!recovering_ && (retries_==0 || now-since_>=15000)) {
             since_=now;
             retries_=0;
@@ -89,14 +95,27 @@ void Conversation::fail(Failure reason,uint32_t now) {
     }
     recovering_=pending_=false;
 }
+uint32_t Conversation::retry_in(uint32_t now) const {
+    if (!pending_ || !recovering_) return 0;
+    // Same 1 s / 4 s schedule as begin(); the 15 s window is handled there.
+    const uint32_t wait=retries_==0?1000u:4000u;
+    const uint32_t elapsed=now-since_;
+    return elapsed>=wait?0:wait-elapsed;
+}
 void Conversation::tick(uint32_t now) {
     if (!active()) return;
     if (recovering_ && now-since_>=15000) { fail(Failure::Timeout,now); return; }
+    const auto before=session.phase();
     session.tick(now);
     if (!active()) {
         if (session.phase()==Phase::Fault) failure_=Failure::Timeout;
         invalidate();
     }
+    // Playback just finished: the RX DMA has been clocking the speaker audio
+    // the whole time. Discard that backlog before the next upload so the old
+    // answer cannot be recognized as the user's first words.
+    if (before==Phase::Tail && session.listening())
+        mic.clear(ClearReason::PlaybackEnd);
 }
 void Conversation::receive(uint8_t op,const uint8_t* data,size_t n,bool end,uint32_t now) {
     if (!active()) return;
@@ -112,7 +131,7 @@ void Conversation::receive(uint8_t op,const uint8_t* data,size_t n,bool end,uint
         // The server confirmed cancellation; the same connection is ready for
         // the next utterance.  Discard capture taken during the boundary wait.
         repeat_=interrupted_=recovering_=pending_=false;
-        mic.clear();
+        mic.clear(ClearReason::Cancel);
     }
     if (before==Phase::Listen && !session.listening()) {
         repeat_=false;

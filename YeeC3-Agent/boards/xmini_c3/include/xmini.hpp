@@ -27,5 +27,10 @@ bool codec_suspend();
 bool capture(yee::Pcm& samples);
 bool play(yee::Pcm& samples);
 void speaker(bool on);
+// Configured build-time value (shown even before the codec opens).
 float input_gain_db();
+// Last value the ES8311 driver actually reported, or -1 when unavailable.
+// A mismatch with input_gain_db() explains "it suddenly sounds quieter".
+float input_gain_actual_db();
+bool input_gain_ok();
 }  // namespace xmini

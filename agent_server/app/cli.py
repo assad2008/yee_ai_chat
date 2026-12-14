@@ -5,6 +5,7 @@ Examples::
     python -m app.cli list-users
     python -m app.cli create-admin --username admin
     python -m app.cli reset-password --username admin
+    python -m app.cli preflight
 
 The web first-run form and ``ADMIN_USERNAME``/``ADMIN_PASSWORD`` cover most
 cases; this CLI is the recovery path when the password is lost.
@@ -14,6 +15,7 @@ from __future__ import annotations
 import argparse
 import getpass
 import sys
+from pathlib import Path
 
 from .core.admin_auth import AdminAuthError, AdminStore
 from .core.settings import Settings
@@ -94,6 +96,20 @@ def _cmd_reset(args: argparse.Namespace, store: AdminStore) -> int:
     return 0
 
 
+def _cmd_preflight() -> int:
+    """Run the same static checks the service performs before startup."""
+    from .core.preflight import find_compile_errors, find_conflict_markers
+
+    root = Path(__file__).resolve().parent
+    issues = find_conflict_markers(root) + find_compile_errors(root)
+    if not issues:
+        print("preflight ok: no merge markers, all modules compile")
+        return 0
+    for issue in issues:
+        print(issue, file=sys.stderr)
+    return 1
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="python -m app.cli",
@@ -102,6 +118,7 @@ def main(argv: list[str] | None = None) -> int:
     sub = parser.add_subparsers(dest="command", required=True)
 
     sub.add_parser("list-users", help="列出管理员账号")
+    sub.add_parser("preflight", help="启动前检查合并标记与语法")
 
     create = sub.add_parser("create-admin", help="创建管理员账号")
     create.add_argument("--username", required=True)
@@ -123,6 +140,8 @@ def main(argv: list[str] | None = None) -> int:
     )
 
     args = parser.parse_args(argv)
+    if args.command == "preflight":
+        return _cmd_preflight()
     store = _store()
     if args.command == "list-users":
         return _cmd_list(store)

@@ -19,7 +19,10 @@ struct Screen {
     Failure error=Failure::None;
     Check check=Check::Untested;
     bool configured=false;
-    std::string_view primary,secondary,caption;
+    // The board committed the utterance and is waiting for the server text.
+    // Kept separate from "thinking" so the screen matches the microphone.
+    bool recognizing=false;
+    std::string_view primary,secondary,caption,notice;
 };
 View choose_view(const Diagnostics& d,bool online,bool device);
 void render(Frame& out,const Screen& screen);
