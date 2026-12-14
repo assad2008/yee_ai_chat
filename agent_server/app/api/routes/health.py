@@ -69,6 +69,7 @@ async def healthz(
     return {
         # 存储 ping 失败即视为实例不健康，供探针据此摘除流量。
         "ok": store.ping(),
+        "version": SERVICE_VERSION,
         "configured": settings.configured(),
         "mock_pipeline": settings.mock_pipeline,
         "nls_configured": settings.nls_configured(),

@@ -149,6 +149,7 @@ static esp_err_t status(httpd_req_t* r) {
     str("ip",editable.load()?"192.168.4.1":addr);
     const auto* app=esp_app_get_description();
     str("version",app->version);
+    str("agent_version",s.version);
     str("idf",app->idf_ver);
     uint32_t flash=0;
     if (esp_flash_get_physical_size(nullptr,&flash)==ESP_OK) num("flash",flash);

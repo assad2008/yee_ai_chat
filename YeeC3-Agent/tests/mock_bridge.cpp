@@ -71,7 +71,7 @@ int main(int argc, char** argv) {
             std::string json(std::istreambuf_iterator<char>{src},{});
             if (!parse_check(p,i==1,200,json.data(),json.size())) return 8;
         }
-        return p.result==Check::Mock && p.authenticated && p.idle_s==5 ? 0:9;
+        return p.result==Check::Mock && p.authenticated && p.idle_s==5 && p.version[0] ? 0:9;
     }
     if (std::string(argv[1])=="make" || std::string(argv[1])=="make-v2") {
         std::ofstream file(argv[2],std::ios::binary);

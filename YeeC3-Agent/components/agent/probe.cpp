@@ -1,6 +1,7 @@
 #include "probe.hpp"
 #include "cJSON.h"
 #include <atomic>
+#include <cstring>
 #include <memory>
 namespace yee {
 namespace {
@@ -31,6 +32,19 @@ bool parse_check(Probe& out,bool device,int status,const char* body,size_t lengt
     while (end<body+length && (*end==' ' || *end=='\r' || *end=='\n' || *end=='\t')) ++end;
     if (end!=body+length) return false;
     auto field=[&](const char* key){return cJSON_GetObjectItemCaseSensitive(root.get(),key);};
+    // Version is optional for compatibility with older servers. Keep the last
+    // valid value when a response omits it (for example a heartbeat).
+    const auto* version=field("version");
+    if (cJSON_IsString(version) && version->valuestring) {
+        const char* value=version->valuestring;
+        const size_t n=std::strlen(value);
+        bool valid=n>0 && n<sizeof(out.version);
+        for (size_t i=0;valid && i<n;++i) {
+            const unsigned char c=static_cast<unsigned char>(value[i]);
+            if (c<0x20 || c>0x7e) valid=false;
+        }
+        if (valid) std::memcpy(out.version,value,n+1);
+    }
     if (!device) {
         if (!cJSON_IsBool(field("ok")) || !cJSON_IsBool(field("mock_pipeline"))) return false;
         if (!cJSON_IsTrue(field("ok"))) { out.result=Check::Storage; return false; }

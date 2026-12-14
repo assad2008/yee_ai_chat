@@ -875,6 +875,7 @@ C 阶段先只做高收益部分，不引入全双工语音插话：
 - **取消与状态。** 分片消息中打断后丢弃旧消息直至 FIN；显式 `turn_id` 的过期取消只幂等确认，不再取消最新一轮；`finalizing` 让设备显示“识别中”并停传；空闲超时按握手协商；每轮播放峰值独立。
 - **首音。** 纯闲聊（S0，且不含实时、计算、日期、搜索词）向模型传空工具列表以启用分句早播，工具依赖、上下文追问和受限轮次保持原路径；全文与流式共用服务端节拍器，流式 PCM 队列按可播放毫秒限长。
 - **传输与诊断。** 所有 WebSocket 写入受 `WS_SEND_TIMEOUT_S` 约束；新协议上行按帧校验 640 B 与 CRC，异常帧计数；`VOICE_TRACE` 增加 `outcome`、早播原因、工具数量、异常帧和设备回执时间。`/healthz` 增加 `devices.talking`；设备状态补充采音丢帧/时延、空档、增益回读与 `playback.report`。
+- **版本显示。** `GET /healthz` 与 `POST /device` 返回服务端 `version`，固件管理页的状态卡片可直接显示远程 AgentServer 版本。
 - **新增配置。** `TTS_REPLY_QUEUE_MS`、`TTS_REPLY_CLAUSE_LIMIT`、`TTS_STALL_TIMEOUT_S`、`WS_SEND_TIMEOUT_S`，默认值见 `.env.example`。
 - **升级核对。** 启动前执行 `python -m app.cli preflight`；`GET /` 返回的 `version` 应为 `1.10.0`，`GET /healthz` 正常。真机门槛（100 轮首音、接话、增益对照、24 小时）仍按[通信稳定性与采音分析](../docs/ESP32-C3语音聊天通信稳定性与采音清晰度分析.md)第八节执行。
 

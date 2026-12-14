@@ -22,6 +22,7 @@ from ...core.devices import (
 )
 from ...core.runtime_settings import VOICES, VOICE_IDS, RuntimeSettingsError
 from ...core.settings import Settings
+from ...core.version import SERVICE_VERSION
 from ...services.tts import TTSError
 from ..dependencies import get_settings, require_device_http
 
@@ -68,6 +69,7 @@ async def device_compat(
     # token/token_enable 等是旧固件要求的占位字段，真实鉴权依赖设备令牌。
     return {
         "app_id": "wss-agent",
+        "version": SERVICE_VERSION,
         "heartbeat": device is not None,
         "mock_pipeline": effective.mock_pipeline,
         "token": "wss-token",

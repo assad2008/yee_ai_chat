@@ -360,14 +360,16 @@ static void probe_test() {
     CHECK(!parse(false,200,"{}") && p.result==Check::Format);
     CHECK(!parse(false,200,R"({"ok":false,"mock_pipeline":true})") && p.result==Check::Storage);
     CHECK(!parse(false,302,"") && p.result==Check::Http);
-    CHECK(parse(false,200,R"({"ok":true,"mock_pipeline":false,"idle_timeout_s":33})"));
+    CHECK(parse(false,200,R"({"ok":true,"mock_pipeline":false,"idle_timeout_s":33,"version":"1.10.0"})"));
     CHECK(p.idle_s==33 && !p.authenticated);
+    CHECK(std::strcmp(p.version,"1.10.0")==0);
     CHECK(!parse(true,401,"{}") && p.result==Check::Auth);
     CHECK(!parse(true,200,"{}junk") && p.result==Check::Format);
     CHECK(parse(true,200,R"({"configured":false,"nls_configured":false,"llm_configured":true})"));
     CHECK(p.result==Check::Unconfigured && !p.nls && p.llm);
     CHECK(parse(true,200,R"({"configured":true,"nls_configured":true,"llm_configured":true})"));
     CHECK(p.result==Check::Ready);
+    CHECK(std::strcmp(p.version,"1.10.0")==0); // /device may omit version
 }
 int main() {
     queue_test();

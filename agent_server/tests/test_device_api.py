@@ -3,6 +3,7 @@ from __future__ import annotations
 from fastapi.testclient import TestClient
 
 from app.core.settings import Settings
+from app.core.version import SERVICE_VERSION
 from app.main import create_app
 
 
@@ -48,6 +49,19 @@ def test_device_agent_config_requires_token(tmp_path) -> None:
         assert "【通用版 · 小艾】" in body["system_prompt"]
         assert isinstance(body["speech_rate"], int)
         assert isinstance(body["volume"], int)
+
+
+def test_health_and_device_report_service_version(tmp_path) -> None:
+    app = create_app(
+        make_settings(tmp_path, require_device_token=False)
+    )
+    with TestClient(app) as client:
+        health = client.get("/healthz")
+        assert health.status_code == 200
+        assert health.json()["version"] == SERVICE_VERSION
+        device = client.post("/device")
+        assert device.status_code == 200
+        assert device.json()["version"] == SERVICE_VERSION
 
 
 def test_device_agent_config_reflects_admin_settings(tmp_path) -> None:

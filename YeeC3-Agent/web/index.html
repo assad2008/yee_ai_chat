@@ -27,7 +27,7 @@ header{justify-content:space-between;padding-bottom:22px;border-bottom:1px solid
 nav{display:grid;gap:6px;align-content:start}nav button{background:transparent;border-color:transparent;text-align:left;color:#526977;padding:12px 16px}
 nav button[aria-current=page]{background:#d8eee9;color:#005d54}nav b{font:600 12px monospace;margin-right:13px;opacity:.7}
 main{min-width:0}.spread{justify-content:space-between}.card,.tiles,#message{margin-top:18px}.tiles{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px}
-.tile{padding:18px 20px;background:white;border:1px solid var(--line);border-radius:15px}.tile strong{display:block;font-size:20px;margin:7px 0;overflow-wrap:anywhere}
+.tile{padding:18px 20px;background:white;border:1px solid var(--line);border-radius:15px}.tile small{display:block}.tile strong{display:block;font-size:20px;margin:7px 0;overflow-wrap:anywhere}
 .tile:first-child{background:#103e40;color:white;border-color:transparent}.tile:first-child small{color:#c1e4df}
 .tag{font-size:13px;padding:5px 11px;background:#d8eee9;color:var(--teal);border-radius:20px}.warn{color:#984715;background:#fff0df}
 .grid,dl{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:18px}.grid{margin-top:21px}.all{grid-column:1/-1}
@@ -62,7 +62,7 @@ dt{flex-shrink:0}dd{overflow-wrap:anywhere;text-align:right;font-size:14px;font-
 <div class="tiles">
 <div class="tile"><small>Xmini-C3 · 语音助手</small><strong id="phase"></strong><small id="audio"></small></div>
 <div class="tile"><small>Wi-Fi</small><strong id="wifi"></strong><small id="signal"></small></div>
-<div class="tile"><small>AgentServer</small><strong id="agent"></strong><small id="last"></small></div>
+<div class="tile"><small>AgentServer</small><strong id="agent"></strong><small id="agentVersion"></small><small id="last"></small></div>
 </div>
 <div class="card"><div class="row spread"><h2>硬件与系统</h2><button id="refresh">刷新状态</button></div><dl id="hardware"></dl></div>
 <div class="card"><h2>对话诊断</h2><dl id="metrics"></dl><p>首帧与首播均从收到识别字幕开始计时。</p></div>
@@ -172,7 +172,8 @@ function render(s,initial){
  text('audio',s.audio?'音频已就绪 · 音量 '+s.volume:'音频未就绪');
  text('wifi',s.online?s.ssid:'未联网');text('signal',s.online?s.rssi+' dBm · '+s.ip:s.ip||'请检查路由器');
  const check=s.service?(checks[s.check]||'尚未检测'):'尚未配置';
- text('agent',check); text('last',s.heartbeat?'上次报到 '+s.checked_ago+' 秒前':s.service?'未确认设备心跳':'请设置连接');
+ text('agent',check); text('agentVersion',s.service?'服务端版本 '+(s.agent_version||'—'):'');
+ text('last',s.heartbeat?'上次报到 '+s.checked_ago+' 秒前':s.service?'未确认设备心跳':'请设置连接');
  text('report',check+(s.http?' · HTTP '+s.http:'')+(s.device_ok?' · 语音'+(s.nls?'已配置':'未配置')+' · 模型'+(s.llm?'已配置':'未配置'):''));
  $('report').className=s.check==='ready'?'':'bad';
  rows('hardware',[['设备型号',s.board],['固件版本',s.version],['处理器','ESP32-C3 · '+s.cores+' 核'],['芯片修订版',Math.floor(s.revision/100)+'.'+s.revision%100],

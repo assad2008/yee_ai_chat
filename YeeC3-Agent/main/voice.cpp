@@ -8,6 +8,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include <ctime>
+#include <cstring>
 
 namespace yee {
 namespace {
@@ -177,7 +178,13 @@ void network_worker(void*) {
             Probe result;
             if (!online()) result.result=Check::Offline;
             else if (!clock_ready()) result.result=Check::Clock;
-            else result=check_service(uri,token,pulse);
+            else {
+                result=check_service(uri,token,pulse);
+                // Heartbeat requests skip /healthz; keep the last version if
+                // an older server does not include it in /device.
+                if (pulse && !result.version[0])
+                    std::memcpy(result.version,probe.version,sizeof(result.version));
+            }
             Lock lock(link.mutex);
             checked_at=now_ms();
             if (pulse) result.idle_s=probe.idle_s;

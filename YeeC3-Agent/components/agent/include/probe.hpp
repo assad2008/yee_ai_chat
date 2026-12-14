@@ -12,6 +12,8 @@ struct Probe {
     bool mock=false, nls=false, llm=false, authenticated=false;
     uint32_t idle_s=0;
     bool heartbeat=false;
+    // Last valid AgentServer version reported by /healthz or /device.
+    char version[32]{};
     bool usable() const { return result==Check::Ready || result==Check::Mock; }
 };
 // 'device' selects POST /device after a successful GET /healthz.

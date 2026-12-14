@@ -229,6 +229,8 @@ idf.py -DYEE_INPUT_GAIN_DB=24 build
 
 [设备管理页](web/index.html)先向 [板端 HTTP 接口](components/admin/routes.cpp) 发起 `POST /api/login`，仅登录请求使用 `X-Yee-User` 和 `X-Yee-Pass`。后续请求用 `X-Yee-Session` 传递登录响应中的 `session`。首次配网时，页面通过 `GET /api/portal` 探测配网模式，并可在热点内免登录读取状态、扫描网络和保存 Wi-Fi；其余接口仍需会话。设备不保存对话录音，服务端可能保存识别文本和回答。
 
+设备状态页的 AgentServer 卡片显示 `GET /api/status` 的 `agent_version`，值来自最近一次 `/healthz` 或 `/device` 探测返回的 `version`；旧版服务端未提供该字段时显示“—”。
+
 | 接口 | 用途 |
 |---|---|
 | `GET /api/portal` | 探测首次配网模式；没有已保存配置且处于配网热点时返回 200，否则返回 403 |
