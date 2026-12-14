@@ -82,10 +82,54 @@ def test_r1_normal_sentence_ends_well_before_old_ceiling() -> None:
     vad = AdaptiveVAD(Settings())
     events = feed(vad, tone_frames(1000) + silence_frames(600))
     end = next(event for event in events if event.event == "end")
-    assert end.silence_ms == 400
+    assert end.silence_ms == 300
     assert end.voiced_ms == 1000
-    # 1 s speech + 0.4 s endpoint, nowhere near the 15 s cap.
+    # 1 s speech + 0.3 s endpoint, nowhere near the 15 s cap.
     assert len(end.utterance or b"") <= 16000 * 2 * 2
+
+
+def test_tail_timing_with_partial_transcripts() -> None:
+    for text, delay, reason in [
+        ("你好。", 220, "short_word"),
+        ("今天天气怎么样", 300, "silence"),
+        ("我想", 760, "silence_slow"),
+        ("你好，", 760, "silence_slow"),
+    ]:
+        vad = AdaptiveVAD(Settings())
+        feed(vad, tone_frames(400))
+        vad.note_text(text)
+        assert feed(vad, silence_frames(delay - 20)) == []
+        end = vad.process(bytes(FRAME_SAMPLES * 2))
+        assert (end.event, end.silence_ms, end.reason) == ("end", delay, reason)
+
+
+def test_stale_or_disabled_text_uses_acoustic_endpoint() -> None:
+    for text in ("你好", "我想"):
+        for assist in (False, True):
+            vad = AdaptiveVAD(Settings(vad_text_assist=assist))
+            feed(vad, tone_frames(400))
+            vad.note_text(text)
+            if assist:
+                feed(vad, tone_frames(320))
+            end, = feed(vad, silence_frames(300))
+            assert (end.reason, end.silence_ms) == ("silence", 300)
+
+
+def test_isolated_loud_click_does_not_restart_tail() -> None:
+    vad = AdaptiveVAD(Settings())
+    feed(vad, tone_frames(400))
+    end, = feed(vad, silence_frames(180) + tone_frames(20) + silence_frames(100))
+    assert (end.voiced_ms, end.silence_ms) == (400, 300)
+
+
+def test_resume_at_boundary_keeps_both_frames_even_with_late_partial() -> None:
+    vad = AdaptiveVAD(Settings())
+    feed(vad, tone_frames(400) + silence_frames(280))
+    vad.note_text("你好")
+    assert feed(vad, tone_frames(40)) == []
+    vad.note_text("你好小艾")
+    end, = feed(vad, silence_frames(300))
+    assert (end.voiced_ms, end.silence_ms) == (440, 300)
 
 
 def test_forced_cut_is_marked_and_keeps_the_voiced_tail() -> None:

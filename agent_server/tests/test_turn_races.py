@@ -186,6 +186,34 @@ def install_ws(monkeypatch, ws) -> None:
     monkeypatch.setattr(asr_module.websockets, "connect", connect)
 
 
+def test_old_stream_partial_cannot_change_new_turn_endpoint() -> None:
+    class Stream:
+        on_partial = None
+
+        async def start(self):
+            pass
+
+    class StreamingASR(FixedASR):
+        def new_stream(self, _settings):
+            return Stream()
+
+    async def run() -> None:
+        session = make_session(StreamingASR(), SlowCloseTTS(0))
+        await session._open_asr_stream()
+        old = session._asr_stream
+        await session._open_asr_stream()
+        for _ in range(15):
+            session.vad.process(tone_frame())
+        session._asr_stream.on_partial("你好", False)
+        old.on_partial("我想", True)
+        for _ in range(11):
+            result = session.vad.process(silence_frame())
+        assert (result.event, result.reason) == ("end", "short_word")
+        await session.cancel_tasks()
+
+    asyncio.run(run())
+
+
 def test_r4_sender_failure_does_not_hang_queue_join(monkeypatch) -> None:
     class FailingWS(HandshakeWS):
         async def send(self, data) -> None:

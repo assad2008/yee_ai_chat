@@ -1413,12 +1413,19 @@ class ConnectionSession:
         if stream is None:
             return
         if hasattr(stream, "on_partial"):
-            stream.on_partial = self._on_asr_partial
+            # Late results from a committed or cancelled stream must not
+            # change the endpoint of the next listening turn.
+            def on_partial(text: str, sentence_end: bool) -> None:
+                if self._asr_stream is stream:
+                    self.vad.note_text(text, sentence_end)
+
+            stream.on_partial = on_partial
         self._asr_stream = stream
         self._asr_open_started = time.monotonic()
         self._asr_ready_at = 0.0
         self._asr_start = asyncio.create_task(self._warm_asr(stream))
 
+<<<<<<< Updated upstream
     def _on_asr_partial(self, text: str, sentence_end: bool) -> None:
         """Feed partial transcripts back to the VAD as text evidence.
 
@@ -1430,6 +1437,8 @@ class ConnectionSession:
         except AttributeError:
             pass
 
+=======
+>>>>>>> Stashed changes
     async def _drop_asr_stream(self) -> None:
         """Release the current ASR stream without blocking the audio path.
 

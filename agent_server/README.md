@@ -700,15 +700,15 @@ OTA 包：`build/beken_genie/bk7258/encrypt/app_pack.rbl`。
 | `AGENT_STAGE` | `stage-general` | 角色模板（六选一），护栏由服务端组合 |
 | `VAD_PROVIDER` | `adaptive` | `adaptive` = 去直流、底噪自适应、有效人声毫秒与短词收尾；`energy` = 旧均方阈值，用于回退 |
 | `VAD_ENERGY_THRESHOLD` | 450 | 仅 `energy` 模式使用：未去直流的均方阈值，嘈杂环境调高 |
-| `VAD_END_MS` | 400 | 普通句连续静音达到该时长后断句；旧 `energy` 模式可按回退配置设为 480 |
-| `VAD_SHORT_END_MS` | 300 | “嗯、好、停、继续”等稳定短词的收尾静音；需文字证据 |
+| `VAD_END_MS` | 300 | 普通句连续静音达到该时长后断句；旧 `energy` 模式可按回退配置设为 480 |
+| `VAD_SHORT_END_MS` | 220 | “嗯、好、停、继续”等稳定短词的收尾静音；需文字证据 |
 | `VAD_SLOW_END_MS` | 760 | 未完句保护上限，超时仍强制收尾；可在 650～900 间标定 |
 | `VAD_MIN_SPEECH_MS` | 160 | 有效人声累计下限；低于该值按噪声拒绝，不再用帧数当毫秒 |
 | `VAD_PREROLL_MS` | 300 | 起音前环形预录，避免漏掉第一个音节 |
 | `VAD_TEXT_ASSIST` | 1 | 用云端中间文字辅助短词/未完句判断；无文字时仍按声学收尾 |
 | `VAD_STALL_TIMEOUT_S` | 2.0 | 说话中上行中断超过该时长就强制收尾，避免把丢包当成无限静音 |
 | `VAD_STATIONARY_REJECT_MS` | 3000 | 已起音的持续稳定电平（后启动的风扇/机器）超过该时长按噪声拒绝；0 关闭 |
-| `NLS_ASR_INTERMEDIATE` | 0 | 请求 NLS 中间识别结果；先旁路观察事件及时性，再决定是否开启 |
+| `NLS_ASR_INTERMEDIATE` | 1 | 请求 NLS 中间识别结果，供短词加速和未完句保护使用。最终转写仍以正式识别结果为准 |
 | `ASR_DRAIN_TIMEOUT_MS` | 300 | 断句后等待实时识别发送队列排空的上限 |
 | `ASR_FINAL_TIMEOUT_MS` | 800 | 发送 `StopTranscription` 后等待最终句的上限 |
 | `ASR_FALLBACK_TIMEOUT_S` | 1.8 | 实时识别失败后单次 REST 回退的总预算 |
@@ -739,15 +739,15 @@ OTA 包：`build/beken_genie/bk7258/encrypt/app_pack.rbl`。
 
 此版本兼容 YeeC3-Agent 0.2.0、0.3.0 与 0.3.1：0.3.0 起协商 `turn_v1/text_delta_v1/cancel_v1`，启用首句开播和同连接取消；0.3.1 增加核心 C 的接话恢复和诊断；0.2.0 自动走完整文本与断线打断。板端 0.2.0 的 2 帧起播、下行丢帧保护、关闭 Wi-Fi modem sleep 会进一步减少首音和设备侧抖动。
 
-- **自适应断句（阶段 A）。** `VAD_PROVIDER=adaptive` 时，每帧先去除直流再计算 RMS、峰值和削波；用冷启动 300 ms 与近 3 秒低分位数估计环境底噪，起音阈值高于保持阈值。持续风扇、白噪声或直流偏移不会再被当成 15 秒长句。预录扩大到 300 ms，有效发声按毫秒累计，120 ms 的敲击会被拒绝，180 ms 的“嗯/好”可以提交。普通句静音 400 ms 收尾，明确短词 300 ms，未完句保护 760 ms；保护到期仍会收尾。管理后台「提示词与工具 → 断句与收尾」可调全局值，设备 API 支持单设备覆盖，均从下一轮聆听生效。`VAD_PROVIDER=energy` 保留旧均方阈值语义，可单独回退。可选安装 `webrtcvad` 增加人声证据；未安装时自动降级为能量+底噪，`/healthz` 的 `voice.vad_webrtcvad` 会显示 `false`。
-- **实时识别。** `NLS_ASR_STREAMING=1` 时，说话期间把 20 ms 音频持续送入 NLS `SpeechTranscriber`；本地 VAD 仍负责起音、打断和断句。断句后只发送 `StopTranscription` 并等待最终句（实测约 180–250 ms），不再把整段录音重新上传（约 450–500 ms）。`NLS_ASR_SILENCE_MS=1000` 防止识别服务在句中短停时提前切句；实际断句仍由本地 VAD 决定。断句后发送队列排空最多等 300 ms、最终句最多等 800 ms，发送任务已退出时不会卡在 `queue.join()`；失败自动回退一次 REST 识别（1.8 秒预算）。`NLS_ASR_INTERMEDIATE=1` 时可用中间文字辅助短词和未完句判断，默认关闭。
+- **自适应断句（阶段 A）。** `VAD_PROVIDER=adaptive` 时，每帧先去除直流再计算 RMS、峰值和削波；用冷启动 300 ms 与近 3 秒低分位数估计环境底噪，起音阈值高于保持阈值。持续风扇、白噪声或直流偏移不会再被当成 15 秒长句。预录扩大到 300 ms，有效发声按毫秒累计，120 ms 的敲击会被拒绝，180 ms 的“嗯/好”可以提交。普通句静音 300 ms 收尾，明确短词 220 ms，未完句保护 760 ms。停顿中孤立的单帧响声不会重新计时，连续两帧人声会恢复收音并保留这两帧。管理后台「提示词与工具 → 断句与收尾」可调全局值，设备 API 支持单设备覆盖，均从下一轮聆听生效。`VAD_PROVIDER=energy` 保留旧均方阈值语义，可单独回退。可选安装 `webrtcvad` 增加人声证据；未安装时自动降级为能量+底噪，`/healthz` 的 `voice.vad_webrtcvad` 会显示 `false`。
+- **实时识别。** `NLS_ASR_STREAMING=1` 时，说话期间把 20 ms 音频持续送入 NLS `SpeechTranscriber`；本地 VAD 仍负责起音、打断和断句。断句后只发送 `StopTranscription` 并等待最终句（实测约 180–250 ms），不再把整段录音重新上传（约 450–500 ms）。`NLS_ASR_SILENCE_MS=1000` 防止识别服务在句中短停时提前切句；实际断句仍由本地 VAD 决定。断句后发送队列排空最多等 300 ms、最终句最多等 800 ms，发送任务已退出时不会卡在 `queue.join()`；失败自动回退一次 REST 识别（1.8 秒预算）。默认开启 `NLS_ASR_INTERMEDIATE=1` 和 `VAD_TEXT_ASSIST=1`。中间结果到达后，如果又累计说了 300 ms 且没有新文字，旧结果不再参与断句。未收到可用文字时按普通句收尾，不额外等待。
 - **轮次隔离。** 断句提交后暂停接收旧板上传，残帧计入 `isolated_frames`，不会生成虚假第二轮。旧 TTS/ASR 关闭放到后台，新一句不必等旧连接清理完；播放结束立即重新开放上行。每轮携带自己的 `turn` 状态，旧回调只能释放自己的句柄。说话中上行突然中断超过 `VAD_STALL_TIMEOUT_S`（默认 2 秒）会标记 `interrupted` 并强制收尾，不会把网络丢包当作静音。若一个后启动的风扇等稳定噪声已经误起音，持续 `VAD_STATIONARY_REJECT_MS`（默认 3 秒）且电平波动很小时会按噪声拒绝，并把该电平学习为新底噪，避免反复触发。
 - **流式合成。** `NLS_TTS_STREAMING=1` 使用 `FlowingSpeechSynthesizer` WebSocket，首帧实测约 250 ms（REST 约 600 ms）。每轮回复建立一个连接，并在识别/模型等待期间完成握手；同一连接逐句复用。合成前会去掉模型输出中的 SSML/XML 标签，并跳过没有任何汉字、字母或数字的片段（纯引号、省略号、表情），避免 NLS 返回 `41020001 Please ensure input text is valid`；某个片段仍被判为文本非法时只跳过该片段，后续片段继续播放，字幕不受影响。发音人错误（`Engine return error code: 418`）和网络错误仍会结束本轮音频并保留字幕。流式与 REST 是启动时二选一，不会自动互切。
 - **短首句提示。** 服务端在每轮系统提示后临时追加“先用一句不超过 15 个字的话直接回应”，不写入历史。首句更短，标点更早到达，TTS 更早起播。实测首句前缀从约 500–700 ms 降到约 300–390 ms。
 - **发送水位。** 默认 `TTS_PREBUFFER_MS=200`、`TTS_BUFFER_LOW_MS=240`、`TTS_BURST_MS=80`、`TTS_SEND_TICK_MS=20`，设备队列通常不超过约 320 ms，为 Wi-Fi 突发留出余量。
-- **实测参考。** 本机同一段 2.82 s 语音：最后有效人声→服务器首帧 `est_end_to_send` 从约 1.71 s 降到约 1.29 s；设备收到首帧约 1.34 s。剩余主要为 VAD 收尾 400 ms、模型首句约 300–500 ms。继续压低静音阈值容易截断儿童说话；再要进一步加速应做推测式模型或本地模型，而不是压缩传输。
+- **历史实测（普通句使用 400 ms 收尾）。** 本机同一段 2.82 s 语音：最后有效人声→服务器首帧 `est_end_to_send` 从约 1.71 s 降到约 1.29 s；设备收到首帧约 1.34 s。剩余主要为 VAD 收尾 400 ms、模型首句约 300–500 ms。继续压低静音阈值容易截断儿童说话；再要进一步加速应做推测式模型或本地模型，而不是压缩传输。
 
-- 听到起音时预取语音服务令牌。自适应模式默认等待 400 ms 连续静音，发给识别服务的末尾静音保留 200 ms。句中停顿不裁剪；检测到“我想/然后”等未完句时保护到 760 ms。用户习惯慢速讲话时，可把 `VAD_END_MS` 调到 600 或把 `VAD_SLOW_END_MS` 调到 900。回退到 `VAD_PROVIDER=energy` 时，配置恢复旧均方语义。
+- 听到起音时预取语音服务令牌。自适应模式普通句默认等待 300 ms 连续静音。回退到整段识别时，保留末尾 200 ms 静音。句中停顿不裁剪；检测到“我想/然后”等未完句时保护到 760 ms。用户习惯慢速讲话时，可把 `VAD_END_MS` 调到 600 或把 `VAD_SLOW_END_MS` 调到 900。回退到 `VAD_PROVIDER=energy` 时，配置恢复旧均方语义。
 - 对话请求支持模型流式返回。遇到合适的标点先合成一段，模型继续生成后文。只在最终回答与预合成内容匹配时使用这段音频。工具参数和模型思考内容不会进入语音合成。若模型先输出过渡语再调用工具，丢弃的预合成片段也可能产生合成费用。
 - 现有板端需要在音频之前收到完整字幕，因此首帧仍等模型回答确认。语音合成接口返回原始 PCM 时按块下发，整轮只使用一个发送队列、连续序号和一个结束事件。返回 WAV 时等容器完整后解析。试听接口仍返回完整音频。
 - 语音识别、模型和合成客户端的空闲连接保留时间设为 60 秒。会话消息在后台按顺序写入 SQLite。
@@ -755,7 +755,7 @@ OTA 包：`build/beken_genie/bk7258/encrypt/app_pack.rbl`。
 **更新已有服务**
 
 1. 备份服务器的 `app/` 与配置。将本项目 `agent_server/app/` 的源码整体同步到对应目录，本次重点为 `services/asr.py`、`services/tts.py`、`services/pipeline.py`、`services/voice_stream.py`、`core/settings.py` 和 `api/routes/health.py`。保留线上 `.env`、`data/`、设备令牌和管理员数据。依赖清单未变，`websockets` 仍由 `uvicorn[standard]` 和 `requirements.txt` 提供。
-2. 已有环境变量优先于代码默认值。确认 `.env` 包含 `NLS_TTS_STREAMING=1`、`NLS_ASR_STREAMING=1`、`VAD_PROVIDER=adaptive`、`VAD_END_MS=400`、`VAD_SHORT_END_MS=300`、`VAD_SLOW_END_MS=760`、`VOICE_PREFETCH=1` 和上面的 `TTS_*` 水位。若网络或阿里云项目不支持流式接口，可单独设为 `NLS_TTS_STREAMING=0` 或 `NLS_ASR_STREAMING=0` 回退 REST。若希望快速日常问答，核对管理后台中该设备实际使用的模型和思考开关。无须关闭工具。
+2. 已有环境变量优先于代码默认值。确认 `.env` 包含 `NLS_TTS_STREAMING=1`、`NLS_ASR_STREAMING=1`、`VAD_PROVIDER=adaptive`、`VAD_END_MS=300`、`VAD_SHORT_END_MS=220`、`VAD_SLOW_END_MS=760`、`NLS_ASR_INTERMEDIATE=1`、`VAD_TEXT_ASSIST=1`、`VOICE_PREFETCH=1` 和上面的 `TTS_*` 水位。若网络或阿里云项目不支持流式接口，可单独设为 `NLS_TTS_STREAMING=0` 或 `NLS_ASR_STREAMING=0` 回退 REST。若希望快速日常问答，核对管理后台中该设备实际使用的模型和思考开关。无须关闭工具。
 3. 在无活跃会话时按已有部署方式重启。Docker Compose 执行 `docker compose up -d --build agent`。使用第 7 节 systemd 示例的服务执行 `sudo systemctl restart agent-server`。二者只选当前部署使用的一种。
 4. 查看 `GET /` 返回的 `version` 是否为 `1.9.0`，以及 `GET /healthz` 的 `voice.vad_provider`、`voice.vad_end_ms`、`voice.vad_short_end_ms`、`voice.vad_slow_end_ms`、`voice.prefetch`、`voice.tts_streaming`、`voice.asr_streaming`。开关都应为预期值。从设备重新开始会话，分别测试短问、停顿追问、长故事和天气工具。若流式接口异常，服务端日志会记录 `streaming ASR ...` 或 `TTS ...` 并自动回退；需要完整回退时恢复备份源码和原配置。
 
@@ -788,8 +788,8 @@ VOICE_TRACE timeline session=3ee2243c turn=1 first_uplink=0 vad_start=171 last_s
 | 字段 | 含义 |
 |---|---|
 | `speech_to_first_frame_ms` | **最后有效人声 → 服务器发出首个下行音频帧**；设备实际出声还要加网络、2 帧起播约 40 ms 和扬声器延迟 |
-| `vad_tail_ms` | 本地 VAD 断句等待，普通句默认 400 ms |
-| `vad_reason` | 断句原因：`silence` / `short_word` / `silence_slow` / `interrupted` / `max_duration` / `noise_rejected` |
+| `vad_tail_ms` | 本地 VAD 断句等待，普通句默认 300 ms |
+| `vad_reason` | 断句原因：`silence` / `short_word` / `asr_sentence_end` / `silence_slow` / `interrupted` / `max_duration` / `noise_rejected` |
 | `forced_cut` | 1 = 达到 15 秒上限的强制截断；此时 `speech_to_first_frame_ms=-1`，另看 `after_cut_to_first_frame_ms` |
 | `voiced_ms` | 本轮累计有效人声毫秒，不含预录静音和尾静音 |
 | `noise_floor_dbfs` / `speech_rms_dbfs` | 起音时的底噪估计和有效人声平均电平，便于现场校准增益 |

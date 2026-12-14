@@ -111,7 +111,6 @@ class AdaptiveVAD:
         self._buffer = bytearray()
         self._in_speech = False
         self._silence_frames = 0
-        self._speech_run = 0
         self._pending_voice: FrameStats | None = None
         self._pending_sequence: int | None = None
         self._voiced_frames = 0
@@ -126,6 +125,7 @@ class AdaptiveVAD:
         self._noise_at_start = self._noise.floor_dbfs
         self._last_voice_at = 0.0
         self._text = ""
+        self._text_voiced_frames = 0
         self._sentence_end = False
 
     # ------------------------------------------------------------------
@@ -260,11 +260,11 @@ class AdaptiveVAD:
         self._pre.clear()
         self._onset.clear()
         self._silence_frames = 0
-        self._speech_run = 1
         self._pending_voice = None
         self._pending_sequence = None
         self._last_voice_at = time.monotonic()
         self._text = ""
+        self._text_voiced_frames = 0
         self._sentence_end = False
 
     def _count_voiced(self, stats: FrameStats, sequence: int | None = None) -> None:
@@ -287,6 +287,7 @@ class AdaptiveVAD:
         self._buffer.extend(frame)
         hold_dbfs = self.hold_threshold_dbfs()
         voice = self._voice_hit(frame, stats, hold_dbfs)
+<<<<<<< Updated upstream
         confirmed = False
 
         if voice:
@@ -307,11 +308,19 @@ class AdaptiveVAD:
                     confirmed = True
         else:
             self._speech_run = 0
+=======
+        if not voice:
+            # An isolated click belongs to the elapsed pause, even if loud.
+            self._silence_frames += 1 + int(self._pending_voice is not None)
+>>>>>>> Stashed changes
             self._pending_voice = None
             self._pending_sequence = None
-            self._silence_frames += 1
-
-        if confirmed:
+        elif self._silence_frames and self._pending_voice is None:
+            # Wait one frame before resetting silence. A genuine resumption
+            # keeps both frames, even at the endpoint boundary.
+            self._pending_voice = stats
+            self._pending_sequence = sequence
+        else:
             if self._pending_voice is not None:
                 self._count_voiced(self._pending_voice, self._pending_sequence)
                 self._pending_voice = None
@@ -354,17 +363,28 @@ class AdaptiveVAD:
                 return self._finish(reason="max_duration", forced=True)
             return self._finish(reason="noise_rejected", reject=True)
 
+        # Defer endpointing while confirming a possible resumption, including
+        # when a new partial has just shortened the required silence.
+        if voice:
+            return VADResult()
+
         if voiced_ms < self._min_speech_ms and silence_ms >= self._settings.vad_end_ms:
             # A click/tone shorter than the effective-speech minimum must not
             # keep the detector in speech until the 15 s ceiling.
             # 无效语音且静音已达结束阈值：按噪声拒绝，避免咔哒声占满整个上限。
             return self._finish(reason="noise_rejected", reject=True)
 
+<<<<<<< Updated upstream
         # 端点判定交给纯函数，文本证据与各级静音时间窗都在其中处理。
+=======
+        # A partial such as "你好" may lag behind a longer question. Expire
+        # it by additional voiced audio, never by time spent pausing.
+        continued_ms = (self._voiced_frames - self._text_voiced_frames) * self._frame_ms
+>>>>>>> Stashed changes
         decision = decide_end(
             silence_ms=silence_ms,
             voiced_ms=voiced_ms,
-            text=self._text,
+            text=self._text if continued_ms < 300 else "",
             sentence_end=self._sentence_end,
             min_speech_ms=self._min_speech_ms,
             short_end_ms=self._settings.vad_short_end_ms,
@@ -432,7 +452,6 @@ class AdaptiveVAD:
         self._buffer = bytearray()
         self._in_speech = False
         self._silence_frames = 0
-        self._speech_run = 0
         self._pending_voice = None
         self._pending_sequence = None
         self._voiced_frames = 0
@@ -443,6 +462,7 @@ class AdaptiveVAD:
         self._last_voice_seq = -1
         self._last_voice_at = 0.0
         self._text = ""
+        self._text_voiced_frames = 0
         self._sentence_end = False
         self._pre.clear()
         self._onset.clear()
@@ -457,6 +477,7 @@ class AdaptiveVAD:
         value = (text or "").strip()
         if value:
             self._text = value
+            self._text_voiced_frames = self._voiced_frames
         if sentence_end:
             self._sentence_end = True
         elif value:

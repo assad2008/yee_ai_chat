@@ -112,7 +112,7 @@ class Settings:
     nls_asr_streaming: bool = True
     # Intermediate NLS results let the VAD consider short words and spoken
     # pauses, but the acoustic endpoint still owns the final decision.
-    nls_asr_intermediate: bool = False
+    nls_asr_intermediate: bool = True
     nls_asr_ws_url: str = ""
     # 传给 NLS 的 max_sentence_silence：连续静音 1000 ms 判定一句结束（限制 200~2000）。
     nls_asr_silence_ms: int = 1000
@@ -195,10 +195,10 @@ class Settings:
     # 旧版 energy 模式的均方能量阈值，按 16 kHz 单声道 PCM 的实测底噪调校。
     vad_energy_threshold: float = 450.0
     vad_start_ms: int = 160
-    vad_end_ms: int = 400
+    vad_end_ms: int = 300
     vad_min_speech_ms: int = 160
     vad_max_speech_ms: int = 15000
-    vad_short_end_ms: int = 300
+    vad_short_end_ms: int = 220
     vad_slow_end_ms: int = 760
     vad_preroll_ms: int = 300
     vad_onset_window_ms: int = 160
@@ -373,7 +373,7 @@ class Settings:
                 f"https://nls-gateway-{region}.aliyuncs.com/stream/v1/asr",
             ),
             nls_asr_streaming=_env_bool("NLS_ASR_STREAMING", True),
-            nls_asr_intermediate=_env_bool("NLS_ASR_INTERMEDIATE", False),
+            nls_asr_intermediate=_env_bool("NLS_ASR_INTERMEDIATE", True),
             nls_asr_ws_url=_env(
                 "NLS_ASR_WS_URL",
                 f"wss://nls-gateway-{region}.aliyuncs.com/ws/v1",
@@ -436,10 +436,10 @@ class Settings:
             vad_provider=_env("VAD_PROVIDER", "adaptive").lower(),
             vad_energy_threshold=_env_float("VAD_ENERGY_THRESHOLD", 450.0),
             vad_start_ms=_env_int("VAD_START_MS", 160),
-            vad_end_ms=_env_int("VAD_END_MS", 400),
+            vad_end_ms=_env_int("VAD_END_MS", 300),
             vad_min_speech_ms=_env_int("VAD_MIN_SPEECH_MS", 160),
             vad_max_speech_ms=_env_int("VAD_MAX_SPEECH_MS", 15000),
-            vad_short_end_ms=_env_int("VAD_SHORT_END_MS", 300),
+            vad_short_end_ms=_env_int("VAD_SHORT_END_MS", 220),
             vad_slow_end_ms=_env_int("VAD_SLOW_END_MS", 760),
             vad_preroll_ms=_env_int("VAD_PREROLL_MS", 300),
             vad_onset_window_ms=_env_int("VAD_ONSET_WINDOW_MS", 160),

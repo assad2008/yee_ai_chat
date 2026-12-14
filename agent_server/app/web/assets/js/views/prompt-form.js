@@ -58,8 +58,8 @@ export class PromptForm {
     )
       ? settings.vad_provider
       : 'adaptive';
-    this.vadEnd.value = String(settings.vad_end_ms ?? 400);
-    this.vadShortEnd.value = String(settings.vad_short_end_ms ?? 300);
+    this.vadEnd.value = String(settings.vad_end_ms ?? 300);
+    this.vadShortEnd.value = String(settings.vad_short_end_ms ?? 220);
     this.vadSlowEnd.value = String(settings.vad_slow_end_ms ?? 760);
     this.vadMinSpeech.value = String(settings.vad_min_speech_ms ?? 160);
     this.vadTextAssist.checked = Boolean(settings.vad_text_assist);

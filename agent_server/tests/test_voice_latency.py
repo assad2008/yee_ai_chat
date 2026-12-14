@@ -185,8 +185,7 @@ def test_http_tts_streams_before_eof_and_retries_invalid_token():
 
 
 def test_short_pause_and_vad_tail():
-    # Legacy energy mode keeps its 480 ms hangover even though the adaptive
-    # default is now 400 ms.
+    # Legacy energy mode respects an explicit 480 ms hangover.
     settings = Settings(vad_end_ms=480)
     vad = EnergyVAD(settings)
     tone = b"\x00\x20"*320
@@ -243,6 +242,7 @@ def test_streaming_asr_feeds_audio_and_returns_final(monkeypatch):
             name = body["header"]["name"]
             self.sent.append(name)
             if name == "StartTranscription":
+                assert body["payload"]["enable_intermediate_result"] is True
                 await self.incoming.put(json.dumps({
                     "header": {"name": "TranscriptionStarted", "status": 20000000}
                 }))
