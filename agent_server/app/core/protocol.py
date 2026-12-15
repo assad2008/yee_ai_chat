@@ -99,6 +99,12 @@ class HelloInfo:
     channels: int = 1
     frame_duration: int = FRAME_MS
     capabilities: tuple[str, ...] = ()
+    # control_v1 的运行时声明。旧固件没有该字段时保持空列表、未静音、
+    # revision 为 0，服务端不会向其下发控制动作。
+    control_features: tuple[str, ...] = ()
+    control_muted: bool = False
+    control_revision: int = 0
+    control_scene: str = "normal"
 
 
 def crc8(data: bytes, crc: int = CRC8_INIT) -> int:
@@ -176,6 +182,29 @@ def parse_hello(text: str) -> HelloInfo:
             value = str(item or "").strip()
             if value and value not in capabilities:
                 capabilities.append(value)
+    control = config.get("control") if isinstance(config, dict) else None
+    control_features: list[str] = []
+    control_muted = False
+    control_revision = 0
+    control_scene = "normal"
+    if isinstance(control, dict):
+        raw_features = control.get("features") or []
+        if isinstance(raw_features, (list, tuple)):
+            for item in raw_features[:32]:
+                value = str(item or "").strip()[:32]
+                if value and value not in control_features:
+                    control_features.append(value)
+        control_muted = control.get("muted") is True
+        raw_revision = control.get("revision")
+        if (
+            isinstance(raw_revision, int)
+            and not isinstance(raw_revision, bool)
+            and 0 <= raw_revision <= 0xFFFFFFFF
+        ):
+            control_revision = raw_revision
+        raw_scene = control.get("scene")
+        if raw_scene in {"normal", "quiet", "night", "eco", "sleep", "study", "story"}:
+            control_scene = raw_scene
     return HelloInfo(
         encoding=str(to_server.get("format", "pcm")).lower(),
         decoding=str(from_server.get("format", "pcm")).lower(),
@@ -183,6 +212,10 @@ def parse_hello(text: str) -> HelloInfo:
         channels=int(to_server.get("channels", 1)),
         frame_duration=int(to_server.get("frame_duration", FRAME_MS)),
         capabilities=tuple(capabilities),
+        control_features=tuple(control_features),
+        control_muted=control_muted,
+        control_revision=control_revision,
+        control_scene=control_scene,
     )
 
 
@@ -194,6 +227,18 @@ SERVER_CAPABILITIES: tuple[str, ...] = (
     "text_delta_v1",
     "cancel_v1",
     "playback_report_v1",
+    "control_v1",
+)
+
+# control_v1 的功能集合；双方取交集后，只有设备声明且服务端支持的能力可用。
+SERVER_CONTROL_FEATURES: tuple[str, ...] = (
+    "audio",
+    "display",
+    "status",
+    "scene_basic",
+    "led",
+    "weather_page",
+    "calendar_page",
 )
 
 
@@ -215,6 +260,29 @@ def hello_response(
         payload["send_greeting"] = bool(send_greeting)
     if idle_timeout_s is not None:
         payload["idle_timeout_s"] = int(idle_timeout_s)
+    return json.dumps(payload, ensure_ascii=False)
+
+
+def control_complete(
+    turn_id: int,
+    *,
+    request_id: str | None = None,
+    notice: str = "",
+    next_state: str = "listen",
+) -> str:
+    """Terminate a control turn that has no spoken reply.
+
+    中文说明：静音或切页回合不能下发 response.audio.done（固件只会在播放/缓冲
+    阶段接受），改用 control.complete 作为该回合唯一的结束事件。
+    """
+    payload: dict = {
+        "type": "control.complete",
+        "turn_id": int(turn_id),
+        "notice": str(notice or "")[:60],
+        "next": next_state if next_state in {"listen", "home"} else "listen",
+    }
+    if request_id:
+        payload["request_id"] = str(request_id)
     return json.dumps(payload, ensure_ascii=False)
 
 

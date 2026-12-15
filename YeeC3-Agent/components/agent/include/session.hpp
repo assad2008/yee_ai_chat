@@ -1,5 +1,6 @@
 #pragma once
 #include "wire_format.hpp"
+#include "control.hpp"
 #include <string>
 
 namespace yee {
@@ -24,6 +25,17 @@ struct PlaybackReport {
     uint32_t turn = 0, first_queue_ms = 0, first_play_ms = 0, done_ms = 0;
     uint32_t underruns = 0, gap_ms = 0, max_gap_ms = 0, drops = 0, low_water = 0;
 };
+struct HomeEvent {
+    ControlAction action = ControlAction::None;
+    ControlPage page = ControlPage::None;
+    ControlScene scene = ControlScene::Normal;
+    char city[24]{};
+    char text[40]{};
+    char updated[12]{};
+    char lunar[48]{};
+    int32_t temperature = 0;
+    bool has_temperature = false;
+};
 class Session {
 public:
     // All calls serialized by the owner. No socket or codec I/O in this class.
@@ -45,6 +57,7 @@ public:
     const std::string& question() const { return question_; }
     const std::string& reply() const { return reply_; }
     const std::string& notice() const { return notice_; }
+    bool notice_error() const { return notice_error_; }
     bool show_weather() const { return weather_; }
     const Stats& stats() const { return stats_; }
     uint32_t played_ms() const { return played_ms_; }
@@ -52,6 +65,12 @@ public:
     uint32_t tail_ms() const { return tail_ms_; }
     bool text_delta() const { return text_delta_v1_; }
     bool report_capable() const { return report_v1_; }
+    bool control_capable() const { return control_v1_; }
+    // Control commands parsed from agent.command wait here for the control
+    // executor. Socket callbacks never perform hardware I/O.
+    bool take_command(ControlCommand& out);
+    // show_page / sleep scene committed by control.complete(next=home).
+    bool take_home_event(HomeEvent& out);
 private:
     Result control(uint32_t now);
     static bool accept(void*, const Pcm&, uint16_t);
@@ -72,8 +91,23 @@ private:
     uint8_t opcode_ = 0;
     bool weather_ = false, expect_greeting_ = false;
     bool turn_v1_ = false, text_delta_v1_ = false, cancel_v1_ = false;
-    bool report_v1_ = false;
+    bool report_v1_ = false, control_v1_ = false, notice_error_ = false;
     bool cancel_pending_ = false;
+    ControlCommand commands_[4]{};
+    uint8_t cmd_head_ = 0, cmd_count_ = 0;
+    char control_request_id_[49]{};
+    uint32_t control_turn_id_ = 0;
+    ControlAction control_action_ = ControlAction::None;
+    ControlPage control_page_ = ControlPage::None;
+    ControlScene control_scene_ = ControlScene::Normal;
+    char control_city_[24]{};
+    char control_text_[40]{};
+    char control_updated_[12]{};
+    char control_lunar_[48]{};
+    int32_t control_temp_ = 0;
+    bool control_has_temp_ = false;
+    bool has_home_event_ = false;
+    HomeEvent home_event_{};
     // A fragmented message was in flight when the user cancelled. Its
     // remaining continuation frames must be discarded until FIN, otherwise a
     // half subtitle followed by its tail reports BAD PROTOCOL.

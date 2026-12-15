@@ -4,11 +4,20 @@
 #include "endpoint.hpp"
 #include "xmini.hpp"
 #include "wifi.hpp"
+#include "oled.hpp"
+#include "control.hpp"
+#include "preferences.hpp"
 #include "esp_log.h"
+#include "esp_app_desc.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
-#include <ctime>
+#include "freertos/queue.h"
+#include "freertos/semphr.h"
+#include <atomic>
+#include <cstdio>
 #include <cstring>
+#include <ctime>
+#include <mutex>
 
 namespace yee {
 namespace {
@@ -29,6 +38,390 @@ uint32_t press_at=0,audio_active_at=0;
 TaskHandle_t voice_task=nullptr,network_task=nullptr;
 void notify_voice() { if (voice_task) xTaskNotifyGive(voice_task); }
 void notify_network() { if (network_task) xTaskNotifyGive(network_task); }
+
+// ---------------------------------------------------------------------------
+// Runtime control state and worker. The control task is the only writer that
+// touches persistence/codec/OLED for commands; audio playback still gates the
+// PA from voice_io using a short locked snapshot.
+// ---------------------------------------------------------------------------
+constexpr size_t kControlJsonMax=764;
+constexpr uint32_t kHttpEpoch=0xFFFFFFFFu;
+struct QueuedControl { ControlCommand cmd; };
+struct ResultMessage { uint32_t epoch; char json[kControlJsonMax]; };
+QueueHandle_t control_queue=nullptr;
+QueueHandle_t result_queue=nullptr;
+SemaphoreHandle_t http_done=nullptr;
+std::mutex control_mutex;
+ControlState control_state;
+ControlDedupLog control_dedup;
+bool control_ready=false;
+std::atomic<bool> http_inflight{false};
+char http_result[kControlJsonMax]{};
+int http_status_code=500;
+std::mutex page_mutex;
+PageInfo pending_page;
+bool has_pending_page=false;
+ControlLedRgb last_led{};
+bool last_led_valid=false;
+
+int raw_percent(int raw) { return control_percent_from_raw(raw); }
+void fill_control_status(const ControlState& s,ControlStatus& out) {
+    out.ready=true;
+    out.muted=s.muted;
+    out.volume_raw=control_effective_volume_raw(s);
+    out.volume_percent=control_effective_volume_percent(s);
+    out.resume_percent=s.resume_raw>0?raw_percent(s.resume_raw):75;
+    if (s.muted) out.volume_percent=0;
+    out.brightness=control_effective_brightness(s);
+    out.manual_off=s.manual_off;
+    out.dimmed=s.dimmed;
+    out.dim_s=control_effective_dim_s(s);
+    out.off_s=control_effective_off_s(s);
+    out.captions=control_effective_captions(s);
+    out.scene=s.scene;
+    out.revision=s.revision;
+    out.dirty=s.dirty;
+    out.save_failed=s.save_failed;
+}
+bool audio_gate_now() {
+    std::lock_guard<std::mutex> lock(control_mutex);
+    if (!control_ready) return true;
+    return control_audio_gate_open(control_state);
+}
+void set_outcome_code(ControlOutcome& outcome,const char* code) {
+    std::snprintf(outcome.code,sizeof(outcome.code),"%s",code?code:"ok");
+}
+void set_outcome_persistence(ControlOutcome& outcome,const char* value) {
+    std::snprintf(outcome.persistence,sizeof(outcome.persistence),"%s",value?value:"none");
+}
+void apply_hardware_if_needed(const ControlState& old_state,const ControlState& new_state) {
+    const int old_raw=control_effective_volume_raw(old_state);
+    const int new_raw=control_effective_volume_raw(new_state);
+    const int old_bri=control_effective_brightness(old_state);
+    const int new_bri=control_effective_brightness(new_state);
+    const bool old_power=!old_state.manual_off;
+    const bool new_power=!new_state.manual_off;
+    if (old_raw!=new_raw) xmini::codec_set_output(new_raw);
+    if (old_bri!=new_bri || old_state.dimmed!=new_state.dimmed)
+        display_set_contrast(new_bri,new_state.dimmed);
+    if (old_power!=new_power) display_power(new_power);
+    notify_voice();
+    notify_screen();
+}
+void execute_control_command(const ControlCommand& cmd) {
+    const uint32_t now=now_ms();
+    ControlOutcome outcome{};
+    ControlState before{};
+    bool need_save=false,recordable=false,executed=false;
+    ControlPreferences save_payload{};
+    bool old_muted=false,new_muted=false,old_dimmed=false,new_dimmed=false;
+    bool old_power=true,new_power=true;
+    int old_raw=0,new_raw=0,old_bri=0,new_bri=0;
+    bool cancelled=false;
+    if (cmd.epoch!=kHttpEpoch) {
+        Lock lock(link.mutex);
+        cancelled=!link.call.active() || link.call.epoch()!=cmd.epoch ||
+            link.call.session.phase()!=Phase::Thinking ||
+            link.call.session.turn_id()!=cmd.turn_id;
+    }
+    {
+        std::lock_guard<std::mutex> lock(control_mutex);
+        if (cancelled) {
+            outcome=control_failure(control_state,cmd,"cancelled");
+        } else if (cmd.received_ms && uint32_t(now-cmd.received_ms)>cmd.ttl_ms) {
+            outcome=control_failure(control_state,cmd,"expired");
+        } else {
+            ControlOutcome cached{};
+            const auto dr=control_dedup_lookup(control_dedup,cmd,now,cached);
+            if (dr==ControlDedupResult::Replay) {
+                outcome=cached;
+            } else if (dr==ControlDedupResult::Conflict) {
+                outcome=control_failure(control_state,cmd,"duplicate_conflict");
+            } else {
+                recordable=executed=true;
+                before=control_state;
+                old_raw=control_effective_volume_raw(before);
+                old_bri=control_effective_brightness(before);
+                old_muted=before.muted;
+                old_power=!before.manual_off;
+                old_dimmed=before.dimmed;
+                if (cmd.valid && cmd.action==ControlAction::SetLed && !xmini::led_ready())
+                    outcome=control_failure(control_state,cmd,"unsupported");
+                else
+                    outcome=control_execute(control_state,cmd,now);
+                // Always force an LED frame for an explicit LED command, even
+                // when the logical state is already "unchanged" (e.g. off).
+                if (cmd.action==ControlAction::SetLed) last_led_valid=false;
+                if (outcome.needs_save && outcome.success) {
+                    need_save=true;
+                    save_payload=control_state.prefs;
+                    save_payload.saved_revision=control_state.dirty_revision
+                        ? control_state.dirty_revision:control_state.revision;
+                }
+            }
+        }
+    }
+    if (need_save) {
+        const bool ok=prefs_save(save_payload);
+        std::lock_guard<std::mutex> lock(control_mutex);
+        if (ok) {
+            const uint32_t captured=save_payload.saved_revision;
+            control_state.saved=save_payload;
+            control_state.prefs.saved_revision=captured;
+            if (control_state.dirty_revision==captured) {
+                control_state.dirty=false;
+                control_state.save_failed=false;
+            } else {
+                control_state.dirty_since=now_ms();
+            }
+            set_outcome_persistence(outcome,"saved");
+            outcome.success=true;
+            set_outcome_code(outcome,"ok");
+            outcome.needs_save=false;
+        } else {
+            control_state.save_failed=true;
+            outcome.success=false;
+            set_outcome_code(outcome,"storage_error");
+            set_outcome_persistence(outcome,"failed");
+            outcome.needs_save=false;
+        }
+    }
+    // Apply hardware changes and roll back the state on failure.
+    ControlState after{};
+    bool has_hw=false;
+    {
+        std::lock_guard<std::mutex> lock(control_mutex);
+        after=control_state;
+        new_raw=control_effective_volume_raw(after);
+        new_bri=control_effective_brightness(after);
+        new_muted=after.muted;
+        new_power=!after.manual_off;
+        new_dimmed=after.dimmed;
+        has_hw=executed && !need_save && (old_raw!=new_raw || old_muted!=new_muted ||
+            old_bri!=new_bri || old_power!=new_power || old_dimmed!=new_dimmed);
+    }
+    if (has_hw) {
+        bool ok=true;
+        if (old_raw!=new_raw || old_muted!=new_muted) ok=xmini::codec_set_output(new_raw);
+        if (ok && (old_bri!=new_bri || old_dimmed!=new_dimmed))
+            ok=display_set_contrast(new_bri,new_dimmed);
+        if (ok && old_power!=new_power) ok=display_power(new_power);
+        if (ok && new_muted) xmini::speaker(false);
+        if (!ok) {
+            {
+                std::lock_guard<std::mutex> lock(control_mutex);
+                control_state=before;
+                outcome=control_failure(control_state,cmd,"hardware_error");
+            }
+            // Best-effort restore of partially applied hardware.
+            xmini::codec_set_output(old_raw);
+            display_set_contrast(old_bri,old_dimmed);
+            display_power(old_power);
+        }
+        notify_voice();
+        notify_screen();
+    } else if (outcome.changed || outcome.page_scheduled || outcome.scene_scheduled) {
+        notify_screen();
+    }
+    // Fill network/system/summary readings for status queries.
+    if (cmd.action==ControlAction::GetStatus && outcome.success &&
+        (cmd.section==ControlSection::Network || cmd.section==ControlSection::System ||
+         cmd.section==ControlSection::Summary)) {
+        const int rssi=wifi_signal();
+        outcome.has_rssi=true;
+        outcome.rssi=rssi;
+        outcome.has_uptime=true;
+        outcome.uptime_s=now_ms()/1000;
+        if (cmd.section==ControlSection::Network) {
+            const char* level=rssi>=-60?"信号很好":rssi>=-75?"信号还可以":"信号较弱";
+            std::snprintf(outcome.summary,sizeof(outcome.summary),"目前 Wi-Fi %s。",level);
+        } else if (cmd.section==ControlSection::System) {
+            const auto* app=esp_app_get_description();
+            std::snprintf(outcome.summary,sizeof(outcome.summary),"固件版本 %s，已运行 %u 秒。",
+                          app?app->version:"unknown",unsigned(outcome.uptime_s));
+        } else {
+            if (outcome.muted) std::snprintf(outcome.summary,sizeof(outcome.summary),"设备运行正常，当前静音。");
+            else std::snprintf(outcome.summary,sizeof(outcome.summary),"设备运行正常。");
+        }
+    }
+    if (recordable) {
+        std::lock_guard<std::mutex> lock(control_mutex);
+        control_dedup_record(control_dedup,cmd,outcome,now);
+    }
+    const uint32_t elapsed=cmd.received_ms?uint32_t(now_ms()-cmd.received_ms):0;
+    const std::string json=control_format_result(cmd,outcome,elapsed);
+    if (cmd.epoch==kHttpEpoch) {
+        int status=200;
+        if (!outcome.success) {
+            if (!std::strcmp(outcome.code,"invalid_params") || !std::strcmp(outcome.code,"unsupported"))
+                status=400;
+            else if (!std::strcmp(outcome.code,"busy") || !std::strcmp(outcome.code,"revision_conflict") ||
+                     !std::strcmp(outcome.code,"stale_turn") || !std::strcmp(outcome.code,"expired") ||
+                     !std::strcmp(outcome.code,"duplicate_conflict"))
+                status=409;
+            else status=500;
+        }
+        {
+            std::lock_guard<std::mutex> lock(control_mutex);
+            std::snprintf(http_result,sizeof(http_result),"%s",json.c_str());
+            http_status_code=status;
+        }
+        if (http_done) xSemaphoreGive(http_done);
+    } else if (result_queue && json.size()<kControlJsonMax) {
+        ResultMessage msg{};
+        msg.epoch=cmd.epoch;
+        std::snprintf(msg.json,sizeof(msg.json),"%s",json.c_str());
+        xQueueSend(result_queue,&msg,0);
+        notify_network();
+    }
+}
+int control_session_phase_code() {
+    Lock lock(link.mutex);
+    const auto& call=link.call;
+    if (call.failure()!=Failure::None || call.session.phase()==Phase::Fault) return 4;
+    switch (call.session.phase()) {
+        case Phase::Listen: return 1;
+        case Phase::Thinking:
+        case Phase::Recognize:
+        case Phase::Cancel: return 2;
+        case Phase::Buffer:
+        case Phase::Play:
+        case Phase::Drain:
+        case Phase::Tail: return 3;
+        default: return 0;
+    }
+}
+void update_led_output() {
+    if (!xmini::led_ready()) return;
+    ControlState snapshot{};
+    {
+        std::lock_guard<std::mutex> lock(control_mutex);
+        if (!control_ready) return;
+        snapshot=control_state;
+    }
+    const int phase=control_session_phase_code();
+    const ControlLedRgb rgb=control_led_output(snapshot,now_ms(),phase);
+    if (last_led_valid && rgb.r==last_led.r && rgb.g==last_led.g && rgb.b==last_led.b) return;
+    if (rgb.r==0 && rgb.g==0 && rgb.b==0) xmini::led_off();
+    else xmini::led_set(rgb.r,rgb.g,rgb.b);
+    last_led=rgb;
+    last_led_valid=true;
+}
+void control_worker(void*) {
+    uint32_t next_save_attempt=0;
+    for (;;) {
+        QueuedControl item{};
+        const bool got=control_queue && xQueueReceive(control_queue,&item,pdMS_TO_TICKS(100))==pdTRUE;
+        if (got) execute_control_command(item.cmd);
+        const uint32_t now=now_ms();
+        ControlPreferences payload{};
+        bool due=false;
+        uint32_t captured=0;
+        bool conversation_busy=false;
+        {
+            Lock lock(link.mutex);
+            conversation_busy=link.call.busy();
+        }
+        if (!conversation_busy && now>=next_save_attempt) {
+            std::lock_guard<std::mutex> lock(control_mutex);
+            if (control_ready && control_should_commit(control_state,now,3000)) {
+                due=true;
+                payload=control_state.prefs;
+                captured=control_state.dirty_revision?control_state.dirty_revision:control_state.revision;
+                payload.saved_revision=captured;
+            }
+        }
+        if (due) {
+            const bool ok=prefs_save(payload);
+            {
+                std::lock_guard<std::mutex> lock(control_mutex);
+                if (ok) {
+                    control_state.saved=payload;
+                    control_state.prefs.saved_revision=captured;
+                    if (control_state.dirty_revision==captured) {
+                        control_state.dirty=false;
+                        control_state.save_failed=false;
+                    } else {
+                        control_state.dirty_since=now_ms();
+                    }
+                    next_save_attempt=0;
+                } else {
+                    control_state.save_failed=true;
+                    next_save_attempt=now_ms()+5000;
+                }
+            }
+        }
+        update_led_output();
+    }
+}
+void control_reset_for_connection() {
+    ControlState before{};
+    bool changed=false;
+    {
+        std::lock_guard<std::mutex> lock(control_mutex);
+        if (!control_ready) return;
+        before=control_state;
+        control_reset_session(control_state,now_ms());
+        control_dedup_clear(control_dedup);
+        changed=control_effective_volume_raw(before)!=control_effective_volume_raw(control_state) ||
+            control_effective_brightness(before)!=control_effective_brightness(control_state) ||
+            control_effective_captions(before)!=control_effective_captions(control_state);
+    }
+    ResultMessage dropped{};
+    while (result_queue && xQueueReceive(result_queue,&dropped,0)==pdTRUE) {}
+    if (changed) {
+        ControlState after{};
+        { std::lock_guard<std::mutex> lock(control_mutex); after=control_state; }
+        apply_hardware_if_needed(before,after);
+    }
+}
+bool hook_accept_command(void*,const ControlCommand& cmd) {
+    if (!control_queue) return false;
+    QueuedControl item{};
+    item.cmd=cmd;
+    return xQueueSend(control_queue,&item,0)==pdTRUE;
+}
+bool hook_take_result(void*,char* out,size_t cap,uint32_t* epoch) {
+    if (!result_queue) return false;
+    ResultMessage msg{};
+    if (xQueueReceive(result_queue,&msg,0)!=pdTRUE) return false;
+    const size_t length=std::strlen(msg.json);
+    if (!out || cap<=length) return false;
+    std::memcpy(out,msg.json,length+1);
+    if (epoch) *epoch=msg.epoch;
+    return true;
+}
+size_t hook_build_hello(void*,char* out,size_t cap) {
+    std::string hello;
+    {
+        std::lock_guard<std::mutex> lock(control_mutex);
+        uint32_t features=kControlFeatureWeatherPage|kControlFeatureCalendarPage;
+        if (xmini::led_ready()) features|=kControlFeatureLed;
+        hello=control_format_hello(control_state,features);
+    }
+    if (!out || cap<=hello.size()) return 0;
+    std::memcpy(out,hello.data(),hello.size());
+    out[hello.size()]=0;
+    return hello.size();
+}
+void hook_home(void*,const HomeEvent& event) {
+    if (event.action==ControlAction::ShowPage) {
+        std::lock_guard<std::mutex> lock(page_mutex);
+        pending_page=PageInfo{};
+        pending_page.page=event.page;
+        std::snprintf(pending_page.city,sizeof(pending_page.city),"%s",event.city);
+        std::snprintf(pending_page.text,sizeof(pending_page.text),"%s",event.text);
+        std::snprintf(pending_page.updated,sizeof(pending_page.updated),"%s",event.updated);
+        std::snprintf(pending_page.lunar,sizeof(pending_page.lunar),"%s",event.lunar);
+        pending_page.temperature=event.temperature;
+        pending_page.has_temperature=event.has_temperature;
+        has_pending_page=true;
+        notify_screen();
+    } else if (event.action==ControlAction::SetScene && event.scene==ControlScene::Sleep) {
+        notify_screen();
+    }
+}
+ControlHooks control_hooks{nullptr,hook_accept_command,hook_take_result,hook_home,hook_build_hello};
 
 bool clock_ready() {
     return uri.rfind("wss://",0)!=0 || std::time(nullptr)>=1700000000;
@@ -106,6 +499,7 @@ void voice_io(void*) {
 
         bool play,listen,tail;
         uint32_t epoch;
+        const bool gate=audio_gate_now();
         {
             Lock lock(link.mutex);
             auto& call=link.call;
@@ -115,11 +509,11 @@ void voice_io(void*) {
             tail=call.session.phase()==Phase::Tail;
             note_phase(call.session.phase());
             if (call.busy() || play || listen || tail) audio_active_at=now_ms();
-            if (sounding && !play && !tail) {
+            if (sounding && (!play || !tail || !gate)) {
                 xmini::speaker(false);
                 sounding=false;
             }
-            if (play && !sounding && audio_open) {
+            if (play && !sounding && audio_open && gate) {
                 xmini::speaker(true);
                 sounding=true;
             }
@@ -207,7 +601,12 @@ void network_worker(void*) {
             link.checking=heartbeat_busy=false;
         } else if (start) {
             apply_wifi_ps(WifiPs::None);
-            run_socket(link,uri,headers,online);
+            {
+                std::lock_guard<std::mutex> clock(control_mutex);
+                control_dedup_clear(control_dedup);
+            }
+            run_socket(link,uri,headers,online,&control_hooks);
+            control_reset_for_connection();
             set_voice_priority(false);
             Lock lock(link.mutex);
             const auto fault=link.call.failure();
@@ -248,7 +647,143 @@ void network_worker(void*) {
 }
 } // namespace
 
+int control_initialize(int legacy_volume_raw) {
+    if (!control_ready) {
+        ControlPreferences loaded{};
+        bool exists=false;
+        const bool ok=prefs_load(loaded,exists);
+        {
+            std::lock_guard<std::mutex> lock(control_mutex);
+            control_init(control_state,ok?&loaded:nullptr,legacy_volume_raw,now_ms());
+            control_dedup_clear(control_dedup);
+            control_ready=true;
+        }
+        if (!control_queue) control_queue=xQueueCreate(4,sizeof(QueuedControl));
+        if (!result_queue) result_queue=xQueueCreate(3,sizeof(ResultMessage));
+        if (!http_done) http_done=xSemaphoreCreateBinary();
+        if (control_queue) xTaskCreate(control_worker,"control",5120,nullptr,4,nullptr);
+        ESP_LOGI("control","initialized volume_raw=%d muted=%d saved=%d",
+                 control_effective_volume_raw(control_state),int(control_state.muted),
+                 int(ok && exists));
+    }
+    std::lock_guard<std::mutex> lock(control_mutex);
+    return control_effective_volume_raw(control_state);
+}
+
+void control_snapshot(ControlStatus& out) {
+    out=ControlStatus{};
+    std::lock_guard<std::mutex> lock(control_mutex);
+    if (!control_ready) {
+        out.brightness=50;
+        out.dim_s=60;
+        out.captions=true;
+        return;
+    }
+    fill_control_status(control_state,out);
+}
+
+bool control_http(const char* body,size_t length,char* out,size_t capacity,int* status) {
+    if (status) *status=400;
+    if (!body || !length || length>1024 || !out || capacity<2) return false;
+    if (!control_ready || !control_queue) {
+        if (status) *status=503;
+        return false;
+    }
+    // Reject control while provisioning/maintenance is active, and while a
+    // spoken conversation owns the audio/UI state.
+    if (portal_mode || maintaining) {
+        if (status) *status=409;
+        return false;
+    }
+    {
+        Lock lock(link.mutex);
+        if (link.call.busy()) {
+            if (status) *status=409;
+            return false;
+        }
+    }
+    if (http_inflight.exchange(true)) {
+        if (status) *status=409;
+        return false;
+    }
+    ControlCommand cmd{};
+    if (!parse_http_control_command(body,length,now_ms(),cmd)) {
+        http_inflight=false;
+        if (status) *status=400;
+        return false;
+    }
+    if (!control_queue || !http_done) {
+        http_inflight=false;
+        if (status) *status=503;
+        return false;
+    }
+    cmd.epoch=kHttpEpoch;
+    cmd.received_ms=now_ms();
+    xSemaphoreTake(http_done,0);
+    QueuedControl item{};
+    item.cmd=cmd;
+    if (xQueueSend(control_queue,&item,pdMS_TO_TICKS(100))!=pdTRUE) {
+        http_inflight=false;
+        if (status) *status=409;
+        return false;
+    }
+    if (xSemaphoreTake(http_done,pdMS_TO_TICKS(1300))!=pdTRUE) {
+        http_inflight=false;
+        if (status) *status=504;
+        return false;
+    }
+    int code=500;
+    {
+        std::lock_guard<std::mutex> lock(control_mutex);
+        const size_t len=std::strlen(http_result);
+        const size_t copy=len<capacity-1?len:capacity-1;
+        std::memcpy(out,http_result,copy);
+        out[copy]=0;
+        code=http_status_code;
+    }
+    http_inflight=false;
+    if (status) *status=code;
+    return true;
+}
+
+void control_user_wake() {
+    ControlState before{},after{};
+    bool changed=false;
+    {
+        std::lock_guard<std::mutex> lock(control_mutex);
+        if (!control_ready) return;
+        before=control_state;
+        if (control_state.manual_off) {
+            control_state.manual_off=false;
+            ++control_state.revision;
+            if (!control_state.revision) control_state.revision=1;
+            changed=true;
+        }
+        if (control_state.scene==ControlScene::Sleep) {
+            control_wake(control_state,now_ms());
+            changed=true;
+        }
+        after=control_state;
+    }
+    if (changed) apply_hardware_if_needed(before,after);
+}
+
+bool control_take_page_request(PageInfo& out) {
+    std::lock_guard<std::mutex> lock(page_mutex);
+    if (!has_pending_page) return false;
+    out=pending_page;
+    pending_page=PageInfo{};
+    has_pending_page=false;
+    return true;
+}
+
+void control_note_dimmed(bool dimmed) {
+    std::lock_guard<std::mutex> lock(control_mutex);
+    if (control_ready) control_state.dimmed=dimmed;
+}
+
 bool start_audio_workers(const Settings& cfg,bool sound) {
+    if (!control_ready) control_initialize(cfg.volume);
     if (!valid(cfg) || !endpoint(cfg.root,cfg.allow_http,uri)) return false;
     expect_greeting=cfg.expect_greeting;
     token=cfg.token;
@@ -358,6 +893,7 @@ void snapshot(VoiceDisplay& view) {
     // utterance was committed and upload has already stopped.
     view.recognizing=session.recognizing();
     view.notice=session.notice();
+    view.notice_error=session.notice_error();
     if (p==Phase::Thinking) view.caption=session.question();
     else if (p==Phase::Buffer || p==Phase::Play || p==Phase::Drain || p==Phase::Tail)
         view.caption=session.reply();

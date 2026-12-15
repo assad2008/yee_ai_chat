@@ -1,4 +1,5 @@
 #include "settings.hpp"
+#include "preferences.hpp"
 #include "nvs.h"
 #include <cstdlib>
 #include <cstdio>
@@ -31,6 +32,10 @@ int main() {
     Settings updated;
     CHECK(!parse_service(svc_keep.c_str(),svc_keep.size(),candidate,updated));
     CHECK(std::string(updated.token)=="token1" && updated.volume==20 && !updated.expect_greeting);
+    const std::string svc_no_volume=R"({"root":"https://agent","token":"","greeting":true,"allow_http":false})";
+    Settings kept_volume;
+    CHECK(!parse_service(svc_no_volume.c_str(),svc_no_volume.size(),candidate,kept_volume));
+    CHECK(kept_volume.volume==35 && std::string(kept_volume.token)=="token1");
     const std::string svc_other=R"({"root":"https://other","token":"","volume":20,"greeting":false,"allow_http":false})";
     CHECK(parse_service(svc_other.c_str(),svc_other.size(),candidate,tmp));
 
@@ -73,6 +78,26 @@ int main() {
     CHECK(promote(mixed) && load("active",tmp) && std::string(tmp.ssid)=="other");
     blobs["active"].resize(4);
     CHECK(!load("active",tmp));
+    ControlPreferences prefs{};
+    bool exists=false;
+    CHECK(!prefs_load(prefs,exists) && !exists);
+    prefs=ControlPreferences{};
+    prefs.volume_raw=44;
+    prefs.brightness=60;
+    prefs.dim_s=30;
+    prefs.off_s=120;
+    prefs.captions=0;
+    prefs.saved_revision=7;
+    CHECK(prefs_save(prefs));
+    ControlPreferences loaded{};
+    exists=false;
+    CHECK(prefs_load(loaded,exists) && exists);
+    CHECK(loaded.volume_raw==44 && loaded.brightness==60 && loaded.dim_s==30 &&
+          loaded.off_s==120 && loaded.captions==0 && loaded.saved_revision==7);
+    // Corrupted record is rejected without touching the old Settings blob.
+    blobs["prefs_v1"][0]^=0xFF;
+    CHECK(!prefs_load(loaded,exists) && exists);
+    CHECK(prefs_save(prefs));
     CHECK(factory_reset() && !load("active",tmp) && !load("pending",tmp) && blobs.empty());
-    std::puts("PASS network-only setup, service edits, token retention, power loss and write failure");
+    std::puts("PASS network-only setup, service edits, token retention, power loss, write failure and preferences");
 }

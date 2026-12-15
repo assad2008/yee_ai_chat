@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
+#include <string>
 
 namespace yee::ui {
 #if __has_include("generated/font.inc") && !defined(YEE_NO_FONT)
@@ -89,6 +90,26 @@ struct Canvas {
         while (!text.empty()) {
             glyph(x,y,next_glyph(text));
             x+=8;
+        }
+    }
+    // Draw one UTF-8 row (ASCII 8 px, CJK 16 px), optionally centred and
+    // clipped to the 128 px display width.
+    void utf8_row(int y,std::string_view text,bool center=true,int max_width=124) {
+        if (text.empty()) return;
+        int total=0;
+        for (auto rest=text;!rest.empty();) {
+            auto cp=next_glyph(rest);
+            total+=cp<128?8:16;
+            if (total>=max_width) break;
+        }
+        int x=center?(128-total)/2:2;
+        if (x<0) x=0;
+        for (auto rest=text;!rest.empty() && x<126;) {
+            auto cp=next_glyph(rest);
+            const int width=cp<128?8:16;
+            if (x+width>127) break;
+            glyph(x,y,cp);
+            x+=width;
         }
     }
     void glyph(int x,int y,uint16_t cp) {
@@ -220,6 +241,45 @@ struct Canvas {
         rect(4,56,17,1); rect(107,56,17,1);
         label(64,48,"请按键说话","PRESS TO TALK");
     }
+    void weather(const Screen& s) {
+        wifi(2,2,s.rssi);
+        speaker(112,1,!s.volume);
+        if (s.weather_city.empty()) label(64,2,"天气","WEATHER");
+        else utf8_row(2,s.weather_city);
+        char temp[16]{};
+        if (s.has_temperature)
+            std::snprintf(temp,sizeof(temp),"%d C",int(s.temperature));
+        else
+            std::snprintf(temp,sizeof(temp),"-- C");
+        centered(18,temp,10);
+        if (!s.weather_text.empty()) utf8_row(38,s.weather_text);
+        else label(64,38,"暂无数据","NO DATA");
+        char update[24]{};
+        if (!s.weather_updated.empty())
+            std::snprintf(update,sizeof(update),"UPD %.*s",
+                          int(s.weather_updated.size()),s.weather_updated.data());
+        else
+            std::snprintf(update,sizeof(update),"PRESS TO TALK");
+        centered(53,update,6);
+    }
+    void calendar(const Screen& s) {
+        wifi(2,2,s.rssi);
+        speaker(112,1,!s.volume);
+        if (s.year && s.month) {
+            char date[20]{};
+            std::snprintf(date,sizeof(date),"%04u-%02u-%02u",
+                          unsigned(s.year),unsigned(s.month),unsigned(s.day));
+            centered(6,date,7);
+            const char* days[]={"周日","周一","周二","周三","周四","周五","周六"};
+            const char* week[]={"SUN","MON","TUE","WED","THU","FRI","SAT"};
+            label(64,10,days[s.weekday%7],week[s.weekday%7]);
+            if (!s.lunar.empty()) utf8_row(28,s.lunar);
+            else utf8_row(28,"农历信息暂缺");
+        } else {
+            label(64,16,"正在校时","SYNC TIME");
+        }
+        label(64,48,"短按说话","PRESS TO TALK");
+    }
     void timer(int x,uint32_t ms) {
         char buf[12];
         std::snprintf(buf,sizeof(buf),"%02u:%02u",unsigned(ms/60000%100),unsigned(ms/1000%60));
@@ -230,11 +290,29 @@ struct Canvas {
         label(49,0,"聆听中","LISTEN");
         timer(96,s.elapsed);
         buddy(5,17,s.now);
-        if (!s.notice.empty()) {
+        if (!s.notice.empty() && s.notice_error) {
             // A failed turn leaves a readable prompt long enough to notice,
             // while the microphone is already usable again.
             label(83,17,"出错了","ERROR");
             label(64,48,"请再说一次","PLEASE REPEAT");
+            return;
+        }
+        if (!s.notice.empty()) {
+            // Silent control acknowledgement (mute, strong hint, bedtime...).
+            // Keep it readable without pretending the turn failed.
+            auto page=page_of(s.notice,0);
+            const size_t rows=std::min<size_t>(2,page.lengths[0]? (page.lengths[1]?2:1):0);
+            size_t offset=0;
+            for (size_t row=0;row<rows;++row) {
+                const bool single=page.pages==1 && page.lengths[1]==0;
+                int x=single?64-int(page.widths[row])/2:0;
+                for (size_t i=0;i<page.lengths[row];++i) {
+                    const auto cp=page.cells[offset++];
+                    glyph(x,row?32:20,cp);
+                    x+=cp<128?8:16;
+                }
+            }
+            label(64,48,"短按说话","PRESS TO TALK");
             return;
         }
         label(83,17,s.repeat?"请重说":"请说",s.repeat?"REPEAT":"SPEAK");
@@ -250,11 +328,12 @@ struct Canvas {
         if (thinking) label(43,0,"你说","YOU");
         else if (s.buffering) label(43,0,"缓冲","BUFFER");
         else label(43,0,"回答","REPLY");
-        if (!chinese || s.caption.empty()) {
+        if (!chinese || s.caption.empty() || !s.captions) {
             timer(95,thinking?s.elapsed:s.played_ms);
             buddy(7,17,s.now,!thinking);
             const bool recognize=thinking && s.recognizing;
-            label(84,24,recognize?"识别中":thinking?"思考中":"播报中",
+            if (!s.captions) centered(24,"CAPTIONS OFF",6);
+            else label(84,24,recognize?"识别中":thinking?"思考中":"播报中",
                   recognize?"RECOGNIZING":thinking?"THINKING":"PLAYING");
             label(64,48,"短按打断","PRESS TO STOP");
             return;
@@ -395,6 +474,8 @@ void render(Frame& out,const Screen& s) {
     Canvas c{out};
     switch (s.view) {
         case View::Clock: c.clock(s);break;
+        case View::Weather: c.weather(s);break;
+        case View::Calendar: c.calendar(s);break;
         case View::Listen: c.listen(s);break;
         case View::Think: case View::Answer: c.message(s);break;
         case View::Device: case View::Hotspot: case View::Setup: c.setup(s);break;

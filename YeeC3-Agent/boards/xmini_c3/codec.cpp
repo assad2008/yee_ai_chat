@@ -2,6 +2,7 @@
 #include "driver/i2s_std.h"
 #include "esp_codec_dev.h"
 #include "esp_codec_dev_defaults.h"
+#include <mutex>
 
 namespace xmini {
 #ifndef YEE_INPUT_GAIN_DB
@@ -14,6 +15,7 @@ static bool initialized=false,enabled=false,pa_ready=false;
 static float applied_gain=-1.0f;
 static bool gain_ok=false;
 
+static std::recursive_mutex codec_mutex;
 static bool codec_format(esp_codec_dev_sample_info_t& fmt) {
     fmt.bits_per_sample=16;
     fmt.channel=1;
@@ -22,6 +24,7 @@ static bool codec_format(esp_codec_dev_sample_info_t& fmt) {
 }
 
 bool codec_resume() {
+    std::lock_guard<std::recursive_mutex> lock(codec_mutex);
     if (!initialized || !dev) return false;
     if (enabled) return true;
     esp_codec_dev_sample_info_t fmt{};
@@ -49,6 +52,7 @@ bool codec_resume() {
 }
 
 bool codec_suspend() {
+    std::lock_guard<std::recursive_mutex> lock(codec_mutex);
     if (!initialized || !dev || !enabled) return true;
     speaker(false);
     if (esp_codec_dev_close(dev)!=ESP_CODEC_DEV_OK) return false;
@@ -57,6 +61,7 @@ bool codec_suspend() {
 }
 
 bool codec_open(const Board& board, int volume) {
+    std::lock_guard<std::recursive_mutex> lock(codec_mutex);
     if (!board.codec_present || !board.pa_allowed || volume<0 || volume>80) return false;
     if (gpio_set_level(pa,0)!=ESP_OK || gpio_set_direction(pa,GPIO_MODE_OUTPUT)!=ESP_OK) return false;
     pa_ready=true;
@@ -128,13 +133,27 @@ bool codec_open(const Board& board, int volume) {
     return true;
 }
 
+bool codec_set_output(int raw) {
+    std::lock_guard<std::recursive_mutex> lock(codec_mutex);
+    if (!initialized || !dev || raw<0 || raw>80) return false;
+    if (!enabled) {
+        saved_volume=raw;
+        return true;
+    }
+    if (esp_codec_dev_set_out_vol(dev,raw)!=ESP_CODEC_DEV_OK) return false;
+    saved_volume=raw;
+    return true;
+}
 bool capture(yee::Pcm& samples) {
+    std::lock_guard<std::recursive_mutex> lock(codec_mutex);
     return enabled && esp_codec_dev_read(dev,samples.data(),sizeof(samples))==ESP_CODEC_DEV_OK;
 }
 bool play(yee::Pcm& samples) {
+    std::lock_guard<std::recursive_mutex> lock(codec_mutex);
     return enabled && esp_codec_dev_write(dev,samples.data(),sizeof(samples))==ESP_CODEC_DEV_OK;
 }
 void speaker(bool on) {
+    std::lock_guard<std::recursive_mutex> lock(codec_mutex);
     // A suspended codec is still a valid reason to force the external PA low.
     if (pa_ready) gpio_set_level(pa,on && enabled ?1:0);
 }

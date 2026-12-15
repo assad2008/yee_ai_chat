@@ -9,13 +9,16 @@
 from __future__ import annotations
 
 import asyncio
+import datetime as dt
 import json
 import logging
 import struct
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from uuid import uuid4
+from zoneinfo import ZoneInfo
 
+from ..agent.device_intent import IntentDecision, detect_device_intent
 from ..agent.intent import (
     INTENT_END,
     INTENT_SHOW_DISPLAY,
@@ -38,10 +41,13 @@ from ..agent.tools import ToolContext
 from ..core.devices import BOARD_CONFIG_FIELDS, LEGACY_BOARD_FIELDS, DeviceError
 from ..core.privacy import redact_for_log, redact_text
 from ..core.prompt_stages import PROMPT_POLICY_VERSION, get_stage
+from ..core.control_policy import plan_control
 from ..core.protocol import (
     SERVER_CAPABILITIES,
+    SERVER_CONTROL_FEATURES,
     agent_activity,
     agent_command,
+    control_complete,
     hello_response,
     pack_frame,
     reply_text,
@@ -52,8 +58,11 @@ from ..core.protocol import (
     turn_error,
     turn_state,
 )
-from ..core.runtime_settings import RuntimeSettingsError
+from ..core.runtime_settings import VOICES, RuntimeSettingsError
 from ..core.settings import Settings
+from ..integrations.weather import WeatherService
+from ..knowledge.lunar import lunar_info
+from .device_control import ControlChannel, format_result_reply
 from .llm import OpenAICompatibleLLM
 from .tts import TTSError
 from .voice.pacer import FramePacer
@@ -324,6 +333,7 @@ class AgentPipeline:
         self.runtime_defaults = runtime_defaults
         self.tools = tools
         self.devices = devices
+        self.weather = getattr(tools, "_weather", None) if tools is not None else None
 
     def new_vad(self, settings: Settings | None = None):
         """Build a VAD instance for the given or current settings.
@@ -432,6 +442,17 @@ class ConnectionSession:
     # Safety state survives turns so a confirmed emergency is not forgotten
     # after one distracting sentence.
     risk: RiskSession = field(default_factory=RiskSession)
+    # 控制通道与会话上下文（仅当前连接有效）。last_control_target 用于
+    # “再小一点”在 15 秒内继承最近一次成功操作对象。
+    control_channel: ControlChannel | None = None
+    control_features: frozenset[str] = field(default_factory=frozenset)
+    control_revision: int = 0
+    control_muted: bool = False
+    _current_scene: str = "normal"
+    _last_control_target: str = ""
+    _last_control_at: float = 0.0
+    _scene_rate_delta: int = 0
+    _last_reply_text: str = ""
 
     def __post_init__(self):
         """Load effective settings, build the first VAD and seed the history.
@@ -460,9 +481,19 @@ class ConnectionSession:
         devices = self.pipeline.devices
         base = self.pipeline.settings
         if devices is not None and self.device is not None:
-            self.settings = devices.effective_settings(self.device, base)
+            current = devices.effective_settings(self.device, base)
         else:
-            self.settings = base
+            current = base
+        if self._scene_rate_delta:
+            target = max(
+                -500,
+                min(500, int(current.nls_tts_speed) + self._scene_rate_delta),
+            )
+            try:
+                current = replace(current, nls_tts_speed=target)
+            except Exception:
+                logger.warning("failed to apply scene speech-rate copy", exc_info=True)
+        self.settings = current
         return self.settings
 
     def _recent_user_texts(self, limit: int = 4) -> list[str]:
@@ -493,6 +524,15 @@ class ConnectionSession:
                 logger.warning("failed to clear tool session state", exc_info=True)
         self.session_key = uuid4().hex
         self.risk = RiskSession()
+        self._cancel_control()
+        self._last_control_target = ""
+        self._last_control_at = 0.0
+        self._current_scene = "normal"
+        self._last_reply_text = ""
+        self._scene_rate_delta = 0
+        self.refresh_settings()
+        if self.history:
+            self.history[0]["content"] = self.settings.system_prompt
         store = self.pipeline.store
         if store is not None and self._session_row is not None:
             try:
@@ -553,6 +593,10 @@ class ConnectionSession:
     @property
     def supports_cancel(self) -> bool:
         return "cancel_v1" in self.capabilities
+
+    @property
+    def supports_control(self) -> bool:
+        return "control_v1" in self.capabilities
 
     async def _send_state(self, turn_id: int, state: str) -> None:
         """Send a ``turn.state`` transition when the board supports turn_v1.
@@ -728,6 +772,29 @@ class ConnectionSession:
                 for capability in SERVER_CAPABILITIES
                 if capability in hello.capabilities
             )
+            # control_v1 需要 turn_v1 才能可靠匹配请求编号与回合；未协商时
+            # 不宣告功能集合，也不创建控制通道，旧固件保持原流程。
+            if self.supports_control and "turn_v1" not in self.capabilities:
+                self.capabilities = self.capabilities - {"control_v1"}
+            if self.supports_control:
+                self.control_features = frozenset(
+                    feature
+                    for feature in hello.control_features
+                    if feature in SERVER_CONTROL_FEATURES
+                )
+                self.control_revision = max(0, int(hello.control_revision or 0))
+                self.control_muted = bool(hello.control_muted)
+                self._current_scene = hello.control_scene or "normal"
+                self._scene_rate_delta = -50 if self._current_scene == "story" else 0
+                if self._scene_rate_delta:
+                    settings = self.refresh_settings()
+                    if self.history:
+                        self.history[0]["content"] = self.settings.system_prompt
+                self.control_channel = ControlChannel(
+                    self.send_text,
+                    revision=self.control_revision,
+                    muted=self.control_muted,
+                )
             # Only a board that negotiated the new protocol gets strict frame
             # validation. Legacy boards are observed and counted first so an
             # existing field deployment is not cut off by one bad frame.
@@ -737,6 +804,11 @@ class ConnectionSession:
                 and hello.channels == 1
                 and hello.frame_duration == settings.frame_ms
             )
+            send_greeting = (
+                settings.send_greeting
+                and bool(settings.greeting_text)
+                and not (self.supports_control and self.control_muted)
+            )
             await self.send_text(
                 protocol.hello_response(
                     capabilities=tuple(
@@ -744,7 +816,7 @@ class ConnectionSession:
                         for capability in SERVER_CAPABILITIES
                         if capability in self.capabilities
                     ),
-                    send_greeting=settings.send_greeting and bool(settings.greeting_text),
+                    send_greeting=send_greeting,
                     idle_timeout_s=settings.idle_timeout_s,
                 )
             )
@@ -754,7 +826,7 @@ class ConnectionSession:
                 # ASR then opens on the first audio frame without a token stall.
                 self._prepare_task = asyncio.create_task(self._prepare_asr())
 
-            if settings.send_greeting and settings.greeting_text:
+            if send_greeting and settings.greeting_text:
                 # 问候语作为独立回合播放，且不写入历史，避免影响第一轮回答。
                 if self.supports_turn:
                     self._turn += 1
@@ -1096,6 +1168,7 @@ class ConnectionSession:
         if self._ending:
             return
         self._ending = True
+        self._cancel_control()
         logger.info("end conversation: reason=%s action=%s silent=%s", reason, action, silent)
 
         await self.barge_in()
@@ -1141,6 +1214,14 @@ class ConnectionSession:
             logger.warning("ignoring non-JSON text message")
             return
         msg_type = root.get("type")
+        if msg_type == "device.command.result":
+            # Control acknowledgements only wake the matching waiter; malformed
+            # or mismatched messages never modify session state.
+            if self.control_channel is not None and isinstance(root, dict):
+                if self.control_channel.receive_result(root):
+                    self.control_revision = self.control_channel.revision
+                    self.control_muted = self.control_channel.muted
+            return
         if msg_type == "hello":
             # 重复 hello：仅回显能力，不改动已有会话状态。
             await self.send_text(hello_response())
@@ -1337,6 +1418,8 @@ class ConnectionSession:
         中文说明：写库放到线程里执行，并用上一个写任务串行化，保证同一会话的
         消息按顺序落库，也不会阻塞音频事件循环。
         """
+        if role == "assistant" and text:
+            self._last_reply_text = str(text)
         store, row = self.pipeline.store, self._session_row
         if store is None or row is None:
             return
@@ -1780,12 +1863,13 @@ class ConnectionSession:
             self._record("user", text)
 
             intent = detect_intent(text)
-            # 语音指令优先于模型处理：结束对话与跳转展示页直接断开，不消耗一次生成。
+            # 语音指令优先于模型处理：结束对话与旧固件跳转展示页直接断开，
+            # 不消耗一次生成。
             if intent == INTENT_END:
                 logger.info("voice command: end conversation")
                 await self.end_session("user_end", silent=False)
                 return
-            if intent == INTENT_SHOW_DISPLAY:
+            if intent == INTENT_SHOW_DISPLAY and not self.supports_control:
                 logger.info("voice command: show weather/clock page")
                 await self.end_session(
                     "user_show_display",
@@ -1793,6 +1877,33 @@ class ConnectionSession:
                     action="show_weather",
                 )
                 return
+            # New control branch only opens for S0 turns that allow tools; S1-S3
+            # protection responses must not be preempted by a device command.
+            if (
+                assessment.level == "S0"
+                and assessment.allow_tools
+                and not assessment.canned
+            ):
+                control_decision = detect_device_intent(
+                    text,
+                    last_target=self._last_control_target,
+                    last_target_at=self._last_control_at,
+                    now=time.monotonic(),
+                )
+                if control_decision.decision != "chat":
+                    await self._handle_control_turn(
+                        voice,
+                        turn,
+                        settings,
+                        text,
+                        control_decision,
+                        silence_ms,
+                    )
+                    return
+            elif intent == INTENT_SHOW_DISPLAY:
+                # Legacy show commands are not allowed to preempt a protected
+                # turn when they are mixed into a risky sentence.
+                pass
 
             self.history.append({"role": "user", "content": text})
             # 历史只保留最近 max_history 轮，首条 system 消息始终位于开头。
@@ -2109,6 +2220,427 @@ class ConnectionSession:
                 self._open_input_gate(turn.id)
             self._prewarm_next_asr()
             self.touch()
+
+    @staticmethod
+    def _truncate_notice(text: str, limit: int = 60) -> str:
+        data = str(text or "").encode("utf-8")
+        if len(data) <= limit:
+            return str(text or "")
+        data = data[:limit]
+        while data:
+            try:
+                return data.decode("utf-8")
+            except UnicodeDecodeError:
+                data = data[:-1]
+        return ""
+
+    def _cancel_control(self, turn_id: int | None = None) -> None:
+        channel = self.control_channel
+        if channel is not None:
+            channel.cancel(turn_id)
+
+    def _record_control_history(self, user_text: str, reply: str, settings: Settings) -> None:
+        self.history.append({"role": "user", "content": user_text})
+        if reply:
+            self.history.append({"role": "assistant", "content": reply})
+            self._record("assistant", reply)
+        limit = max(1, int(getattr(settings, "max_history", 12) or 12))
+        if len(self.history) > 1 + limit * 2:
+            self.history = [self.history[0]] + self.history[-limit * 2 :]
+
+    def _unsupported_control_reply(self, decision: IntentDecision) -> str:
+        action = decision.action or ""
+        if action in {
+            "set_volume",
+            "adjust_volume",
+            "set_mute",
+            "reset_audio",
+            "get_status",
+        }:
+            if action == "get_status":
+                section = decision.params.get("section")
+                if section == "display":
+                    return "这台设备暂时不能语音查询屏幕状态。"
+                if section in {"network", "system", "summary"}:
+                    return "这台设备暂时不能语音查询设备状态。"
+            return "这台设备暂时不能语音调节音量。"
+        if action in {
+            "set_brightness",
+            "adjust_brightness",
+            "set_screen",
+            "set_display_policy",
+            "set_captions",
+            "save_preferences",
+            "show_page",
+        }:
+            return "这台设备暂时不能语音控制屏幕。"
+        if action == "set_scene":
+            return "这台设备暂时不能语音切换场景模式。"
+        if action == "set_led":
+            return "这台设备暂时不能控制彩灯。"
+        if action == "show_page":
+            page = decision.params.get("page") if isinstance(decision.params, dict) else ""
+            if page == "weather":
+                return "这台设备暂时不能显示天气页面。"
+            if page == "calendar":
+                return "这台设备暂时不能显示日历页面。"
+        return "这台设备暂时不支持语音控制。"
+
+    @staticmethod
+    def _fit_utf8(text: str, limit: int) -> str:
+        data = str(text or "").encode("utf-8")
+        if len(data) <= limit:
+            return str(text or "")
+        data = data[:limit]
+        while data:
+            try:
+                return data.decode("utf-8")
+            except UnicodeDecodeError:
+                data = data[:-1]
+        return ""
+
+    async def _weather_page_data(self, city: str) -> dict | None:
+        service = self.pipeline.weather
+        if service is None:
+            service = WeatherService(self.pipeline.settings)
+            self.pipeline.weather = service
+        try:
+            raw = await service.get_weather(city, 1)
+        except Exception:
+            logger.warning("weather page fetch failed for %s", city, exc_info=True)
+            return None
+        if not isinstance(raw, dict):
+            return None
+        current = raw.get("current") if isinstance(raw.get("current"), dict) else {}
+        temp = current.get("temperature_c")
+        if type(temp) is not int or not -50 <= temp <= 60:
+            temp = None
+        text = str(current.get("weather") or current.get("text") or "").strip()
+        location = str(raw.get("city") or city or "").strip()
+        observed = str(raw.get("observed_at") or "")
+        updated = ""
+        match = None
+        import re as _re
+
+        match = _re.search(r"(\d{1,2}:\d{2})", observed)
+        if match:
+            updated = match.group(1)
+        else:
+            try:
+                updated = dt.datetime.now(ZoneInfo(self.settings.timezone)).strftime("%H:%M")
+            except Exception:
+                updated = dt.datetime.now().strftime("%H:%M")
+        params: dict = {
+            "page": "weather",
+            "city": self._fit_utf8(location or city, 23),
+            "text": self._fit_utf8(text or "暂无天气数据", 39),
+            "updated": self._fit_utf8(updated, 11),
+        }
+        if temp is not None:
+            params["temp"] = int(temp)
+        return params
+
+    def _lunar_today(self) -> str:
+        try:
+            date = dt.datetime.now(ZoneInfo(self.settings.timezone)).date()
+            text = lunar_info(date).text
+            return self._fit_utf8(text, 47)
+        except Exception:
+            return ""
+
+    async def _complete_control_turn(
+        self,
+        turn: TurnState,
+        *,
+        notice: str = "",
+        next_state: str = "listen",
+        request_id: str | None = None,
+    ) -> None:
+        """Finish a control turn with the single control.complete event."""
+        if turn.terminal_sent:
+            return
+        turn.terminal_sent = True
+        turn.outcome = "control_home" if next_state == "home" else "control_silent"
+        try:
+            await self.send_text(
+                control_complete(
+                    turn.id,
+                    request_id=request_id,
+                    notice=self._truncate_notice(notice),
+                    next_state=next_state,
+                )
+            )
+        except (ConnectionError, OSError):
+            self._mark_link_failed(f"control complete turn={turn.id}")
+            return
+        turn.send_done_at = time.monotonic()
+        self.touch()
+        if next_state == "home":
+            self._ending = True
+            if not self._closed:
+                if self._close_task is None or self._close_task.done():
+                    self._close_task = asyncio.create_task(self._close_after(5.0))
+        self._prewarm_next_asr()
+
+    async def _reply_control_text(
+        self,
+        voice: VoiceStream,
+        turn: TurnState,
+        text: str,
+        silence_ms: int,
+        *,
+        request_id: str | None = None,
+    ) -> None:
+        if not text:
+            await self._complete_control_turn(
+                turn, notice="", next_state="listen", request_id=request_id
+            )
+            return
+        if self.supports_control and self.control_muted:
+            await self._complete_control_turn(
+                turn,
+                notice=self._truncate_notice(text),
+                next_state="listen",
+                request_id=request_id,
+            )
+            return
+        await self._speak_fallback(voice, text, silence_ms, turn)
+
+    async def _handle_control_turn(
+        self,
+        voice: VoiceStream,
+        turn: TurnState,
+        settings: Settings,
+        user_text: str,
+        decision: IntentDecision,
+        silence_ms: int,
+    ) -> None:
+        """Route one deterministic control decision without invoking the model."""
+        if turn.cancelled or self._ending:
+            return
+        if decision.decision in {"clarify", "unsupported", "deny"}:
+            reply = decision.reply or "没太听清，请再说一遍。"
+            logger.info(
+                "device control %s: action=%s reply=%s",
+                decision.decision,
+                decision.action or "-",
+                reply,
+            )
+            self._record_control_history(user_text, reply, settings)
+            await self._reply_control_text(voice, turn, reply, silence_ms)
+            return
+
+        if decision.server_only:
+            ok, reply = await self._apply_server_speech_action(decision, settings)
+            if ok and decision.target:
+                self._last_control_target = decision.target
+                self._last_control_at = time.monotonic()
+            logger.info(
+                "server speech preference: action=%s ok=%s reply=%s",
+                decision.action,
+                ok,
+                reply,
+            )
+            self._record_control_history(user_text, reply, settings)
+            await self._reply_control_text(voice, turn, reply, silence_ms)
+            return
+
+        if not self.supports_control or self.control_channel is None:
+            reply = self._unsupported_control_reply(decision)
+            logger.info("device control unsupported for legacy device: %s", decision.action)
+            self._record_control_history(user_text, reply, settings)
+            await self._reply_control_text(voice, turn, reply, silence_ms)
+            return
+
+        if decision.action == "show_page" and isinstance(decision.params, dict):
+            page = decision.params.get("page")
+            if page == "weather" and "weather_page" in self.control_features:
+                city = str(
+                    decision.params.get("city")
+                    or self.settings.default_city
+                    or "北京"
+                ).strip()
+                data = await self._weather_page_data(city)
+                if data is None:
+                    reply = "暂时拿不到天气数据，请稍后再试。"
+                    self._record_control_history(user_text, reply, settings)
+                    await self._reply_control_text(voice, turn, reply, silence_ms)
+                    return
+                decision.params = data
+            elif page == "calendar" and "calendar_page" in self.control_features:
+                lunar = self._lunar_today()
+                decision.params = {"page": "calendar"}
+                if lunar:
+                    decision.params["lunar"] = lunar
+
+        revision = self.control_revision or self.control_channel.revision
+        plan, failure = plan_control(decision, self.control_features, revision=revision)
+        if failure is not None:
+            logger.info(
+                "device control rejected: action=%s code=%s",
+                decision.action,
+                failure.code,
+            )
+            self._record_control_history(user_text, failure.reply, settings)
+            await self._reply_control_text(voice, turn, failure.reply, silence_ms)
+            return
+        assert plan is not None
+        # While a non-normal scene is active, ordinary audio/display adjustments
+        # only change that scene's temporary value.
+        if (
+            self._current_scene in {"quiet", "night", "eco", "study", "story"}
+            and plan.action
+            in {"set_volume", "adjust_volume", "set_brightness", "adjust_brightness"}
+            and decision.scope not in {"preference", "session"}
+            and plan.scope == "preference"
+        ):
+            plan.scope = "scene"
+            plan.persist = False
+
+        try:
+            result = await self.control_channel.execute(turn, plan)
+        except asyncio.CancelledError:
+            return
+        self.control_revision = self.control_channel.revision
+        self.control_muted = self.control_channel.muted
+        if turn.cancelled:
+            return
+        if result.get("success"):
+            if plan.action in {
+                "set_volume",
+                "adjust_volume",
+                "set_mute",
+                "reset_audio",
+                "set_brightness",
+                "adjust_brightness",
+                "set_display_policy",
+                "set_captions",
+            } and decision.target:
+                self._last_control_target = decision.target
+                self._last_control_at = time.monotonic()
+            if plan.action == "set_scene":
+                self._current_scene = str(plan.params.get("name", "normal"))
+                new_delta = -50 if self._current_scene == "story" else 0
+                if new_delta != self._scene_rate_delta:
+                    self._scene_rate_delta = new_delta
+                    self.refresh_settings()
+                    if self.history:
+                        self.history[0]["content"] = self.settings.system_prompt
+        reply, notice, next_state = format_result_reply(
+            plan.action, result, decision=decision
+        )
+        public = reply or notice or ("已执行。" if result.get("success") else "")
+        logger.info(
+            "device control result: action=%s ok=%s code=%s persistence=%s reply=%s",
+            plan.action,
+            result.get("success"),
+            result.get("code"),
+            result.get("persistence"),
+            reply or notice or "-",
+        )
+        if public:
+            self._record_control_history(user_text, public, settings)
+        request_id = result.get("request_id")
+        if next_state == "home":
+            await self._complete_control_turn(
+                turn,
+                notice=notice,
+                next_state="home",
+                request_id=request_id,
+            )
+            return
+        if reply and not (self.control_muted and not result.get("success")):
+            await self._speak_fallback(voice, reply, silence_ms, turn)
+            return
+        if reply:
+            await self._complete_control_turn(
+                turn,
+                notice=self._truncate_notice(reply),
+                next_state="listen",
+                request_id=request_id,
+            )
+            return
+        await self._complete_control_turn(
+            turn,
+            notice=notice,
+            next_state="listen",
+            request_id=request_id,
+        )
+
+    async def _apply_server_speech_action(
+        self, decision: IntentDecision, settings: Settings
+    ) -> tuple[bool, str]:
+        action = decision.action
+        params = decision.params if isinstance(decision.params, dict) else {}
+        if action == "repeat_last_reply":
+            return True, self._last_reply_text or "刚才还没有可以复述的内容。"
+        devices = self.pipeline.devices
+        if devices is None or self.device is None:
+            return False, "需要先在管理后台绑定这台设备，才能保存播报偏好。"
+        device_pk = int(self.device["id"])
+        try:
+            if action == "change_speech_rate":
+                delta = params.get("delta")
+                if type(delta) is not int or delta == 0 or not -500 <= delta <= 500:
+                    return False, "语速调整幅度需要在负五百到五百之间。"
+                current = int(settings.nls_tts_speed)
+                target = current + delta
+                if not -500 <= target <= 500:
+                    return False, "已经到语速允许的边界了。"
+                if target == current:
+                    return True, "语速已经是这样了。"
+                self.device = devices.update_config(
+                    device_pk, {"speech_rate": target}, base=self.pipeline.settings
+                )
+                self.refresh_settings()
+                self.pipeline.refresh_runtime()
+                return True, (
+                    "好，下一句开始说慢一点。"
+                    if delta < 0
+                    else "好，下一句开始说快一点。"
+                )
+            if action == "reset_speech_rate":
+                self.device = devices.update_config(
+                    device_pk, {"speech_rate": None}, base=self.pipeline.settings
+                )
+                self.refresh_settings()
+                self.pipeline.refresh_runtime()
+                return True, "已恢复默认语速，下一句开始生效。"
+            if action == "select_voice":
+                candidate = str(params.get("candidate") or "").strip()
+                if not candidate:
+                    return False, "可以换成知小白、知小夏、艾夏等已允许的音色，你想换哪一个？"
+                matches = [
+                    item
+                    for item in VOICES
+                    if candidate == item["id"]
+                    or candidate == item["name"]
+                    or candidate in item["name"]
+                    or candidate in item["desc"]
+                ]
+                if len(matches) != 1:
+                    names = "、".join(item["name"] for item in VOICES[:5])
+                    return False, f"可选的音色有{names}等，你想换哪一个？"
+                voice = matches[0]
+                if voice["id"] == settings.nls_tts_voice:
+                    return True, f"已经是{voice['name']}的声音了。"
+                self.device = devices.update_config(
+                    device_pk, {"voice": voice["id"]}, base=self.pipeline.settings
+                )
+                self.refresh_settings()
+                self.pipeline.refresh_runtime()
+                return True, f"好，下一句换成{voice['name']}的声音。"
+            if action == "reset_voice":
+                self.device = devices.update_config(
+                    device_pk, {"voice": None}, base=self.pipeline.settings
+                )
+                self.refresh_settings()
+                self.pipeline.refresh_runtime()
+                return True, "已恢复默认音色，下一句开始生效。"
+        except (DeviceError, RuntimeSettingsError, OSError):
+            logger.exception("failed to persist speech preference")
+            return False, "这次没有保存成功，请稍后再试。"
+        return False, "这个播报设置还没有支持。"
 
     async def _stream_answer(
         self,
@@ -2547,6 +3079,7 @@ class ConnectionSession:
         中文说明：取消 TTS 任务并中止所有活跃回合的流式回复（连同 LLM 任务），
         但不清除回合表：后续由新回合提交或 turn.cancel 自然接管收尾。
         """
+        self._cancel_control()
         if self._tts_task and not self._tts_task.done():
             logger.info("barge-in: cancel current TTS")
             self._tts_task.cancel()
@@ -2592,6 +3125,7 @@ class ConnectionSession:
             "turn.cancel: session=%s turn=%d", self.session_key[:8], turn.id
         )
         turn.cancelled = True
+        self._cancel_control(turn.id)
         if turn.reply_stream is not None:
             await turn.reply_stream.abort(user_cancel=True)
         for task in (turn.llm_task, turn.tts_task):
@@ -2643,6 +3177,7 @@ class ConnectionSession:
         协程最多两轮、每轮 3 秒的宽限；最后清空回合表与后台集合，供断连后的
         ``run`` 收尾。
         """
+        self._cancel_control()
         stream, self._asr_stream = self._asr_stream, None
         if stream is not None:
             closer = getattr(stream, "close", None)

@@ -39,6 +39,8 @@ static constexpr const char admin_password[]="admin123654!";
 static std::atomic<bool> reboot{false}, editable{false};
 static Diagnostics (*read_status)();
 static bool (*begin_check)();
+static bool (*control_action)(const char*,size_t,char*,size_t,int*);
+static void (*control_info)(ControlStatus*);
 static unsigned failures=0;
 static int64_t blocked_until=0;
 static esp_err_t respond(httpd_req_t* r,const char* status,const char* json) {
@@ -223,9 +225,32 @@ static esp_err_t status(httpd_req_t* r) {
     if (have) {
         str("ssid",saved.ssid);
         str("root",saved.root);
-        num("volume",saved.volume);
         flag("greeting",saved.expect_greeting);
         flag("allow_http",saved.allow_http);
+    }
+    ControlStatus cs{};
+    if (control_info) control_info(&cs);
+    flag("control_ready",cs.ready);
+    num("volume",cs.volume_raw);
+    num("volume_percent",cs.volume_percent);
+    num("resume_percent",cs.resume_percent);
+    flag("muted",cs.muted);
+    num("brightness",cs.brightness);
+    flag("screen_on",!cs.manual_off);
+    flag("dimmed",cs.dimmed);
+    num("dim_s",cs.dim_s);
+    num("off_s",cs.off_s);
+    flag("captions",cs.captions);
+    str("scene",control_scene_name(cs.scene));
+    num("control_revision",cs.revision);
+    flag("prefs_dirty",cs.dirty);
+    flag("prefs_failed",cs.save_failed);
+    str("persistence",cs.save_failed?"failed":cs.dirty?"pending":"saved");
+    auto* features=cJSON_AddArrayToObject(root,"features");
+    if (features) {
+        static const char* const names[]={"audio","display","status","scene_basic"};
+        for (const char* feature:names)
+            cJSON_AddItemToArray(features,cJSON_CreateString(feature));
     }
     std::unique_ptr<char,decltype(&cJSON_free)> json(cJSON_PrintUnformatted(root),cJSON_free);
     return json?respond(r,"200 OK",json.get()):respond(r,"503 Unavailable","{}");
@@ -302,6 +327,35 @@ static esp_err_t configure(httpd_req_t* r) {
     reboot=true;
     return err;
 }
+static esp_err_t control(httpd_req_t* r) {
+    if (!authorized(r)) return denied(r);
+    if (reboot.load())
+        return respond(r,"409 Conflict",R"({"error":"设备正在重启，请稍后刷新"})");
+    if (!control_action)
+        return respond(r,"503 Service Unavailable",R"({"error":"控制服务尚未就绪"})");
+    if (!r->content_len || r->content_len>1024)
+        return respond(r,"413 Payload Too Large",R"({"error":"控制内容过长"})");
+    char body[1025]{};
+    for (size_t pos=0;pos<r->content_len;) {
+        const int n=httpd_req_recv(r,body+pos,r->content_len-pos);
+        if (n<=0) return ESP_FAIL;
+        pos+=size_t(n);
+    }
+    body[r->content_len]=0;
+    char out[1024]{};
+    int status=400;
+    const bool ok=control_action(body,r->content_len,out,sizeof(out),&status);
+    if (!ok && !out[0]) {
+        const char* message=status==409?R"({"error":"设备对话中或正忙，请稍后重试"})":
+            status==504?R"({"error":"设备没有在预算内确认执行结果"})":
+            R"({"error":"控制参数无效"})";
+        std::snprintf(out,sizeof(out),"%s",message);
+    }
+    const char* text=status==200?"200 OK":status==400?"400 Bad Request":
+        status==409?"409 Conflict":status==504?"504 Gateway Timeout":"500 Internal Server Error";
+    if (!out[0]) std::snprintf(out,sizeof(out),"%s",R"({"error":"控制失败"})");
+    return respond(r,text,out);
+}
 static esp_err_t agent(httpd_req_t* r) {
     if (!authorized(r)) return denied(r);
     if (editable || reboot || !online())
@@ -341,10 +395,12 @@ static esp_err_t agent(httpd_req_t* r) {
     if (code==413) return respond(r,"413 Payload Too Large",R"({"error":"服务返回内容过长"})");
     return respond(r,"502 Bad Gateway",R"({"error":"无法访问 Agent 配置接口，请检查地址与网络"})");
 }
-bool serve(Diagnostics (*reader)(),bool (*checker)(),bool (*lock)(bool)) {
-    read_status=reader;
-    begin_check=checker;
-    maintenance=lock;
+bool serve(const AdminHooks& hooks) {
+    read_status=hooks.status;
+    begin_check=hooks.check;
+    maintenance=hooks.maintenance;
+    control_action=hooks.control;
+    control_info=hooks.control_status;
     httpd_config_t config=HTTPD_DEFAULT_CONFIG();
     config.max_open_sockets=3;
     config.lru_purge_enable=true;
@@ -367,7 +423,7 @@ bool serve(Diagnostics (*reader)(),bool (*checker)(),bool (*lock)(bool)) {
            add("/api/agent",HTTP_POST,agent) &&
            add("/api/factory-reset",HTTP_POST,factory) &&
            add("/api/networks",HTTP_GET,networks) && add("/api/check",HTTP_POST,check) &&
-           add("/api/config",HTTP_POST,configure);
+           add("/api/config",HTTP_POST,configure) && add("/api/control",HTTP_POST,control);
 }
 bool restart_requested() { return reboot.load(); }
 void enable_config() { editable=true; }

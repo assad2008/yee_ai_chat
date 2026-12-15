@@ -573,17 +573,28 @@ class DeviceStore:
                 )
             # An explicit null stage_id removes only the role override, so a
             # device can go back to inheriting the global role without clearing
-            # its voice, tools or model overrides.
+            # its voice, tools or model overrides.  Other whitelisted fields
+            # follow the same single-field removal rule (used by "恢复默认语速/
+            # 音色"): ``{"speech_rate": null}`` removes only that override.
             clear_stage = "stage_id" in payload and payload["stage_id"] in (None, "")
+            clear_fields = {
+                key
+                for key in DEVICE_CONFIG_FIELDS
+                if key in payload and payload[key] is None
+            }
             incoming = {
                 key: payload[key]
                 for key in DEVICE_CONFIG_FIELDS
-                if key in payload and not (key == "stage_id" and clear_stage)
+                if key in payload
+                and payload[key] is not None
+                and not (key == "stage_id" and clear_stage)
             }
-            if not incoming and not clear_stage:
+            if not incoming and not clear_fields and not clear_stage:
                 raise DeviceError("没有可用的设备配置字段")
             overrides = {} if replace_all else dict(current["config"])
             overrides.update(incoming)
+            for key in clear_fields:
+                overrides.pop(key, None)
             if clear_stage:
                 overrides.pop("stage_id", None)
             try:

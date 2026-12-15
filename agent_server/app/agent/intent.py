@@ -135,14 +135,23 @@ def detect_intent(text: str) -> str | None:
 
     if normalized in _END_EXACT:
         return INTENT_END
-    # 短句里出现关键词才算结束，长句可能只是顺带提到“再见”。
-    if len(normalized) <= 16 and any(word in normalized for word in _END_KEYWORDS):
+    # 短句里出现关键词才算结束，长句可能只是顺带提到“再见”。否定句
+    # 例如“别结束对话”“不要退出对话”不能因为包含关键词而误退出。
+    if (
+        len(normalized) <= 16
+        and not any(neg in normalized for neg in ("别", "不要", "不用", "不是", "不想结束"))
+        and any(word in normalized for word in _END_KEYWORDS)
+    ):
         return INTENT_END
 
     if normalized in _SHOW_EXACT:
         return INTENT_SHOW_DISPLAY
     # 显示指令同样限长，避免“为什么屏幕会显示天气”这类问句被切页。
-    if len(normalized) <= 24 and any(word in normalized for word in _SHOW_KEYWORDS):
+    if (
+        len(normalized) <= 24
+        and not any(neg in normalized for neg in ("别", "不要", "不用", "为什么"))
+        and any(word in normalized for word in _SHOW_KEYWORDS)
+    ):
         return INTENT_SHOW_DISPLAY
 
     return None

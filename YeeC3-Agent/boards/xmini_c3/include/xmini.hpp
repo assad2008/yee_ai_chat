@@ -3,6 +3,7 @@
 #include "driver/i2c_master.h"
 #include "driver/gpio.h"
 #include "sdkconfig.h"
+#include <cstdint>
 #if !CONFIG_IDF_TARGET_ESP32C3
 #error This board requires ESP32-C3
 #endif
@@ -19,6 +20,10 @@ struct Board {
 bool init(Board& board);
 bool key_pressed();
 bool codec_open(const Board& board, int volume);
+// Change the output volume at runtime (0..80). When the codec is suspended the
+// target is stored and applied on the next resume; when active the driver
+// result is checked before saved_volume is updated.
+bool codec_set_output(int raw);
 // Suspend stops I2S channels and puts ES8311 into its low-power state while
 // keeping the driver handles for a later resume.  resume() reapplies the
 // saved volume and gain.
@@ -27,6 +32,12 @@ bool codec_suspend();
 bool capture(yee::Pcm& samples);
 bool play(yee::Pcm& samples);
 void speaker(bool on);
+// Single WS2812 RGB LED on GPIO2 (startup strapping pin). Declared and driven
+// only after led_open() succeeds; otherwise the board hides the led feature.
+bool led_open();
+bool led_ready();
+bool led_set(uint8_t r,uint8_t g,uint8_t b);
+void led_off();
 // Configured build-time value (shown even before the codec opens).
 float input_gain_db();
 // Last value the ES8311 driver actually reported, or -1 when unavailable.

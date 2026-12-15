@@ -5,6 +5,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include <cstdio>
+#include <cstring>
 
 namespace yee {
 uint32_t now_ms() { return uint32_t(esp_timer_get_time()/1000); }
@@ -45,7 +46,8 @@ void socket_event(void* arg,esp_event_base_t,int32_t id,void* data) {
 }
 } // namespace
 
-void run_socket(Link& link,const std::string& uri,const std::string& headers,bool (*online)()) {
+void run_socket(Link& link,const std::string& uri,const std::string& headers,bool (*online)(),
+                const ControlHooks* hooks) {
     auto fail=[&](Failure reason) {
         Lock lock(link.mutex);
         link.call.fail(reason,now_ms());
@@ -82,27 +84,59 @@ void run_socket(Link& link,const std::string& uri,const std::string& headers,boo
     Pcm pcm;
     for (;;) {
         if (!online()) { fail(Failure::Offline); break; }
-        bool hello=false,send=false,cancel=false,report_ready=false;
+        bool hello=false,send=false,cancel=false,report_ready=false,active=false;
+        bool have_command=false,have_home=false;
         uint32_t time=0, epoch=0, cancel_id=0;
         PlaybackReport report{};
+        ControlCommand command{};
+        HomeEvent home{};
         {
             Lock lock(link.mutex);
             auto& call=link.call;
             call.tick(now_ms());
-            if (!call.active()) break;
-            cancel=call.session.cancel_pending();
-            if (cancel) cancel_id=call.session.turn_id();
-            hello=link.connected && !sent_hello;
-            epoch=call.epoch();
-            // One report per completed reply; never let a diagnostic write
-            // turn into a second retry path. A failure here is ignored.
-            report_ready=call.session.report_capable() &&
-                call.session.take_report(report);
-            // Never burst a backlog of old samples after a slow network write.
-            const auto current=now_ms();
-            if (!call.session.listening()) pacing=false;
-            else if (sent_hello && (!pacing || current-last_send>=kFrameMs-2))
-                send=call.mic.take(pcm,current,time);
+            have_home=call.session.take_home_event(home);
+            active=call.active();
+            if (active) {
+                cancel=call.session.cancel_pending();
+                if (cancel) cancel_id=call.session.turn_id();
+                hello=link.connected && !sent_hello;
+                epoch=call.epoch();
+                if (call.session.take_command(command)) {
+                    command.epoch=epoch;
+                    have_command=true;
+                }
+                // One report per completed reply; never let a diagnostic write
+                // turn into a second retry path. A failure here is ignored.
+                report_ready=call.session.report_capable() &&
+                    call.session.take_report(report);
+                // Never burst a backlog of old samples after a slow network write.
+                const auto current=now_ms();
+                if (!call.session.listening()) pacing=false;
+                else if (sent_hello && (!pacing || current-last_send>=kFrameMs-2))
+                    send=call.mic.take(pcm,current,time);
+            }
+        }
+        if (have_home && hooks && hooks->home) hooks->home(hooks->ctx,home);
+        if (!active) break;
+        if (have_command && hooks && hooks->accept) hooks->accept(hooks->ctx,command);
+        // Send control results with the same single writer as audio/control.
+        if (hooks && hooks->take_result) {
+            for (;;) {
+                char result[720];
+                uint32_t result_epoch=0;
+                if (!hooks->take_result(hooks->ctx,result,sizeof(result),&result_epoch)) break;
+                bool writable=false;
+                {
+                    Lock lock(link.mutex);
+                    writable=link.call.active() && link.call.epoch()==result_epoch;
+                }
+                if (!writable || !sent_hello) continue;
+                const size_t length=std::strlen(result);
+                if (esp_websocket_client_send_text(client,result,length,pdMS_TO_TICKS(200))!=int(length)) {
+                    fail(Failure::Lost);
+                    goto finished;
+                }
+            }
         }
         if (report_ready) {
             char json[384];
@@ -140,8 +174,14 @@ void run_socket(Link& link,const std::string& uri,const std::string& headers,boo
             continue;
         }
         if (hello) {
-            constexpr int n=sizeof(kHello)-1;
-            if (esp_websocket_client_send_text(client,kHello,n,pdMS_TO_TICKS(1000))!=n) {
+            char hello_buffer[700];
+            const char* hello_text=kHello;
+            size_t n=sizeof(kHello)-1;
+            if (hooks && hooks->build_hello) {
+                const size_t built=hooks->build_hello(hooks->ctx,hello_buffer,sizeof(hello_buffer));
+                if (built && built<sizeof(hello_buffer)) { hello_text=hello_buffer; n=built; }
+            }
+            if (esp_websocket_client_send_text(client,hello_text,n,pdMS_TO_TICKS(1000))!=int(n)) {
                 fail(Failure::Connect); break;
             }
             sent_hello=true;
@@ -159,6 +199,7 @@ void run_socket(Link& link,const std::string& uri,const std::string& headers,boo
             if (n!=int(packet.size())) { fail(Failure::Lost); break; }
         } else vTaskDelay(pdMS_TO_TICKS(pacing?2:5));
     }
+finished:
     bool interrupted;
     {
         Lock lock(link.mutex);

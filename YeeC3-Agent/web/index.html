@@ -64,6 +64,15 @@ dt{flex-shrink:0}dd{overflow-wrap:anywhere;text-align:right;font-size:14px;font-
 <div class="tile"><small>Wi-Fi</small><strong id="wifi"></strong><small id="signal"></small></div>
 <div class="tile"><small>AgentServer</small><strong id="agent"></strong><small id="agentVersion"></small><small id="last"></small></div>
 </div>
+<div class="card"><div class="row spread"><h2>声音与屏幕</h2><button type="button" id="controlRefresh">刷新</button></div>
+<div class="grid">
+<label>喇叭音量（0–100）<input id="speaker" type="range" min="0" max="80" step="1"></label>
+<label>屏幕亮度（1–100）<input id="brightness" type="range" min="1" max="100" step="1"></label>
+<label>字幕<input id="captions" type="checkbox"></label>
+</div>
+<p id="controlInfo"></p>
+<div class="actions"><button type="button" id="muteToggle">静音 / 恢复</button><button type="button" id="screenToggle">关屏 / 打开屏幕</button></div>
+</div>
 <div class="card"><div class="row spread"><h2>硬件与系统</h2><button id="refresh">刷新状态</button></div><dl id="hardware"></dl></div>
 <div class="card"><h2>对话诊断</h2><dl id="metrics"></dl><p>首帧与首播均从收到识别字幕开始计时。</p></div>
 <div class="card danger"><h2>恢复出厂设置</h2>
@@ -90,7 +99,6 @@ dt{flex-shrink:0}dd{overflow-wrap:anywhere;text-align:right;font-size:14px;font-
 <div class="grid">
 <label class="all">服务地址<input id="root" type="url" required maxlength="192" placeholder="https://agent.example.net"></label>
 <label class="all">设备令牌<input id="token" type="password" maxlength="256" autocomplete="new-password"></label>
-<label>本机喇叭音量（0–80）<input id="speaker" type="number" required min="0" max="80"></label>
 <label>实际对话地址<input id="socket" readonly></label>
 <label class="all"><input type="checkbox" id="greeting"> 等待服务端欢迎语，最多等待 3 秒</label>
 <label class="all"><input type="checkbox" id="plain"> 允许 HTTP / WS 明文连接，仅用于隔离的测试网络</label>
@@ -169,7 +177,10 @@ function render(s,initial){
  text('mode',s.provisioning?'配网热点':s.online?'局域网':'网络断开');
  text('updated','更新于 '+new Date().toLocaleTimeString('zh-CN',{hour12:false}));
  text('phase',s.provisioning?'等待配网':!s.service?'请配置服务':phases[s.phase]||s.phase);
- text('audio',s.audio?'音频已就绪 · 音量 '+s.volume:'音频未就绪');
+ text('audio',s.audio?'音频已就绪 · 音量 '+(s.volume_percent??s.volume):'音频未就绪');
+ text('controlInfo',s.control_ready?('音量 '+(s.muted?'已静音（恢复后 '+s.resume_percent+'%）':s.volume_percent+'%')+' · 亮度 '+s.brightness+'% · 屏幕'+(s.screen_on?'打开':'关闭')+' · 场景 '+s.scene+(s.persistence==='failed'?' · 偏好保存失败':s.persistence==='pending'?' · 偏好待保存':'')):'');
+ $('speaker').value=s.muted?0:(s.volume_percent??Math.round((s.volume??60)*100/80));
+ $('brightness').value=s.brightness??50;$('captions').checked=s.captions!==false;
  text('wifi',s.online?s.ssid:'未联网');text('signal',s.online?s.rssi+' dBm · '+s.ip:s.ip||'请检查路由器');
  const check=s.service?(checks[s.check]||'尚未检测'):'尚未配置';
  text('agent',check); text('agentVersion',s.service?'服务端版本 '+(s.agent_version||'—'):'');
@@ -186,7 +197,7 @@ function render(s,initial){
  $('probe').disabled=s.busy||s.check==='running'||!s.service;$('scan').disabled=!s.can_net||s.busy;
  if(initial){
   $('ssid').value=s.ssid||'';$('wifiPass').placeholder=s.ssid?'网络未变时留空保留原密码':'请输入网络密码';
-  $('root').value=s.root||'';$('speaker').value=s.volume??60;$('greeting').checked=s.greeting??true;
+  $('root').value=s.root||'';$('greeting').checked=s.greeting??true;
   $('plain').checked=!!s.allow_http;$('token').placeholder=s.service?'地址未变时留空保留原令牌':'填入设备专属令牌';
   preview();
  }
@@ -285,8 +296,20 @@ $('connection').onsubmit=e=>{
  e.preventDefault();const root=$('root').value.trim(),token=$('token').value.trim();
  if((root!==state.root||!state.service)&&!token)return notice('请为当前服务地址填写设备令牌',true);
  if(!/^(https|wss):\/\//.test(root)&&!$('plain').checked)return notice('请使用 HTTPS 或 WSS 地址',true);
- return save('config',{root,token,volume:Number($('speaker').value),greeting:$('greeting').checked,allow_http:$('plain').checked});
+ return save('config',{root,token,greeting:$('greeting').checked,allow_http:$('plain').checked});
 };
+async function controlAction(action,params,persistent){
+ try{
+  await api('control',{action,params,persist:!!persistent,scope:persistent?'preference':'boot'});
+  notice('已执行');await refresh();
+ }catch(e){notice(e.message,true)}
+}
+$('speaker').onchange=()=>controlAction('set_volume',{percent:Math.max(1,Number($('speaker').value))},true);
+$('brightness').onchange=()=>controlAction('set_brightness',{percent:Math.max(1,Number($('brightness').value))},true);
+$('captions').onchange=()=>controlAction('set_captions',{enabled:$('captions').checked},true);
+$('muteToggle').onclick=()=>controlAction('set_mute',{enabled:!state.muted},false);
+$('screenToggle').onclick=()=>controlAction('set_screen',{on:!state.screen_on},false);
+$('controlRefresh').onclick=()=>refresh();
 $('prompt').oninput=()=>text('count',Array.from($('prompt').value).length+' / 4000');
 function aiValues(){
  return {system_prompt:$('prompt').value.trim(),voice:$('voice').value,speech_rate:Number($('rate').value),

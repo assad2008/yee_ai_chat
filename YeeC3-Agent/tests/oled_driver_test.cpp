@@ -72,5 +72,13 @@ int main() {
     CHECK(panel.writes==on_writes+8);
     panel.fail_next=true;
     CHECK(!display_power(false) && panel.on && display_on());
-    std::puts("PASS simulated OLED: addressing, page diff, dim/wake, display-off and failed transfer recovery");
+    // Runtime brightness: 50% keeps 0x80/0x20 compatibility, other levels scale.
+    CHECK(display_set_contrast(50,false) && panel.contrast==0x80);
+    CHECK(display_set_contrast(50,true) && panel.contrast==0x20);
+    CHECK(display_set_contrast(100,false) && panel.contrast==0xFF);
+    s.dim=false;s.brightness=50;present(s);CHECK(panel.contrast==0x80);
+    s.brightness=30;present(s);CHECK(panel.contrast==uint8_t((30*255+50)/100));
+    s.dim=true;present(s);CHECK(panel.contrast==uint8_t(((30*255+50)/100)/4));
+    s.dim=false;s.brightness=50;
+    std::puts("PASS simulated OLED: addressing, page diff, dim/wake, brightness, display-off and failed transfer recovery");
 }

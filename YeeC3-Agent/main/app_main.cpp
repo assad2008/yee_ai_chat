@@ -25,14 +25,17 @@ uint32_t now_ms() { return uint32_t(esp_timer_get_time()/1000); }
 void wait_ms(unsigned ms) { vTaskDelay(pdMS_TO_TICKS(ms)); }
 bool configured=false;
 
-// Display policy: desktop clock.  Dim after 60 s and keep the clock visible;
-// auto-off is intentionally disabled so the device can double as a clock.
-constexpr uint32_t kDimAfterMs=60000;
+// Display policy comes from the runtime control state: daily dim/off seconds,
+// manual off and scenes. Dim/off timers only run while idle (not in a session
+// and not on a temporary device page).
 uint32_t active_at=0;
 Failure last_error=Failure::None;
 
 void wake_display(uint32_t now) {
     active_at=now;
+}
+void admin_control_status(ControlStatus* out) {
+    if (out) control_snapshot(*out);
 }
 
 TaskHandle_t ui_task=nullptr;
@@ -89,6 +92,7 @@ void show(View view) {
 }
 
 void portal() {
+    display_power(true);
     char ap[18], pass[9];
     std::snprintf(ap,sizeof(ap),"YEEAI-%04X",unsigned(esp_random()&65535));
     std::snprintf(pass,sizeof(pass),"%08u",unsigned(esp_random()%100000000u));
@@ -139,6 +143,7 @@ bool boot_shortcut() {
 // Saved Wi-Fi failed to connect: keep the reason on screen and wait for a
 // short press instead of dropping straight into the AP provisioning portal.
 void await_setup() {
+    display_power(true);
     uint32_t down_at=0, paint=0;
     bool down=false;
     for (;;) {
@@ -162,12 +167,14 @@ void await_setup() {
     }
 }
 
-void home(uint32_t now,bool show_device,int volume) {
+void home(uint32_t now,bool show_device,const PageInfo& page) {
     static VoiceDisplay voice;
     static auto previous=View::Boot;
     static uint32_t since=0,signal_at=0;
     static int rssi=0;
     static uint8_t level=0;
+    ControlStatus ctrl{};
+    control_snapshot(ctrl);
     snapshot(voice);
     const auto& d=voice.state;
     const bool session=d.pending ||
@@ -175,16 +182,43 @@ void home(uint32_t now,bool show_device,int volume) {
     const bool online_now=online();
     const Failure effective=!online_now?Failure::Offline:
         !d.ready?(configured?Failure::Codec:Failure::Setup):d.error;
-    // A new fault resets the idle timer so the reason is readable; the panel
-    // itself is never blanked in this profile.
+    // A new fault resets the idle timer so the reason is readable and visible.
     if (effective!=last_error) {
         if (effective!=Failure::None) wake_display(now);
         last_error=effective;
     }
     if (session) wake_display(now);
+    const bool must_show=!online_now || effective!=Failure::None || d.pending ||
+        d.service.result==Check::Running || d.phase==Phase::Fault;
+    const bool idle=!session && !show_device && !must_show;
+    const uint32_t dim_ms=ctrl.dim_s*1000u;
+    const uint32_t off_ms=ctrl.off_s*1000u;
+    const uint32_t quiet_ms=now-active_at;
+    const bool timed_off=idle && off_ms>0 && quiet_ms>=off_ms;
+    const bool timed_dim=idle && dim_ms>0 && quiet_ms>=dim_ms && !timed_off;
+    bool powered=true;
+    if (must_show) powered=true;
+    else if (ctrl.manual_off) powered=false;
+    else if (ctrl.scene==ControlScene::Sleep && !session) powered=false;
+    else if (timed_off) powered=false;
+    const bool dim_now=powered && !must_show && !session && !show_device && timed_dim;
+    display_power(powered);
     ui::Screen s;
     s.online=online_now;
     s.view=ui::choose_view(d,s.online,show_device);
+    if (show_device && s.view==View::Device) {
+        if (page.page==ControlPage::Weather) {
+            s.view=View::Weather;
+            s.weather_city=std::string_view(page.city);
+            s.weather_text=std::string_view(page.text);
+            s.weather_updated=std::string_view(page.updated);
+            s.temperature=page.temperature;
+            s.has_temperature=page.has_temperature;
+        } else if (page.page==ControlPage::Calendar) {
+            s.view=View::Calendar;
+            s.lunar=std::string_view(page.lunar);
+        }
+    }
     s.now=now;
     if (s.view!=previous) {
         since=now;
@@ -192,15 +226,19 @@ void home(uint32_t now,bool show_device,int volume) {
         level=0;
     }
     s.elapsed=now-since;
-    s.dim=!session && !show_device && now-active_at>=kDimAfterMs;
+    s.dim=dim_now;
+    s.brightness=uint8_t(ctrl.brightness<1?1:ctrl.brightness>100?100:ctrl.brightness);
+    s.captions=ctrl.captions;
     s.repeat=d.repeat;
-    s.volume=uint8_t(volume);
+    s.volume=uint8_t(ctrl.muted?0:ctrl.volume_percent);
     s.error=effective;
     s.played_ms=voice.played_ms;
     s.buffering=d.phase==Phase::Buffer;
     s.caption=voice.caption;
     s.recognizing=voice.recognizing;
     s.notice=voice.notice;
+    s.notice_error=voice.notice_error;
+    control_note_dimmed(dim_now);
     // Peak hold with a short release. No invented signal during silence.
     if (s.view==View::Listen) {
         level=uint8_t(std::max<int>(voice.level,level-3));
@@ -220,15 +258,16 @@ void home(uint32_t now,bool show_device,int volume) {
         s.primary=ip;
         s.secondary=admin_name();
     }
-    if (s.view==View::Clock) {
+    if (s.view==View::Clock || s.view==View::Calendar) {
         const time_t utc=std::time(nullptr);
         tm local{};
         if (utc>=1700000000 && localtime_r(&utc,&local)) {
-            s.month=local.tm_mon+1;
-            s.day=local.tm_mday;
-            s.weekday=local.tm_wday;
-            s.hour=local.tm_hour;
-            s.minute=local.tm_min;
+            s.year=uint16_t(local.tm_year+1900);
+            s.month=uint8_t(local.tm_mon+1);
+            s.day=uint8_t(local.tm_mday);
+            s.weekday=uint8_t(local.tm_wday);
+            s.hour=uint8_t(local.tm_hour);
+            s.minute=uint8_t(local.tm_min);
         }
     }
     present(s);
@@ -254,16 +293,26 @@ extern "C" void app_main() {
         show(View::StorageError);
         return;
     }
+    xmini::led_open();
     setenv("TZ","CST-8",1);
     tzset();
     network_init();
-    if (!serve(diagnostics,request_check,set_maintenance)) { show(View::WebError); return; }
 
     // Load saved credentials before drawing anything: a configured device must
     // go straight to "connecting", never show the press-for-setup welcome page.
     Settings cfg,pending_cfg,saved_cfg;
     const bool retry_network=load("pending",pending_cfg);
     const bool saved_network=load("active",saved_cfg);
+    const int legacy_volume=retry_network?int(pending_cfg.volume):
+        saved_network?int(saved_cfg.volume):60;
+    const int boot_volume=control_initialize(legacy_volume);
+    AdminHooks admin_hooks{};
+    admin_hooks.status=diagnostics;
+    admin_hooks.check=request_check;
+    admin_hooks.maintenance=set_maintenance;
+    admin_hooks.control=control_http;
+    admin_hooks.control_status=admin_control_status;
+    if (!serve(admin_hooks)) { show(View::WebError); return; }
     if (!retry_network && !saved_network) {
         boot_shortcut();
         portal();
@@ -301,10 +350,11 @@ extern "C" void app_main() {
     bool sound=false;
     if (configured) {
         show(View::Check);
-        sound=start_audio_workers(cfg,xmini::codec_open(board,cfg.volume));
+        sound=start_audio_workers(cfg,xmini::codec_open(board,boot_volume));
     }
     uint32_t show_since=now_ms(),show_for=0,down_at=0,down_at_network=0,paint=now_ms()-500;
     bool down=false;
+    PageInfo shown_page{};
     active_at=now_ms();
     for (;;) {
         if (restart_requested()) { wait_ms(500); esp_restart(); }
@@ -324,6 +374,7 @@ extern "C" void app_main() {
                 if (!down) {
                     down=true;
                     down_at=at;
+                    control_user_wake();
                     wake_display(now);
                     paint=now-200;
                     if (key_wake) gpio_intr_disable(xmini::boot);
@@ -331,11 +382,13 @@ extern "C" void app_main() {
             } else if (!down) {
                 // The tap finished while the task was waking from light sleep.
                 // Reconstruct the press duration from the ISR timestamp.
+                control_user_wake();
                 wake_display(now);
                 const auto held=now-at;
                 if (held>=1000) {
                     show_since=now;
                     show_for=60000;
+                    shown_page=PageInfo{};
                 } else if (held>=35 && sound) {
                     show_for=0;
                     toggle_voice();
@@ -350,6 +403,7 @@ extern "C" void app_main() {
                 down_at=now;
                 // Any physical press wakes the panel immediately, including
                 // while a session is already running.
+                control_user_wake();
                 wake_display(now);
                 paint=now-200;
                 if (key_wake) gpio_intr_disable(xmini::boot);
@@ -363,14 +417,30 @@ extern "C" void app_main() {
             down=false;
             rearm_key();
             const auto held=now-down_at;
+            control_user_wake();
             if (held>=1000) {
                 wake_display(now);
                 show_since=now;
                 show_for=60000;
+                shown_page=PageInfo{};
             } else if (held>=35 && sound) {
                 wake_display(now);
                 show_for=0;
                 toggle_voice();
+            }
+            paint=now-200;
+        }
+        PageInfo page;
+        if (control_take_page_request(page)) {
+            wake_display(now);
+            if (page.page==ControlPage::Device || page.page==ControlPage::Weather ||
+                page.page==ControlPage::Calendar) {
+                show_since=now;
+                show_for=60000;
+                shown_page=page;
+            } else {
+                show_for=0;
+                shown_page=PageInfo{};
             }
             paint=now-200;
         }
@@ -380,17 +450,26 @@ extern "C" void app_main() {
         }
         if (now-paint>=200) {
             if (show_for && now-show_since>=show_for) {
-                // The device page gets its full minute; the same interaction
-                // timestamp then makes it dim immediately instead of blanking.
+                // Temporary pages get their full minute, then the normal idle
+                // display timer starts fresh for the clock.
                 show_for=0;
+                shown_page=PageInfo{};
+                wake_display(now);
             }
-            home(now,show_for!=0,cfg.volume);
+            home(now,show_for!=0,shown_page);
             paint=now;
         }
         uint32_t wait=200;
         if (down) wait=15;
         else if (show_for) wait=200;
-        else if (now-active_at>=kDimAfterMs) wait=1000;
+        else {
+            ControlStatus ctrl{};
+            control_snapshot(ctrl);
+            const uint32_t quiet_ms=now-active_at;
+            const bool idle_off=ctrl.off_s>0 && quiet_ms>=ctrl.off_s*1000u;
+            if (ctrl.dimmed || ctrl.manual_off || ctrl.scene==ControlScene::Sleep || idle_off)
+                wait=1000;
+        }
         ulTaskNotifyTake(pdTRUE,pdMS_TO_TICKS(wait));
     }
 }

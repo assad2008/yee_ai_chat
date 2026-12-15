@@ -1,6 +1,7 @@
 #include "session.hpp"
 #include "cJSON.h"
 #include <algorithm>
+#include <cstdio>
 #include <cstring>
 #include <memory>
 
@@ -29,7 +30,19 @@ void Session::start(uint32_t now, bool expect_greeting) {
     question_.clear();
     reply_.clear();
     notice_.clear();
-    turn_v1_ = text_delta_v1_ = cancel_v1_ = report_v1_ = false;
+    notice_error_ = false;
+    turn_v1_ = text_delta_v1_ = cancel_v1_ = report_v1_ = control_v1_ = false;
+    cmd_head_ = cmd_count_ = 0;
+    has_home_event_ = false;
+    home_event_ = HomeEvent{};
+    control_request_id_[0] = 0;
+    control_turn_id_ = 0;
+    control_action_ = ControlAction::None;
+    control_page_ = ControlPage::None;
+    control_scene_ = ControlScene::Normal;
+    control_city_[0] = control_text_[0] = control_updated_[0] = control_lunar_[0] = 0;
+    control_temp_ = 0;
+    control_has_temp_ = false;
     cancel_pending_ = false;
     discard_ = false;
     turn_audio_ = false;
@@ -52,6 +65,22 @@ void Session::stop(bool fault) {
     discard_ = false;
     cancel_pending_ = false;
     report_pending_ = false;
+    cmd_head_ = cmd_count_ = 0;
+}
+
+bool Session::take_command(ControlCommand& out) {
+    if (cmd_count_ == 0) return false;
+    out = commands_[cmd_head_];
+    cmd_head_ = uint8_t((cmd_head_ + 1) % 4);
+    --cmd_count_;
+    return true;
+}
+
+bool Session::take_home_event(HomeEvent& out) {
+    if (!has_home_event_) return false;
+    out = home_event_;
+    has_home_event_ = false;
+    return true;
 }
 
 bool Session::request_cancel(uint32_t now) {
@@ -73,6 +102,7 @@ bool Session::request_cancel(uint32_t now) {
     reply_.clear();
     peak_ = 0;
     turn_audio_ = false;
+    cmd_head_ = cmd_count_ = 0;
     cancel_turn_ = turn_id_;
     cancel_pending_ = true;
     phase_ = Phase::Cancel;
@@ -120,6 +150,7 @@ Result Session::control(uint32_t now) {
                 else if (!std::strcmp(capability,"text_delta_v1")) text_delta_v1_ = true;
                 else if (!std::strcmp(capability,"cancel_v1")) cancel_v1_ = true;
                 else if (!std::strcmp(capability,"playback_report_v1")) report_v1_ = true;
+                else if (!std::strcmp(capability,"control_v1")) control_v1_ = true;
             }
         }
         // The server owns the idle policy. 0 keeps the local 35 s fallback;
@@ -230,10 +261,12 @@ Result Session::control(uint32_t now) {
         peak_=0;
         turn_audio_=false;
         report_pending_=false;
+        cmd_head_=cmd_count_=0;
         question_.clear();
         reply_.clear();
         notice_ = field(root.get(),"message") ? field(root.get(),"message") : "";
         if (notice_.size()>64) notice_.resize(64);
+        notice_error_ = true;
         notice_at_ = now;
         phase_ = Phase::Listen;
     } else if (!std::strcmp(type,"turn.cancelled")) {
@@ -253,6 +286,7 @@ Result Session::control(uint32_t now) {
         peak_=0;
         turn_audio_=false;
         report_pending_=false;
+        cmd_head_=cmd_count_=0;
         question_.clear();
         reply_.clear();
         phase_ = Phase::Listen;
@@ -287,12 +321,110 @@ Result Session::control(uint32_t now) {
         // Sent once when Drain reaches Tail, so "playback done" is the real
         // end of the queued audio, not the moment the server stopped sending.
         phase_ = Phase::Drain;
+    } else if (!std::strcmp(type,"control.complete")) {
+        if (!control_v1_) return Result::Ok; // old firmware ignores unknown events
+        if (!field(root.get(),"next") || !id) return Result::BadControl;
+        const char* next = field(root.get(),"next");
+        if (std::strcmp(next,"listen") && std::strcmp(next,"home")) return Result::BadControl;
+        if (phase_!=Phase::Thinking && phase_!=Phase::Buffer) {
+            // An idempotent repeat after the turn already returned to Listen
+            // must not fault the connection; stale events for old turns are
+            // ignored the same way.
+            return Result::Ok;
+        }
+        if (id && turn_id_ && id!=turn_id_) return Result::Ok;
+        const char* rid = field(root.get(),"request_id");
+        if (rid && control_request_id_[0] && std::strcmp(rid,control_request_id_))
+            return Result::Ok;
+        if (frames_.size()!=0 || phase_==Phase::Cancel) return Result::Ok;
+        const char* line = field(root.get(),"notice");
+        notice_.clear();
+        if (line) {
+            const size_t full = std::strlen(line);
+            const size_t cut = full < 60 ? full : 60;
+            notice_.assign(line, cut);
+            if (cut < full) {
+                // Do not split a UTF-8 sequence at the byte limit. Remove the
+                // incomplete trailing sequence (continuation bytes + lead).
+                while (!notice_.empty() &&
+                       (static_cast<uint8_t>(notice_.back()) & 0xC0) == 0x80)
+                    notice_.pop_back();
+                if (!notice_.empty() && static_cast<uint8_t>(notice_.back()) >= 0xC0)
+                    notice_.pop_back();
+            }
+        }
+        notice_at_ = now;
+        notice_error_ = false;
+        timed_ = waiting_audio_ = waiting_play_ = false;
+        peak_ = 0;
+        turn_audio_ = false;
+        reply_.clear();
+        if (!std::strcmp(next,"listen")) {
+            phase_ = Phase::Listen;
+            last_ = now;
+            return Result::Ok;
+        }
+        // next == "home": commit the prepared page / sleep state and close the
+        // conversation on this connection.
+        if (control_action_ == ControlAction::ShowPage) {
+            home_event_.action = ControlAction::ShowPage;
+            home_event_.page = control_page_;
+            home_event_.scene = ControlScene::Normal;
+            std::snprintf(home_event_.city, sizeof(home_event_.city), "%s", control_city_);
+            std::snprintf(home_event_.text, sizeof(home_event_.text), "%s", control_text_);
+            std::snprintf(home_event_.updated, sizeof(home_event_.updated), "%s", control_updated_);
+            std::snprintf(home_event_.lunar, sizeof(home_event_.lunar), "%s", control_lunar_);
+            home_event_.temperature = control_temp_;
+            home_event_.has_temperature = control_has_temp_;
+            has_home_event_ = true;
+        } else if (control_action_ == ControlAction::SetScene) {
+            home_event_.action = ControlAction::SetScene;
+            home_event_.scene = control_scene_;
+            home_event_.page = ControlPage::None;
+            has_home_event_ = true;
+        }
+        weather_ = false;
+        stop();
+        last_ = now;
+        return Result::Ok;
     } else if (!std::strcmp(type,"agent.command")) {
         const char* action = field(root.get(),"action");
         if (!action) return Result::BadControl;
-        if (!std::strcmp(action,"show_weather") || !std::strcmp(action,"end_session")) {
+        const char* rid = field(root.get(),"request_id");
+        if (!rid && (!std::strcmp(action,"show_weather") || !std::strcmp(action,"end_session"))) {
             weather_ = !std::strcmp(action,"show_weather");
             stop();
+        } else if (control_v1_) {
+            ControlCommand cmd{};
+            if (!parse_control_command(root.get(), now, cmd)) return Result::BadControl;
+            // A control action must belong to the current spoken turn while
+            // the session is in Thinking; stale/expired commands get a failure
+            // result rather than tearing down the connection.
+            if (!cmd.turn_id || !turn_id_ || cmd.turn_id != turn_id_) {
+                cmd.valid = false;
+                std::snprintf(cmd.error_code, sizeof(cmd.error_code), "stale_turn");
+            } else if (phase_ != Phase::Thinking) {
+                cmd.valid = false;
+                std::snprintf(cmd.error_code, sizeof(cmd.error_code), "expired");
+            }
+            if (cmd_count_ < 4) {
+                commands_[(cmd_head_ + cmd_count_) % 4] = cmd;
+                ++cmd_count_;
+            }
+            if (cmd.valid) {
+                std::snprintf(control_request_id_, sizeof(control_request_id_), "%s", cmd.request_id);
+                control_turn_id_ = cmd.turn_id;
+                control_action_ = cmd.action;
+                control_page_ = cmd.page;
+                control_scene_ = cmd.scene;
+                std::snprintf(control_city_, sizeof(control_city_), "%s", cmd.page_city);
+                std::snprintf(control_text_, sizeof(control_text_), "%s", cmd.page_text);
+                std::snprintf(control_updated_, sizeof(control_updated_), "%s", cmd.page_updated);
+                std::snprintf(control_lunar_, sizeof(control_lunar_), "%s", cmd.page_lunar);
+                control_temp_ = cmd.page_temp;
+                control_has_temp_ = cmd.has_page_temp;
+            }
+            last_ = now;
         }
     } else if (std::strcmp(type,"agent.activity")) {
         return Result::Ok; // pong and unknown optional events are not user activity
@@ -433,7 +565,7 @@ void Session::tick(uint32_t now) {
             if (dt>=3000) { phase_=Phase::Listen; last_=now; }
             break;
         case Phase::Listen:
-            if (!notice_.empty() && now-notice_at_>=3000) notice_.clear();
+            if (!notice_.empty() && now-notice_at_>=3000) { notice_.clear(); notice_error_ = false; }
             if (idle_ms_ && dt>idle_ms_) stop();
             break;
         case Phase::Thinking: if (dt>45000) stop(true); break;

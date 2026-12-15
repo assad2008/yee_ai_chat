@@ -55,7 +55,7 @@ const char* parse_service(const char* body,size_t n,const Settings& active,Setti
         std::strlen(root->valuestring)>=sizeof(s.root) ||
         !cJSON_IsBool(cJSON_GetObjectItemCaseSensitive(obj.get(),"greeting")) ||
         !cJSON_IsBool(cJSON_GetObjectItemCaseSensitive(obj.get(),"allow_http")) ||
-        !cJSON_IsNumber(v) || v->valuedouble!=v->valueint)
+        (v && (!cJSON_IsNumber(v) || v->valuedouble!=v->valueint)))
         return incomplete;
     s=active;
     std::strcpy(s.root,root->valuestring);
@@ -67,7 +67,9 @@ const char* parse_service(const char* body,size_t n,const Settings& active,Setti
     } else if (std::strcmp(s.root,active.root)) {
         return R"({"error":"更换服务地址时必须重新填写设备令牌"})";
     }
-    s.volume=v->valueint;
+    // Volume moved to the independent preference record. Legacy pages may
+    // still submit it; newer pages omit it and keep the active value.
+    if (v) s.volume=v->valueint;
     s.expect_greeting=cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(obj.get(),"greeting"));
     s.allow_http=cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(obj.get(),"allow_http"));
     if (!valid(s))
