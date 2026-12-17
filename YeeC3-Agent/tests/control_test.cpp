@@ -222,6 +222,23 @@ static void engine_test() {
     CHECK(hello.find("\"features\":[\"audio\",\"display\",\"status\",\"scene_basic\"]")!=std::string::npos);
     const auto hello_p1=control_format_hello(state,kControlFeatureLed|kControlFeatureWeatherPage|kControlFeatureCalendarPage);
     CHECK(hello_p1.find("\"led\",\"weather_page\",\"calendar_page\"")!=std::string::npos);
+    const auto hello_battery=control_format_hello(state,kControlFeatureBattery);
+    CHECK(hello_battery.find("\"battery\"")!=std::string::npos);
+
+    // Battery status query parses and formats like the other status sections;
+    // the hardware reading itself is filled in voice.cpp / xmini battery ADC.
+    auto battery_cmd=parse(R"({"type":"agent.command","action":"get_status","request_id":"c_bat","turn_id":1,"params":{"section":"battery"},"persist":false,"scope":"boot"})");
+    CHECK(battery_cmd.valid && battery_cmd.action==ControlAction::GetStatus &&
+          battery_cmd.section==ControlSection::Battery);
+    out=control_execute(state,battery_cmd,5000);
+    CHECK(out.success && out.has_section && out.section==ControlSection::Battery &&
+          out.revision==state.revision);
+    out.has_battery=true;
+    out.battery_percent=85;
+    const auto battery_json=control_format_result(battery_cmd,out,9);
+    CHECK(battery_json.find("\"section\":\"battery\"")!=std::string::npos);
+    CHECK(battery_json.find("\"percent\":85")!=std::string::npos);
+    CHECK(control_json_fits(battery_json));
 
     // Study / story scenes and LED state
     out=control_execute(state,parse(R"({"type":"agent.command","action":"set_scene","request_id":"c_study","turn_id":1,"params":{"name":"study"},"persist":false,"scope":"boot"})"),6000);

@@ -239,6 +239,7 @@ SERVER_CONTROL_FEATURES: tuple[str, ...] = (
     "led",
     "weather_page",
     "calendar_page",
+    "battery",
 )
 
 

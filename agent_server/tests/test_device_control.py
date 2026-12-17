@@ -199,6 +199,83 @@ def test_pipeline_control_turn_sets_volume_and_continues() -> None:
     asyncio.run(run())
 
 
+def test_battery_status_policy_result_and_reply() -> None:
+    decision = detect_device_intent("还剩多少电")
+    plan, failure = plan_control(decision, ALL_FEATURES, revision=17)
+    assert failure is None and plan is not None
+    assert plan.action == "get_status" and plan.params == {"section": "battery"}
+    _, failure = plan_control(decision, frozenset({"status"}), revision=17)
+    assert failure is not None and failure.code == "unsupported"
+    assert "读不到电量" in failure.reply
+
+    battery = {
+        "type": "device.command.result",
+        "request_id": "c_bat",
+        "turn_id": 3,
+        "action": "get_status",
+        "success": True,
+        "code": "ok",
+        "data": {"section": "battery", "percent": 85, "revision": 18},
+        "persistence": "none",
+        "elapsed_ms": 4,
+    }
+    validated = validate_result(battery, 3, "get_status")
+    assert validated is not None
+    text, notice, nxt = format_result_reply("get_status", validated)
+    assert "百分之85" in text and notice == "" and nxt == "listen"
+    bad = {**battery, "data": {**battery["data"], "percent": 101}}
+    assert validate_result(bad, 3, "get_status") is None
+    missing = {**battery, "data": {"section": "battery", "revision": 18}}
+    assert validate_result(missing, 3, "get_status") is None
+
+    unavailable = {
+        "success": False,
+        "code": "unsupported",
+        "data": {"section": "battery", "revision": 18},
+        "persistence": "none",
+    }
+    text, _, _ = format_result_reply("get_status", unavailable)
+    assert "读不到设备电量" in text
+
+
+def test_pipeline_battery_query_speaks_percentage() -> None:
+    websocket = FakeWebSocket()
+    session = make_session(websocket, "还剩多少电")
+
+    async def hook(message: dict) -> None:
+        if message.get("type") == "agent.command":
+            reply = {
+                "type": "device.command.result",
+                "request_id": message["request_id"],
+                "turn_id": message["turn_id"],
+                "action": message["action"],
+                "success": True,
+                "code": "ok",
+                "data": {"section": "battery", "percent": 83, "revision": 18},
+                "persistence": "none",
+                "elapsed_ms": 5,
+            }
+            await session.on_text(json.dumps(reply, ensure_ascii=False))
+
+    websocket.hook = hook
+
+    async def run() -> None:
+        await session.process_utterance(b"\x00\x00" * 16000)
+        commands = [m for m in websocket.texts if m.get("type") == "agent.command"]
+        assert len(commands) == 1
+        assert commands[0]["action"] == "get_status"
+        assert commands[0]["params"] == {"section": "battery"}
+        replies = [
+            m.get("text", "")
+            for m in websocket.texts
+            if m.get("type") in {"reply_text", "response.text.delta"}
+        ]
+        assert any("百分之83" in text for text in replies)
+        await session.cancel_tasks()
+
+    asyncio.run(run())
+
+
 def test_pipeline_muted_control_completes_without_audio() -> None:
     websocket = FakeWebSocket()
     session = make_session(websocket, "先静音")

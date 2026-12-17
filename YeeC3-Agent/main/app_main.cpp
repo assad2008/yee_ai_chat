@@ -293,7 +293,9 @@ extern "C" void app_main() {
         show(View::StorageError);
         return;
     }
-    xmini::led_open();
+    // Battery sensing and the WS2812 LED share GPIO2.  Prefer the battery
+    // when a plausible divider reading is present; otherwise keep the LED.
+    if (!xmini::battery_init()) xmini::led_open();
     setenv("TZ","CST-8",1);
     tzset();
     network_init();

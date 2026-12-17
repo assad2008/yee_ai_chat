@@ -147,3 +147,31 @@ def test_legacy_negation_guard() -> None:
     assert detect_intent("别结束对话") != INTENT_END
     assert detect_intent("不想聊了") == INTENT_END
     assert detect_intent("关屏") is None
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "电量多少",
+        "现在电量还有多少",
+        "还剩多少电",
+        "还有多少电量",
+        "电池还有多少电",
+        "查一下电量",
+        "帮我看看还剩多少电",
+        "你能读电量吗",
+        "支持电量查询吗",
+        "电池还有电吗",
+        "还剩百分之多少的电",
+    ],
+)
+def test_battery_queries_route_to_status(text: str) -> None:
+    result = detect_device_intent(text)
+    assert result.decision == "execute", (text, result)
+    assert result.action == "get_status", (text, result)
+    assert result.params == {"section": "battery"}, (text, result)
+
+
+@pytest.mark.parametrize("text", ["电池怎么充电", "手机还有多少电", "电池是什么原理"])
+def test_battery_non_queries_stay_chat(text: str) -> None:
+    assert detect_device_intent(text).decision == "chat", text

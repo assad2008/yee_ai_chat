@@ -136,7 +136,7 @@ def validate_result(msg: dict, turn_id: int, action: str) -> dict | None:
                 return None
         elif action == "get_status":
             section = data.get("section")
-            if section not in {"audio", "display", "network", "system", "summary"}:
+            if section not in {"audio", "display", "network", "system", "summary", "battery"}:
                 return None
             if section == "audio":
                 if not (
@@ -150,6 +150,9 @@ def validate_result(msg: dict, turn_id: int, action: str) -> dict | None:
                     type(data.get("on")) is bool
                     and _is_int(data.get("brightness"))
                 ):
+                    return None
+            if section == "battery":
+                if not (_is_int(data.get("percent")) and 0 <= data["percent"] <= 100):
                     return None
         elif action == "save_preferences":
             if persistence != "saved":
@@ -335,8 +338,13 @@ def format_result_reply(
     success = bool(result.get("success"))
     code = str(result.get("code", ""))
     data = result.get("data") or {}
+    battery_query = action == "get_status" and data.get("section") == "battery"
     if not success:
         text = _FAILURE_REPLIES.get(code, "设备执行没有成功。")
+        if battery_query and code == "unsupported":
+            text = "现在读不到设备电量。"
+        elif battery_query and code == "timeout":
+            text = "没有收到设备确认，暂时读不到电量。"
         if code == "storage_error" and action == "save_preferences":
             text = "本次已调整，但没有保存下来。"
         if code in {"cancelled", "stale_turn", "expired"}:
@@ -398,6 +406,9 @@ def format_result_reply(
         if section == "network":
             text = data.get("summary") or data.get("answer") or "网络状态已读取。"
             return str(text), "", "listen"
+        if section == "battery":
+            pct = _percent(data)
+            return f"现在电量百分之{pct}。", "", "listen"
         if section == "system":
             text = data.get("summary") or data.get("answer") or "设备状态已读取。"
             return str(text), "", "listen"

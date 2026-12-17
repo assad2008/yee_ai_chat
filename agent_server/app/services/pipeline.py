@@ -2261,6 +2261,8 @@ class ConnectionSession:
                 section = decision.params.get("section")
                 if section == "display":
                     return "这台设备暂时不能语音查询屏幕状态。"
+                if section == "battery":
+                    return "这台设备读不到电量。"
                 if section in {"network", "system", "summary"}:
                     return "这台设备暂时不能语音查询设备状态。"
             return "这台设备暂时不能语音调节音量。"
@@ -2529,6 +2531,17 @@ class ConnectionSession:
         reply, notice, next_state = format_result_reply(
             plan.action, result, decision=decision
         )
+        if (
+            plan.action == "get_status"
+            and isinstance(plan.params, dict)
+            and plan.params.get("section") == "battery"
+            and reply
+            and self.control_muted
+        ):
+            # Respect device mute: display the battery percentage as a notice
+            # and complete the turn without synthesizing audio.
+            notice = self._truncate_notice(reply)
+            reply = ""
         public = reply or notice or ("已执行。" if result.get("success") else "")
         logger.info(
             "device control result: action=%s ok=%s code=%s persistence=%s reply=%s",

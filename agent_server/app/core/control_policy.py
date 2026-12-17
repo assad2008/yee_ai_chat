@@ -62,12 +62,14 @@ _STATUS_SECTION_FEATURE = {
     "network": "status",
     "system": "status",
     "summary": "status",
+    "battery": "battery",
 }
 
 _FEATURE_FORBIDDEN = {
     "audio": "这台设备暂时不能语音调节音量。",
     "display": "这台设备暂时不能语音控制屏幕。",
     "status": "这台设备暂时不能语音查询状态。",
+    "battery": "这台设备读不到电量。",
     "scene_basic": "这台设备暂时不能语音切换场景模式。",
     "led": "这台设备暂时不能控制彩灯。",
     "weather_page": "这台设备暂时不能显示天气页面。",

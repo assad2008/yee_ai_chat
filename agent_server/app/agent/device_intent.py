@@ -274,6 +274,27 @@ def _delta_from_verb(norm: str, nouns: tuple[str, ...]) -> int | None:
     return -value if negative else value
 
 
+def _looks_like_battery_query(norm: str) -> bool:
+    return bool(
+        re.fullmatch(
+            r"(?:"
+            r"(?:现在|当前|目前|设备|本机|你的|你)?(?:的)?(?:电池)?(?:电量|剩余电量)"
+            r"(?:还)?(?:是)?(?:剩|剩余|有)?(?:多少|几)?(?:怎么样|如何)?(?:了)?"
+            r"|(?:现在|当前|目前|设备|本机|你的|你)?(?:的)?(?:电池)?(?:还)?(?:剩|剩余|有)"
+            r"(?:多少|几)(?:的)?(?:电|电量)(?:了)?"
+            r"|(?:看看|看一下|查一下|查查|查下|读一下|读取|报一下|报报|查看|查询)"
+            r"(?:现在|当前)?(?:的)?(?:电池)?(?:电量|还剩多少电|还有多少电|剩余电量|多少电)"
+            r"|(?:读|读取|查看|看|查|报|播报)(?:一下)?(?:现在|当前)?(?:的)?(?:电池)?"
+            r"(?:电量|多少电|剩余电量)"
+            r"|(?:支持|会)(?:读取|读|查看|看|查询)?(?:电池)?(?:电量|多少电|剩余电量)(?:查询|查看)?"
+            r"|(?:电池)?(?:还)?(?:有电|有没有电)"
+            r"|(?:还)?(?:剩|有)百分之(?:多少|几)(?:的)?电(?:量)?"
+            r")",
+            norm,
+        )
+    )
+
+
 def detect_device_intent(
     text: str,
     *,
@@ -359,6 +380,13 @@ def detect_device_intent(
     if norm.startswith(("暂时", "这次", "本次", "一会儿")):
         norm = re.sub(r"^(暂时|这次|本次|一会儿)", "", norm)
     session_scope = bool(re.search(r"(暂时|这次|本次|一会儿)", raw))
+
+    # Battery level queries are local status reads; never estimate a value
+    # in the model when the board cannot sample its own battery.
+    if _looks_like_battery_query(norm):
+        return IntentDecision(
+            decision="execute", action="get_status", params={"section": "battery"}
+        )
 
     # Exact ambiguous phrases.
     if "减半" in norm:

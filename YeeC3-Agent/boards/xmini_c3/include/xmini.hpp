@@ -44,4 +44,11 @@ float input_gain_db();
 // A mismatch with input_gain_db() explains "it suddenly sounds quieter".
 float input_gain_actual_db();
 bool input_gain_ok();
+// Battery voltage sense on GPIO2 / ADC1_CH2.  Initialization returns true
+// only when a plausible pack is detected; otherwise GPIO2 remains free for
+// the WS2812 LED.  battery_level() re-reads the ADC and reports a 0..100
+// percentage (no charging state is exposed).
+bool battery_init();
+bool battery_ready();
+bool battery_level(int& percent);
 }  // namespace xmini

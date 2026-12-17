@@ -244,6 +244,19 @@ void execute_control_command(const ControlCommand& cmd) {
             else std::snprintf(outcome.summary,sizeof(outcome.summary),"设备运行正常。");
         }
     }
+    // Fill battery reading for status queries; absent/unreadable hardware fails
+    // as unsupported instead of inventing a percentage.
+    if (cmd.action==ControlAction::GetStatus && cmd.section==ControlSection::Battery) {
+        int percent=0;
+        if (outcome.success && xmini::battery_level(percent)) {
+            outcome.has_battery=true;
+            outcome.battery_percent=percent;
+        } else {
+            outcome.success=false;
+            outcome.has_battery=false;
+            set_outcome_code(outcome,"unsupported");
+        }
+    }
     if (recordable) {
         std::lock_guard<std::mutex> lock(control_mutex);
         control_dedup_record(control_dedup,cmd,outcome,now);
@@ -397,6 +410,7 @@ size_t hook_build_hello(void*,char* out,size_t cap) {
         std::lock_guard<std::mutex> lock(control_mutex);
         uint32_t features=kControlFeatureWeatherPage|kControlFeatureCalendarPage;
         if (xmini::led_ready()) features|=kControlFeatureLed;
+        if (xmini::battery_ready()) features|=kControlFeatureBattery;
         hello=control_format_hello(control_state,features);
     }
     if (!out || cap<=hello.size()) return 0;

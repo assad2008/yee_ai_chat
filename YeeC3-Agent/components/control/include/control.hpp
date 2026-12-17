@@ -23,7 +23,7 @@ enum class ControlAction : uint8_t {
     SetLed,
 };
 
-enum class ControlSection : uint8_t { Audio = 0, Display, Network, System, Summary };
+enum class ControlSection : uint8_t { Audio = 0, Display, Network, System, Summary, Battery };
 enum class ControlPage : uint8_t { None = 0, Clock, Device, Weather, Calendar };
 enum class ControlScene : uint8_t { Normal = 0, Quiet, Night, Eco, Sleep, Study, Story };
 enum class ControlScope : uint8_t { Preference = 0, Session, Scene, Boot };
@@ -35,6 +35,7 @@ enum class ControlLedColor : uint8_t {
 constexpr uint32_t kControlFeatureLed = 1u << 0;
 constexpr uint32_t kControlFeatureWeatherPage = 1u << 1;
 constexpr uint32_t kControlFeatureCalendarPage = 1u << 2;
+constexpr uint32_t kControlFeatureBattery = 1u << 3;
 
 const char* control_action_name(ControlAction action);
 const char* control_section_name(ControlSection section);
@@ -166,6 +167,8 @@ struct ControlOutcome {
     bool has_rssi=false;
     uint32_t uptime_s=0;
     bool has_uptime=false;
+    int32_t battery_percent=0;
+    bool has_battery=false;
     char summary[120]{};
     char persistence[12]="none";
     uint32_t params_hash=0;
