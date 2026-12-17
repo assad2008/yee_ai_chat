@@ -252,6 +252,13 @@ static esp_err_t status(httpd_req_t* r) {
         for (const char* feature:names)
             cJSON_AddItemToArray(features,cJSON_CreateString(feature));
     }
+    WifiBook book;
+    wifi_book_load(book);
+    auto* saved_wifi=cJSON_AddArrayToObject(root,"saved_networks");
+    if (saved_wifi) {
+        for (uint8_t i=0;i<book.count && i<kMaxWifiNetworks;++i)
+            cJSON_AddItemToArray(saved_wifi,cJSON_CreateString(book.entries[i].ssid));
+    }
     std::unique_ptr<char,decltype(&cJSON_free)> json(cJSON_PrintUnformatted(root),cJSON_free);
     return json?respond(r,"200 OK",json.get()):respond(r,"503 Unavailable","{}");
 }
@@ -310,8 +317,12 @@ static esp_err_t configure(httpd_req_t* r) {
     const char* error=nullptr;
     if (network) {
         Settings saved;
-        error=parse_network(body.get(),n,load("active",saved)?&saved:nullptr,s);
+        WifiBook book;
+        wifi_book_load(book);
+        error=parse_network(body.get(),n,load("active",saved)?&saved:nullptr,s,&book);
         if (error) return respond(r,"400 Bad Request",error);
+        if (!wifi_find(book,s.ssid) && book.count>=kMaxWifiNetworks)
+            return respond(r,"409 Conflict",R"({"error":"最多保存 8 组 Wi-Fi，请先忘记不用的网络"})");
         if (!stage(s))
             return respond(r,"500 Internal Server Error",R"({"error":"NVS 写入失败，旧设置未变"})");
     } else {
@@ -326,6 +337,39 @@ static esp_err_t configure(httpd_req_t* r) {
     auto err=respond(r,"202 Accepted",network?R"({"pending":true})":R"({"saved":true})");
     reboot=true;
     return err;
+}
+static esp_err_t forget_wifi(httpd_req_t* r) {
+    if (!authorized(r)) return denied(r);
+    if (reboot.load())
+        return respond(r,"409 Conflict",R"({"error":"设备正在重启，请稍后刷新"})");
+    Maintenance guard;
+    if (!guard.active)
+        return respond(r,"409 Conflict",R"({"error":"设备正忙，请在待机时修改网络"})");
+    if (!r->content_len || r->content_len>256)
+        return respond(r,"413 Payload Too Large",R"({"error":"提交内容过长"})");
+    char body[257]{};
+    for (size_t pos=0;pos<r->content_len;) {
+        const int n=httpd_req_recv(r,body+pos,r->content_len-pos);
+        if (n<=0) return ESP_FAIL;
+        pos+=size_t(n);
+    }
+    body[r->content_len]=0;
+    std::unique_ptr<cJSON,decltype(&cJSON_Delete)> obj(
+        cJSON_ParseWithOpts(body,nullptr,true),cJSON_Delete);
+    const cJSON* ssid=obj?cJSON_GetObjectItemCaseSensitive(obj.get(),"ssid"):nullptr;
+    if (!cJSON_IsString(ssid) || !ssid->valuestring[0] ||
+        std::strlen(ssid->valuestring)>=33)
+        return respond(r,"400 Bad Request",R"({"error":"请选择要忘记的网络"})");
+    Settings active;
+    if (load("active",active) && !std::strcmp(active.ssid,ssid->valuestring))
+        return respond(r,"409 Conflict",R"({"error":"当前正在使用的网络不能移除，请直接配置新网络"})");
+    WifiBook book;
+    wifi_book_load(book);
+    if (!wifi_forget(book,ssid->valuestring))
+        return respond(r,"404 Not Found",R"({"error":"没有找到这个已保存网络"})");
+    if (!wifi_book_save(book))
+        return respond(r,"500 Internal Server Error",R"({"error":"保存网络列表失败"})");
+    return respond(r,"200 OK",R"({"forgotten":true})");
 }
 static esp_err_t control(httpd_req_t* r) {
     if (!authorized(r)) return denied(r);
@@ -405,7 +449,7 @@ bool serve(const AdminHooks& hooks) {
     config.max_open_sockets=3;
     config.lru_purge_enable=true;
     config.stack_size=12288;
-    config.max_uri_handlers=13;
+    config.max_uri_handlers=16;
     config.recv_wait_timeout=5;
     httpd_handle_t server=nullptr;
     if (httpd_start(&server,&config)!=ESP_OK) return false;
@@ -419,7 +463,8 @@ bool serve(const AdminHooks& hooks) {
     return add("/",HTTP_GET,page) && add("/api/login",HTTP_POST,login) &&
            add("/api/portal",HTTP_GET,portal_status) &&
            add("/api/logout",HTTP_POST,logout) && add("/api/status",HTTP_GET,status) &&
-           add("/api/wifi",HTTP_POST,configure) && add("/api/agent",HTTP_GET,agent) &&
+           add("/api/wifi",HTTP_POST,configure) && add("/api/wifi/forget",HTTP_POST,forget_wifi) &&
+           add("/api/agent",HTTP_GET,agent) &&
            add("/api/agent",HTTP_POST,agent) &&
            add("/api/factory-reset",HTTP_POST,factory) &&
            add("/api/networks",HTTP_GET,networks) && add("/api/check",HTTP_POST,check) &&

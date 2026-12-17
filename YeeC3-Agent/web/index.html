@@ -83,13 +83,17 @@ dt{flex-shrink:0}dd{overflow-wrap:anywhere;text-align:right;font-size:14px;font-
 <section id="page1" hidden>
 <form id="network" class="card">
 <div class="row spread"><h2>连接 Wi-Fi</h2><button type="button" id="scan">扫描附近网络</button></div>
-<p>支持 2.4 GHz 加密网络，可手动输入隐藏的网络名称。</p>
+<p>支持 2.4 GHz 加密网络，可手动输入隐藏的网络名称。最多保存 8 组；试连成功会加入已保存列表，失败会自动尝试其他已保存网络。</p>
 <select id="networks" aria-label="扫描到的网络" hidden></select>
+<div id="savedBox" hidden>
+<label>已保存的 Wi-Fi<select id="savedWifi"></select></label>
+<div class="actions"><button type="button" id="useWifi">选为待连接网络</button><button type="button" id="forgetWifi">忘记此网络</button></div>
+</div>
 <div class="grid">
 <label>网络名称<input id="ssid" required maxlength="32" autocomplete="off"></label>
 <label>Wi-Fi 密码<input id="wifiPass" type="password" minlength="8" maxlength="63" autocomplete="new-password"></label>
 </div>
-<p>保存后重启试连。新网络失败时自动尝试旧网络，均不可用时开启配网热点。请按屏幕显示的 IP 重新登录。</p>
+<p>保存后重启试连。已保存网络可留空密码，填写则会更新密码；新网络失败时自动尝试其他已保存网络，全部不可用时再提示配网热点。请按屏幕显示的 IP 重新登录。</p>
 <div class="actions"><button class="primary" id="saveWifi">保存并试连</button><small>保留设备的 Agent 配置</small></div>
 </form></section>
 <section id="page2" hidden>
@@ -195,8 +199,14 @@ function render(s,initial){
  ['下行 / 缺序 / CRC',s.frames+' / '+s.gaps+' / '+s.crc],['欠载 / 下行丢帧 / 上行丢帧',s.underruns+' / '+s.down_drops+' / '+s.drops],['首帧 / 首播',ms(s.first_audio_ms)+' / '+ms(s.first_play_ms)],['尾音 / DMA 清理 / 输入增益',s.tail_ms+' ms / '+s.stale+' 帧 / '+s.input_gain_db+' dB'],['Wi-Fi 重试',s.wifi_failures]]);
  $('tab2').disabled=!s.can_service;$('tab3').disabled=!s.can_service||!s.service;
  $('probe').disabled=s.busy||s.check==='running'||!s.service;$('scan').disabled=!s.can_net||s.busy;
+ const saved=Array.isArray(s.saved_networks)?s.saved_networks:[];
+ const selected=$('savedWifi').value;
+ $('savedWifi').replaceChildren();
+ for(const ssid of saved)$('savedWifi').add(new Option(ssid+(ssid===s.ssid?' · 当前':''),ssid));
+ $('savedBox').hidden=!saved.length;
+ if(saved.length)$('savedWifi').value=saved.includes(selected)?selected:saved[0];
  if(initial){
-  $('ssid').value=s.ssid||'';$('wifiPass').placeholder=s.ssid?'网络未变时留空保留原密码':'请输入网络密码';
+  $('ssid').value=s.ssid||'';$('wifiPass').placeholder=saved.length?'已保存网络可留空密码；修改密码时填写':'请输入网络密码';
   $('root').value=s.root||'';$('greeting').checked=s.greeting??true;
   $('plain').checked=!!s.allow_http;$('token').placeholder=s.service?'地址未变时留空保留原令牌':'填入设备专属令牌';
   preview();
@@ -265,6 +275,25 @@ $('scan').onclick=async()=>{
  finally{$('scan').disabled=false}
 };
 $('networks').onchange=()=>{if($('networks').value)$('ssid').value=$('networks').value};
+$('savedWifi').onchange=()=>{
+ const value=$('savedWifi').value;
+ if(value){$('ssid').value=value;$('wifiPass').value='';}
+};
+$('useWifi').onclick=()=>{
+ const value=$('savedWifi').value;
+ if(!value)return;
+ $('ssid').value=value;$('wifiPass').value='';notice('已选择已保存网络，可直接保存并试连');
+};
+$('forgetWifi').onclick=async()=>{
+ const ssid=$('savedWifi').value;
+ if(!ssid)return;
+ if(state&&ssid===state.ssid)return notice('当前正在使用的网络不能移除，请直接配置新网络',true);
+ if(!confirm('忘记已保存的 Wi-Fi「'+ssid+'」？'))return;
+ $('forgetWifi').disabled=true;
+ try{await api('wifi/forget',{ssid});notice('已忘记该网络');await refresh()}
+ catch(e){notice(e.message,true)}
+ finally{$('forgetWifi').disabled=false}
+};
 function preview(){
  const root=$('root').value.trim();
  $('socket').value=root?root.replace(/^http/,'ws').replace(/(?:\/ws)*\/*$/,'')+'/ws':'';
@@ -289,7 +318,8 @@ async function save(path,body){
 }
 $('network').onsubmit=e=>{
  e.preventDefault();const ssid=$('ssid').value,pass=$('wifiPass').value;
- if(ssid!==state.ssid&&!pass)return notice('更换网络时请填写密码',true);
+ const saved=Array.isArray(state&&state.saved_networks)?state.saved_networks:[];
+ if(ssid!==state.ssid&&!saved.includes(ssid)&&!pass)return notice('新网络请填写密码',true);
  return save('wifi',{ssid,pass});
 };
 $('connection').onsubmit=e=>{

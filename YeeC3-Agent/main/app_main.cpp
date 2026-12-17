@@ -305,6 +305,14 @@ extern "C" void app_main() {
     Settings cfg,pending_cfg,saved_cfg;
     const bool retry_network=load("pending",pending_cfg);
     const bool saved_network=load("active",saved_cfg);
+    WifiBook book;
+    wifi_book_load(book);
+    // Older single-network installs migrate in memory; make sure the active
+    // network is still tried even if a stored book is stale.
+    if (saved_network && !wifi_find(book,saved_cfg.ssid)) {
+        WifiBook next=book;
+        if (wifi_remember(next,saved_cfg.ssid,saved_cfg.pass)) book=next;
+    }
     const int legacy_volume=retry_network?int(pending_cfg.volume):
         saved_network?int(saved_cfg.volume):60;
     const int boot_volume=control_initialize(legacy_volume);
@@ -337,10 +345,31 @@ extern "C" void app_main() {
             wait_ms(1200);
         }
     }
-    if (!ready && saved_network) {
+    if (!ready && (book.count>0 || saved_network)) {
         show(View::Join);
-        cfg=saved_cfg;
-        ready=connect(cfg);
+        Settings base;
+        if (saved_network) base=saved_cfg;
+        else if (retry_network) base=pending_cfg;
+        // Try most recently used first, then every other remembered network.
+        // A failure to find one SSID does not discard the others.
+        if (book.count==0 && saved_network) {
+            cfg=saved_cfg;
+            ready=connect(cfg);
+            if (ready && !promote(cfg)) { show(View::StorageError); return; }
+        } else {
+            for (uint8_t i=0;i<book.count && !ready;++i) {
+                const auto& entry=book.entries[i];
+                Settings attempt=base;
+                std::snprintf(attempt.ssid,sizeof(attempt.ssid),"%s",entry.ssid);
+                std::snprintf(attempt.pass,sizeof(attempt.pass),"%s",entry.pass);
+                if (!valid_network(attempt)) continue;
+                if (connect(attempt)) {
+                    cfg=attempt;
+                    ready=true;
+                    if (!promote(cfg)) { show(View::StorageError); return; }
+                }
+            }
+        }
     }
     if (!ready) {
         // Wi-Fi or the connection test failed.  Prompt for provisioning and

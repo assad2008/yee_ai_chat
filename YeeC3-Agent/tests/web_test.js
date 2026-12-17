@@ -47,8 +47,9 @@ async function login(){ids.user.value='admin';ids.password.value='correct';await
  await ids.scan.onclick();assert.equal(ids.networks.children[1].value,'<test>');
  ids.ssid.value='new';ids.wifiPass.value='test1234';await ids.network.onsubmit(event);
  assert.equal(calls.at(-1).path,'/api/wifi');assert.equal(ids.app.hidden,true);
- status={...status,online:true,can_service:true,provisioning:false,service:true,root:'https://a.test/',heartbeat:true,check:'ready',agent_version:'1.10.0'};
+ status={...status,online:true,can_service:true,provisioning:false,service:true,root:'https://a.test/',heartbeat:true,check:'ready',agent_version:'1.10.0',saved_networks:['home','office']};
  await login();assert(!ids.page0.hidden&&!ids.tab1.disabled&&!ids.tab2.disabled);
+ assert.equal(ids.savedBox.hidden,false);assert.equal(ids.savedWifi.children.length,2);
  assert.equal(loc.hash,'#view-status');assert.equal(ids.socket.value,'wss://a.test/ws');
  assert.equal(ids.agentVersion.textContent,'服务端版本 1.10.0');
  ids.tab2.onclick();assert.equal(loc.hash,'#view-service');ids.root.value='https://draft.test';await poll();

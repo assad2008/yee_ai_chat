@@ -99,5 +99,52 @@ int main() {
     CHECK(!prefs_load(loaded,exists) && exists);
     CHECK(prefs_save(prefs));
     CHECK(factory_reset() && !load("active",tmp) && !load("pending",tmp) && blobs.empty());
+
+    // Multi-network credential book and legacy migration.
+    WifiBook book;
+    CHECK(!wifi_book_load(book) && book.count==0);
+    Settings first;
+    CHECK(!parse_network(net.c_str(),net.size(),nullptr,first));
+    CHECK(stage(first) && promote(first));
+    CHECK(wifi_book_load(book) && book.count==1 &&
+          std::string(book.entries[0].ssid)=="home");
+    blobs.erase("wifi_book");
+    CHECK(wifi_book_load(book) && book.count==1 &&
+          std::string(book.entries[0].ssid)=="home");
+    CHECK(wifi_remember(book,"office","office123") && wifi_book_save(book));
+    CHECK(wifi_book_load(book) && book.count==2 &&
+          std::string(book.entries[0].ssid)=="office" &&
+          std::string(book.entries[1].ssid)=="home");
+    Settings from_book;
+    const std::string net_saved=R"({"ssid":"home","pass":""})";
+    CHECK(!parse_network(net_saved.c_str(),net_saved.size(),nullptr,from_book,&book));
+    CHECK(std::string(from_book.ssid)=="home" && std::string(from_book.pass)=="12345678");
+    const std::string net_new_empty=R"({"ssid":"new","pass":""})";
+    CHECK(parse_network(net_new_empty.c_str(),net_new_empty.size(),nullptr,tmp,&book)!=nullptr);
+    CHECK(wifi_remember(book,"office","newpass88") && book.count==2 &&
+          std::string(book.entries[0].pass)=="newpass88");
+    for (int i=0;i<7;++i) {
+        char ssid[16]={}, pass[16]={};
+        std::snprintf(ssid,sizeof(ssid),"net%d",i);
+        std::snprintf(pass,sizeof(pass),"pass%04d",i);
+        CHECK(wifi_remember(book,ssid,pass));
+    }
+    CHECK(book.count==kMaxWifiNetworks);
+    CHECK(wifi_remember(book,"overflow","pass9999"));
+    CHECK(book.count==kMaxWifiNetworks &&
+          !wifi_find(book,"home") && wifi_find(book,"overflow"));
+    CHECK(wifi_forget(book,"overflow") && book.count==kMaxWifiNetworks-1 &&
+          !wifi_find(book,"overflow"));
+    CHECK(wifi_book_save(book));
+    CHECK(wifi_book_load(book) && book.count==kMaxWifiNetworks-1 &&
+          std::string(book.entries[0].ssid)=="net6");
+    Settings second;
+    const std::string net_net3_empty=R"({"ssid":"net3","pass":""})";
+    CHECK(!parse_network(net_net3_empty.c_str(),net_net3_empty.size(),nullptr,second,&book));
+    CHECK(std::string(second.pass)=="pass0003");
+    CHECK(promote(second));
+    CHECK(wifi_book_load(book) && book.count==kMaxWifiNetworks-1 &&
+          std::string(book.entries[0].ssid)=="net3");
+    CHECK(factory_reset() && blobs.empty());
     std::puts("PASS network-only setup, service edits, token retention, power loss, write failure and preferences");
 }

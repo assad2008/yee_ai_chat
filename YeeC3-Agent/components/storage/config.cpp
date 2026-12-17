@@ -23,7 +23,8 @@ std::unique_ptr<cJSON,decltype(&cJSON_Delete)> parse(const char* body,size_t n) 
 }
 } // namespace
 
-const char* parse_network(const char* body,size_t n,const Settings* saved,Settings& s) {
+const char* parse_network(const char* body,size_t n,const Settings* saved,Settings& s,
+                          const WifiBook* book) {
     if (!envelope(body,n)) return bad_chars;
     auto obj=parse(body,n);
     auto* ssid=cJSON_GetObjectItemCaseSensitive(obj.get(),"ssid");
@@ -32,14 +33,23 @@ const char* parse_network(const char* body,size_t n,const Settings* saved,Settin
         return R"({"error":"请填写 2.4 GHz Wi-Fi 名称"})";
     s=saved?*saved:Settings{};
     std::strcpy(s.ssid,ssid->valuestring);
-    const bool same=saved && !std::strcmp(s.ssid,saved->ssid);
+    const char* known=nullptr;
+    if (saved && saved->ssid[0] && !std::strcmp(s.ssid,saved->ssid)) known=saved->pass;
+    if (book) {
+        const auto* entry=wifi_find(*book,s.ssid);
+        if (entry && entry->pass[0]) known=entry->pass;
+    }
     auto* pass=cJSON_GetObjectItemCaseSensitive(obj.get(),"pass");
     if (cJSON_IsString(pass) && pass->valuestring[0]) {
         if (std::strlen(pass->valuestring)>=sizeof(s.pass))
             return R"({"error":"Wi-Fi 密码过长"})";
         std::strcpy(s.pass,pass->valuestring);
-    } else if (!same || !s.pass[0]) {
+    } else if (!known || !known[0]) {
         return R"({"error":"新网络必须填写 Wi-Fi 密码"})";
+    } else {
+        if (std::strlen(known)>=sizeof(s.pass))
+            return R"({"error":"Wi-Fi 密码过长"})";
+        std::strcpy(s.pass,known);
     }
     if (!valid_network(s))
         return R"({"error":"请检查 Wi-Fi 名称和密码"})";
