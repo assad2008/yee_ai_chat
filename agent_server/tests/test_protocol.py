@@ -37,7 +37,7 @@ def test_bad_magic_rejected() -> None:
 
 def test_parse_hello() -> None:
     text = (
-        '{"type":"hello","config":{"version":2,"audio":{'
+        '{"type":"hello","config":{"version":2,"firmware_version":"0.3.2","audio":{'
         '"to_server":{"format":"pcm","sample_rate":16000,"channels":1,"frame_duration":20},'
         '"from_server":{"format":"pcm","sample_rate":16000,"channels":1,"frame_duration":20}}}}'
     )
@@ -45,6 +45,17 @@ def test_parse_hello() -> None:
     assert hello.encoding == "pcm"
     assert hello.sample_rate == 16000
     assert hello.frame_duration == 20
+    assert hello.firmware_version == "0.3.2"
+
+
+def test_parse_hello_without_firmware_version() -> None:
+    text = '{"type":"hello","config":{"version":2}}'
+    assert protocol.parse_hello(text).firmware_version == ""
+
+
+def test_parse_hello_sanitizes_firmware_version() -> None:
+    text = '{"type":"hello","config":{"version":2,"firmware_version":"  0.3.2\\u0000  "}}'
+    assert protocol.parse_hello(text).firmware_version == "0.3.2"
 
 
 def test_chunk_pcm_pads_last_frame() -> None:

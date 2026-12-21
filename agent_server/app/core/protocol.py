@@ -99,6 +99,8 @@ class HelloInfo:
     channels: int = 1
     frame_duration: int = FRAME_MS
     capabilities: tuple[str, ...] = ()
+    # 固件在 hello 中自报的版本号，仅用于会话记录展示；旧固件缺省为空串。
+    firmware_version: str = ""
     # control_v1 的运行时声明。旧固件没有该字段时保持空列表、未静音、
     # revision 为 0，服务端不会向其下发控制动作。
     control_features: tuple[str, ...] = ()
@@ -182,6 +184,14 @@ def parse_hello(text: str) -> HelloInfo:
             value = str(item or "").strip()
             if value and value not in capabilities:
                 capabilities.append(value)
+    # 固件版本仅接受短的字符串并过滤控制字符，用于后台会话历史展示。
+    firmware_version = ""
+    raw_version = config.get("firmware_version")
+    if isinstance(raw_version, str):
+        cleaned = "".join(
+            char for char in raw_version.strip() if char.isprintable()
+        )
+        firmware_version = cleaned[:64]
     control = config.get("control") if isinstance(config, dict) else None
     control_features: list[str] = []
     control_muted = False
@@ -212,6 +222,7 @@ def parse_hello(text: str) -> HelloInfo:
         channels=int(to_server.get("channels", 1)),
         frame_duration=int(to_server.get("frame_duration", FRAME_MS)),
         capabilities=tuple(capabilities),
+        firmware_version=firmware_version,
         control_features=tuple(control_features),
         control_muted=control_muted,
         control_revision=control_revision,

@@ -58,10 +58,17 @@ async def device_compat(
     if device is not None:
         # No chat session, greeting or audio processing for a standby heartbeat.
         # 心跳不创建会话、不主动打招呼、不做音频处理，只刷新最近活跃时间。
-        await asyncio.to_thread(
-            request.app.state.devices.mark_seen, int(device["id"]),
-            request.client.host if request.client else "",
-        )
+        firmware_version = request.headers.get("x-yee-firmware-version", "")
+        pk = int(device["id"])
+        ip = request.client.host if request.client else ""
+
+        def _heartbeat() -> None:
+            devices = request.app.state.devices
+            devices.mark_seen(pk, ip)
+            if firmware_version:
+                devices.set_firmware_version(pk, firmware_version)
+
+        await asyncio.to_thread(_heartbeat)
     # The old web UI's "测试连接" only checks HTTP 200 + these fields.
     # Actual AI traffic uses /ws.
     # 旧版页面“测试连接”只检查 HTTP 200 与这些字段；真正的 AI 交互走 /ws。

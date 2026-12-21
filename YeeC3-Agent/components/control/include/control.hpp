@@ -244,7 +244,8 @@ void control_dedup_record(ControlDedupLog& log, const ControlCommand& cmd, const
 void control_dedup_clear(ControlDedupLog& log);
 
 std::string control_format_result(const ControlCommand& cmd, const ControlOutcome& outcome, uint32_t elapsed_ms);
-std::string control_format_hello(const ControlState& state, uint32_t extra_features=0);
+std::string control_format_hello(const ControlState& state, uint32_t extra_features=0,
+                                 const char* firmware_version=nullptr);
 bool control_json_fits(const std::string& json, size_t limit=768);
 
 } // namespace yee

@@ -321,6 +321,7 @@ def _row_to_device(row: sqlite3.Row) -> dict[str, Any]:
         "last_connected_at": str(row["last_connected_at"] or ""),
         "last_ip": str(row["last_ip"] or ""),
         "connect_count": int(row["connect_count"] or 0),
+        "firmware_version": str(row["firmware_version"] or ""),
     }
 
 
@@ -364,11 +365,22 @@ class DeviceStore:
                     last_seen_at TEXT,
                     last_connected_at TEXT,
                     last_ip TEXT,
-                    connect_count INTEGER NOT NULL DEFAULT 0
+                    connect_count INTEGER NOT NULL DEFAULT 0,
+                    firmware_version TEXT NOT NULL DEFAULT ''
                 );
                 CREATE INDEX IF NOT EXISTS idx_devices_token ON devices(token);
                 """
             )
+            # 旧库没有固件版本列：升级时原地补列，保留已有设备与配置。
+            columns = {
+                str(row["name"])
+                for row in connection.execute("PRAGMA table_info(devices)")
+            }
+            if "firmware_version" not in columns:
+                connection.execute(
+                    "ALTER TABLE devices ADD COLUMN firmware_version "
+                    "TEXT NOT NULL DEFAULT ''"
+                )
 
     # ------------------------------------------------------------------
     # CRUD
@@ -665,6 +677,21 @@ class DeviceStore:
                 """,
                 (now, now, str(ip or "")[:120], now, int(device_pk)),
             )
+
+    def set_firmware_version(
+        self, device_pk: int, firmware_version: str
+    ) -> dict[str, Any] | None:
+        """记录设备最近一次上报的固件版本（来自 hello 或心跳头）。"""
+        raw = str(firmware_version or "").strip()
+        version = "".join(char for char in raw if char.isprintable())[:64]
+        if not version:
+            return self.get(device_pk)
+        with self._connect() as connection:
+            connection.execute(
+                "UPDATE devices SET firmware_version = ? WHERE id = ?",
+                (version, int(device_pk)),
+            )
+        return self.get(device_pk)
 
     def mark_seen(self, device_pk: int, ip: str = "") -> None:
         """更新设备心跳时间；提供 IP 时一并刷新来源地址。"""

@@ -380,6 +380,8 @@ class ConnectionSession:
     device_id: str = "unknown"
     device: dict | None = None
     settings: Settings | None = None
+    # 握手 hello 中设备自报的固件版本，随会话记录落库供后台查看当时版本。
+    firmware_version: str = ""
     session_key: str = field(default_factory=lambda: uuid4().hex)
     vad: object = None
     history: list[dict] = field(default_factory=list)
@@ -538,7 +540,9 @@ class ConnectionSession:
         if store is not None and self._session_row is not None:
             try:
                 store.end(self._session_row)
-                self._session_row = store.start(self.device_id)
+                self._session_row = store.start(
+                    self.device_id, self.firmware_version
+                )
             except Exception:
                 logger.exception("failed to start a session for the next user")
         logger.info(
@@ -754,12 +758,37 @@ class ConnectionSession:
                 logger.warning("hello timeout: session=%s", self.session_key[:8])
                 return
             hello = protocol.parse_hello(first)
+            self.firmware_version = hello.firmware_version
+            if (
+                self.firmware_version
+                and self.pipeline.store is not None
+                and self._session_row is not None
+            ):
+                try:
+                    self.pipeline.store.set_firmware_version(
+                        self._session_row, self.firmware_version
+                    )
+                except Exception:
+                    logger.exception("failed to record device firmware version")
+            if self.firmware_version and self.device is not None:
+                devices = self.pipeline.devices
+                if devices is not None:
+                    try:
+                        updated = devices.set_firmware_version(
+                            int(self.device["id"]), self.firmware_version
+                        )
+                        if updated is not None:
+                            self.device = updated
+                    except Exception:
+                        logger.exception("failed to update current device version")
             logger.info(
-                "device hello: format=%s rate=%s channels=%s frame=%sms capabilities=%s",
+                "device hello: format=%s rate=%s channels=%s frame=%sms "
+                "firmware=%s capabilities=%s",
                 hello.encoding,
                 hello.sample_rate,
                 hello.channels,
                 hello.frame_duration,
+                hello.firmware_version or "-",
                 ",".join(hello.capabilities) or "-",
             )
             if hello.sample_rate != settings.sample_rate or hello.frame_duration != settings.frame_ms:

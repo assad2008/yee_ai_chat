@@ -28,3 +28,45 @@ def test_session_filters_and_stats(tmp_path) -> None:
         "sessions": 0,
         "turns": 0,
     }
+
+
+def test_session_firmware_version_and_schema_migration(tmp_path) -> None:
+    import sqlite3
+
+    path = tmp_path / "sessions.db"
+    # 模拟升级前没有 firmware_version 列的旧数据库。
+    connection = sqlite3.connect(path)
+    connection.execute(
+        """
+        CREATE TABLE sessions (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            device_id TEXT NOT NULL,
+            started_at TEXT NOT NULL,
+            ended_at TEXT,
+            turns INTEGER NOT NULL DEFAULT 0,
+            last_text TEXT
+        )
+        """
+    )
+    connection.execute(
+        "INSERT INTO sessions (device_id, started_at, turns) "
+        "VALUES ('old-device', '2026-01-01T00:00:00+00:00', 1)"
+    )
+    connection.commit()
+    connection.close()
+
+    store = SessionStore(path)
+    store.init()
+    store.init()  # 重复初始化保持幂等
+
+    old = store.get(1)
+    assert old is not None and old["firmware_version"] == ""
+
+    current = store.start("new-device", "0.3.2")
+    assert store.get(current)["firmware_version"] == "0.3.2"
+    store.set_firmware_version(current, "0.3.3")
+    assert store.get(current)["firmware_version"] == "0.3.3"
+
+    rows = {row["id"]: row for row in store.list()}
+    assert rows[1]["firmware_version"] == ""
+    assert rows[current]["firmware_version"] == "0.3.3"

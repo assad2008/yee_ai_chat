@@ -51,6 +51,7 @@ export class SessionDetailView {
     const rows = [
       ['会话 ID', String(session.id ?? '—')],
       ['设备', session.device_id || '—'],
+      ['固件版本', session.firmware_version || '—'],
       ['开始时间', formatDateTime(session.started_at)],
       ['结束时间', session.ended_at ? formatDateTime(session.ended_at) : '进行中'],
       ['对话轮次', String(session.turns ?? 0)],

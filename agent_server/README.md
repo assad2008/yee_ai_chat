@@ -78,6 +78,7 @@ agent_server/
   "type": "hello",
   "config": {
     "version": 2,
+    "firmware_version": "0.3.2",
     "audio": {
       "to_server": {
         "format": "pcm",
@@ -103,6 +104,8 @@ agent_server/
 ```
 
 设备端 `rtc_websocket_parse_hello()` 检查 `code` 和 `msg`，`code` 必须是 200。
+
+`config.firmware_version` 是固件编译版本（当前为 `0.3.2`），服务端记录到对应会话和设备当前版本，后台设备列表显示“当前固件版本”、会话列表和详情显示“当时版本”；旧固件不发送该字段时留空并显示“—”。固件心跳 `POST /device` 也会在 `X-Yee-Firmware-Version` 头中携带同一版本。
 
 ### 3.2 音频二进制帧
 
@@ -318,14 +321,14 @@ http://<服务器IP>:<端口>/admin
 登录后可以：
 
 - **概览** `/admin/overview`：服务版本、运行时长、NLS/LLM/天气/搜索配置、活跃会话、今日会话/轮次；
-- **设备** `/admin/devices`：添加设备并生成专属 Token，查看在线状态/上次连接，按设备选择
+- **设备** `/admin/devices`：添加设备并生成专属 Token，查看在线状态/上次连接/当前固件版本，按设备选择
   角色模板并配置音色、大模型参数、工具和对话行为；
 - **大模型** `/admin/llm`：OpenAI 兼容的接口地址、模型名称、调用 Key、温度、思考模式，以及“测试大模型 API”；
 - **音色与语音** `/admin/voice`：音色、语速、TTS 合成音量、TTS 音调，以及阿里云 AccessKey ID /
   Secret、语音项目 AppKey、地域；Secret 只写不回显；
 - **提示词与工具** `/admin/prompt`：六套只读角色模板（通用版 + 学前/小学/初中/高中/大学）的选择与预览、
   单工具启用/禁用、工具总开关、欢迎语、空闲超时、历史轮数、默认城市/时区；
-- **会话** `/admin/sessions`：按设备/日期筛选、分页查看；点“查看”进入
+- **会话** `/admin/sessions`：按设备/日期筛选、分页查看，列表与详情显示该次会话的固件版本；点“查看”进入
   `/admin/sessions/<id>`，按时间顺序显示用户和小艾的一来一往；
 - **审计** `/admin/audit`：登录成功/失败、改密、设置变更记录；
 - **账号** `/admin/account`：修改密码，其他登录会话自动失效。
@@ -336,7 +339,8 @@ JSON 接口分开：接口在 `/admin/api/*`（会话详情是 `/admin/api/sessi
 
 对话内容保存在 `sessions.db` 的 `messages` 表（用户语句和模型回复），会话列表
 的“最后一句”和轮次仍然保留。旧版本创建的会话没有历史消息，详情页会显示
-当时记录的最后一句。
+当时记录的最后一句。`sessions` 表的 `firmware_version` 列保存建连握手时的
+设备固件版本，旧库启动时自动补列；旧固件或历史会话没有版本时显示“—”。
 
 大模型、语音和角色配置保存在 `data/agent_settings.json`。NLS Secret 只有在你
 从页面显式修改时才会写进去；没改过时继续从 `.env` 读取。AccessKey ID / AppKey
@@ -345,7 +349,9 @@ JSON 接口分开：接口在 `/admin/api/*`（会话详情是 `/admin/api/sessi
 
 设备、设备 Token 和每台设备的独立配置保存在 `data/devices.db`。每台设备在
 `/admin/devices` 里单独添加，Token 在添加时生成，也可以随时重新生成（旧 Token
-立即失效）。设备配置是“全局默认 + 单设备覆盖”：
+立即失效）。`devices` 表的 `firmware_version` 列保存设备最近一次在 WebSocket
+`hello` 或 `POST /device` 心跳头 `X-Yee-Firmware-Version` 上报的固件版本，旧库升级时
+自动补列；设备列表和详情页显示当前固件版本，未上报时显示“—”。设备配置是“全局默认 + 单设备覆盖”：
 
 - 新设备默认继承全局 AI 配置；全局页面改了，没覆盖的字段会跟着变；
 - 在设备页保存后，保存过的字段成为该设备的独立配置，不影响其他设备；

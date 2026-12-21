@@ -411,7 +411,8 @@ size_t hook_build_hello(void*,char* out,size_t cap) {
         uint32_t features=kControlFeatureWeatherPage|kControlFeatureCalendarPage;
         if (xmini::led_ready()) features|=kControlFeatureLed;
         if (xmini::battery_ready()) features|=kControlFeatureBattery;
-        hello=control_format_hello(control_state,features);
+        const auto* app=esp_app_get_description();
+        hello=control_format_hello(control_state,features,app?app->version:nullptr);
     }
     if (!out || cap<=hello.size()) return 0;
     std::memcpy(out,hello.data(),hello.size());

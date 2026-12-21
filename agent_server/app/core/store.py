@@ -50,10 +50,21 @@ class SessionStore:
                     started_at TEXT NOT NULL,
                     ended_at TEXT,
                     turns INTEGER NOT NULL DEFAULT 0,
-                    last_text TEXT
+                    last_text TEXT,
+                    firmware_version TEXT NOT NULL DEFAULT ''
                 )
                 """
             )
+            # 旧库可能还没有固件版本列；ALTER 加列保留全部历史会话。
+            columns = {
+                str(row["name"])
+                for row in connection.execute("PRAGMA table_info(sessions)")
+            }
+            if "firmware_version" not in columns:
+                connection.execute(
+                    "ALTER TABLE sessions ADD COLUMN firmware_version "
+                    "TEXT NOT NULL DEFAULT ''"
+                )
             connection.execute(
                 """
                 CREATE TABLE IF NOT EXISTS messages (
@@ -72,14 +83,37 @@ class SessionStore:
                 """
             )
 
-    def start(self, device_id: str) -> int:
-        """开启一次设备会话，返回自增主键（即 session id）。"""
+    @staticmethod
+    def _clean_version(value: str | None) -> str:
+        """清理设备上报的固件版本号：去空白、去控制字符并限制长度。"""
+        raw = str(value or "").strip()
+        cleaned = "".join(char for char in raw if char.isprintable())
+        return cleaned[:64]
+
+    def start(self, device_id: str, firmware_version: str = "") -> int:
+        """开启一次设备会话，返回自增主键（即 session id）。
+
+        ``firmware_version`` 记录连接建立时设备自报的固件版本；旧固件缺省为空串。
+        """
+        version = self._clean_version(firmware_version)
         with self._connect() as connection:
             cursor = connection.execute(
-                "INSERT INTO sessions (device_id, started_at) VALUES (?, ?)",
-                (device_id, _now()),
+                "INSERT INTO sessions (device_id, started_at, firmware_version) "
+                "VALUES (?, ?, ?)",
+                (device_id, _now(), version),
             )
             return int(cursor.lastrowid)
+
+    def set_firmware_version(self, row_id: int, firmware_version: str) -> None:
+        """为已开启的会话补写握手阶段收到的固件版本号。"""
+        version = self._clean_version(firmware_version)
+        if not version:
+            return
+        with self._connect() as connection:
+            connection.execute(
+                "UPDATE sessions SET firmware_version = ? WHERE id = ?",
+                (version, int(row_id)),
+            )
 
     def end(self, row_id: int) -> None:
         """写入会话结束时间；重复调用会覆盖为最新时间。"""
@@ -143,7 +177,8 @@ class SessionStore:
         with self._connect() as connection:
             row = connection.execute(
                 """
-                SELECT id, device_id, started_at, ended_at, turns, last_text
+                SELECT id, device_id, started_at, ended_at, turns, last_text,
+                       firmware_version
                 FROM sessions WHERE id = ?
                 """,
                 (int(row_id),),
@@ -205,7 +240,7 @@ class SessionStore:
             rows = connection.execute(
                 f"""
                 SELECT s.id, s.device_id, s.started_at, s.ended_at, s.turns,
-                       s.last_text,
+                       s.last_text, s.firmware_version,
                        (SELECT COUNT(*) FROM messages m
                         WHERE m.session_id = s.id) AS message_count
                 FROM sessions s{where}

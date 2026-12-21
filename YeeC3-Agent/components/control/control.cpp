@@ -1475,16 +1475,23 @@ std::string control_format_result(const ControlCommand& cmd,const ControlOutcome
     return json;
 }
 
-std::string control_format_hello(const ControlState& state,uint32_t extra_features) {
+std::string control_format_hello(const ControlState& state,uint32_t extra_features,
+                                 const char* firmware_version) {
     std::string features="\"audio\",\"display\",\"status\",\"scene_basic\"";
     if (extra_features & kControlFeatureLed) features+=",\"led\"";
     if (extra_features & kControlFeatureWeatherPage) features+=",\"weather_page\"";
     if (extra_features & kControlFeatureCalendarPage) features+=",\"calendar_page\"";
     if (extra_features & kControlFeatureBattery) features+=",\"battery\"";
-    char buf[720];
+    std::string version;
+    if (firmware_version && *firmware_version) {
+        version="\"firmware_version\":\"";
+        version+=escape_json(firmware_version);
+        version+="\",";
+    }
+    char buf[768];
     std::snprintf(buf,sizeof(buf),
-        R"({"type":"hello","config":{"version":2,"capabilities":["turn_v1","text_delta_v1","cancel_v1","playback_report_v1","control_v1"],"audio":{"to_server":{"format":"pcm","sample_rate":16000,"channels":1,"frame_duration":20},"from_server":{"format":"pcm","sample_rate":16000,"channels":1,"frame_duration":20}},"control":{"features":[%s],"muted":%s,"revision":%u,"scene":"%s"}}})",
-        features.c_str(),state.muted?"true":"false",unsigned(state.revision),
+        R"({"type":"hello","config":{"version":2,%s"capabilities":["turn_v1","text_delta_v1","cancel_v1","playback_report_v1","control_v1"],"audio":{"to_server":{"format":"pcm","sample_rate":16000,"channels":1,"frame_duration":20},"from_server":{"format":"pcm","sample_rate":16000,"channels":1,"frame_duration":20}},"control":{"features":[%s],"muted":%s,"revision":%u,"scene":"%s"}}})",
+        version.c_str(),features.c_str(),state.muted?"true":"false",unsigned(state.revision),
         control_scene_name(state.scene));
     return std::string(buf);
 }

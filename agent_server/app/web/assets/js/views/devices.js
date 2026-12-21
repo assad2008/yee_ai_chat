@@ -90,11 +90,11 @@ export class DeviceView {
       const active = Object.hasOwn(seen, device.id);
       if (active) device.last_seen_at = seen[device.id];
       device.online = active;
-      row.cells[2].replaceChildren(
+      row.cells[3].replaceChildren(
         device.enabled ? this.badge('已启用', 'ok') : this.badge('已停用', 'err'),
       );
-      if (active) row.cells[2].append(' ', this.badge('在线', 'ok'));
-      row.cells[3].textContent = formatDateTime(device.last_seen_at);
+      if (active) row.cells[3].append(' ', this.badge('在线', 'ok'));
+      row.cells[4].textContent = formatDateTime(device.last_seen_at);
     }
     $('deviceListHint').textContent =
       '共 ' + total + ' 台设备 · 在线 ' + online + ' 台 · 每 5 秒更新，65 秒未报到且无会话视为离线。';
@@ -107,7 +107,7 @@ export class DeviceView {
     if (!this.list.length) {
       const row = document.createElement('tr');
       const cell = document.createElement('td');
-      cell.colSpan = 6;
+      cell.colSpan = 7;
       cell.className = 'empty';
       cell.textContent = '还没有设备。点击“添加设备”生成专属 Token。';
       row.appendChild(cell);
@@ -126,6 +126,8 @@ export class DeviceView {
         nameBox.append(strong, small);
         nameCell.appendChild(nameBox);
         row.appendChild(nameCell);
+
+        this.cell(row, device.firmware_version || '—');
 
         const tokenCell = document.createElement('td');
         const token = document.createElement('code');
@@ -214,7 +216,7 @@ export class DeviceView {
 
     this.configTitle.textContent = `设备配置 · ${device.name}`;
     this.configDesc.textContent =
-      `设备 ID：${device.device_id} · 上次连接：` +
+      `设备 ID：${device.device_id} · 固件版本：${device.firmware_version || '—'} · 上次连接：` +
       formatDateTime(device.last_connected_at);
     const overrides = Number(device.override_count || 0);
     this.configMode.textContent = overrides

@@ -384,7 +384,7 @@ sequenceDiagram
 
 ### 8.2 向下兼容的最小扩展
 
-保留 `/ws` 和旧 hello。新板在 `config` 加 `client="yee-c3"`、可选 `device_id` 和 `capabilities`。旧服务会忽略额外字段，新服务仅对支持的客户端在 `hello_response` 附加协商结果。没有明确回报能力时走旧路径。不能根据服务版本字符串猜测功能。二进制头 16 B 和旧 BK7258 行为继续保留。
+保留 `/ws` 和旧 hello。新板在 `config` 加 `client="yee-c3"`、可选 `device_id`、`firmware_version` 和 `capabilities`。旧服务会忽略额外字段，新服务仅对支持的客户端在 `hello_response` 附加协商结果。没有明确回报能力时走旧路径。不能根据服务版本字符串猜测功能。二进制头 16 B 和旧 BK7258 行为继续保留。`firmware_version` 由固件从应用描述读取，服务端写入会话记录，供后台会话列表和详情展示“当时版本”；设备通过 `hello` 或 `POST /device` 心跳头 `X-Yee-Firmware-Version` 上报的版本同时刷新设备列表的当前固件版本。
 
 | 建议事件或接口，均为新增 | 应由谁触发 | 关键规则 |
 |---|---|---|

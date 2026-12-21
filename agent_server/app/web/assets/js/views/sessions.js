@@ -51,7 +51,7 @@ export class SessionsView {
     if (!data.sessions.length) {
       const row = document.createElement('tr');
       const cell = document.createElement('td');
-      cell.colSpan = 7;
+      cell.colSpan = 8;
       cell.className = 'empty';
       cell.textContent = '暂无会话记录';
       row.appendChild(cell);
@@ -61,6 +61,7 @@ export class SessionsView {
         const row = document.createElement('tr');
         this._cell(row, session.id);
         this._cell(row, session.device_id);
+        this._cell(row, session.firmware_version || '—');
         this._cell(row, formatDateTime(session.started_at));
         this._cell(row, session.ended_at ? formatDateTime(session.ended_at) : '进行中');
         this._cell(row, session.turns);

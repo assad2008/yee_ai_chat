@@ -515,7 +515,7 @@ def test_admin_session_detail(tmp_path) -> None:
         )
 
         store = app.state.store
-        first = store.start("192.0.2.9:1234")
+        first = store.start("192.0.2.9:1234", "0.3.2")
         store.add_message(first, "user", "你好")
         store.add_message(first, "assistant", "你好呀，我是小艾。")
         store.end(first)
@@ -524,6 +524,7 @@ def test_admin_session_detail(tmp_path) -> None:
         assert detail.status_code == 200
         body = detail.json()
         assert body["session"]["device_id"] == "192.0.2.9:1234"
+        assert body["session"]["firmware_version"] == "0.3.2"
         assert body["message_count"] == 2
         assert [item["role"] for item in body["messages"]] == ["user", "assistant"]
         assert body["messages"][0]["content"] == "你好"
@@ -531,6 +532,11 @@ def test_admin_session_detail(tmp_path) -> None:
         listed = client.get("/admin/api/sessions").json()["sessions"]
         assert listed[0]["message_count"] == 2
         assert listed[0]["turns"] == 1
+        assert listed[0]["firmware_version"] == "0.3.2"
+
+        legacy = store.start("192.0.2.9:4321")
+        legacy_detail = client.get(f"/admin/api/sessions/{legacy}").json()
+        assert legacy_detail["session"]["firmware_version"] == ""
 
         assert client.get("/admin/api/sessions/9999").status_code == 404
 

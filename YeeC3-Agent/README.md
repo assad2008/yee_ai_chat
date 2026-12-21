@@ -199,7 +199,7 @@ AgentServer 2.0.0 支持实时识别、流式合成、首句开播、增量字�
 
 详见方案的[服务接口](../docs/ESP32-C3智能语音助手固件开发方案.md#protocol)和[对话时序](../docs/ESP32-C3智能语音助手固件开发方案.md#conversation)。协议变更时同时核对[固件编解码](components/agent/wire_format.cpp)、[会话状态机](components/agent/session.cpp)和[服务端语音管线](../agent_server/app/services/pipeline.py)。
 
-1. **建连**　HTTP 检测及 WebSocket 握手均使用 `Authorization: Bearer <设备令牌>`。固件连接 `/ws` 后先发版本 2 的 `hello`，声明双向音频格式和 `turn_v1` / `text_delta_v1` / `cancel_v1` 能力。收到 `hello_response` 且 `code=200` 后进入聆听；`send_greeting` 决定是否需要等待欢迎语。
+1. **建连**　HTTP 检测及 WebSocket 握手均使用 `Authorization: Bearer <设备令牌>`。固件连接 `/ws` 后先发版本 2 的 `hello`，声明双向音频格式和 `turn_v1` / `text_delta_v1` / `cancel_v1` 能力，并在 `config.firmware_version` 上报编译版本（由 `esp_app_get_description()` 读取），服务端据此在会话记录中显示当时固件版本。收到 `hello_response` 且 `code=200` 后进入聆听；`send_greeting` 决定是否需要等待欢迎语。
 2. **聆听与断句**　设备上传语音和自然停顿，由服务端判断一句话何时结束。`agent.activity` 表示服务端有活动，也可能来自工具调用。收到 `request_text` 后显示最终识别文本，暂停本轮上行。
 3. **字幕与播报**　新协议先收 `response.text.delta` 增量字幕，首段 PCM 可能在完整回答前到达；旧协议仍收完整 `reply_text` 后再等音频。`response.audio.done` 仅表示服务端已发送完毕。设备继续播完队列，按播放峰值动态等待 120 ms（普通）或 160 ms（较响）尾音保护后恢复聆听。
 4. **结束与打断**　`agent.command` 的 `end_session` 和 `show_weather` 都会结束当前会话。新协议下思考或播报时短按会本地静音、发送 `turn.cancel`，收到 `turn.cancelled` 后在同一连接继续聆听；若服务端不支持 `cancel_v1`，回退到发送 `interrupt` 并断开重连。
@@ -229,7 +229,7 @@ idf.py -DYEE_INPUT_GAIN_DB=24 build
 
 [设备管理页](web/index.html)先向 [板端 HTTP 接口](components/admin/routes.cpp) 发起 `POST /api/login`，仅登录请求使用 `X-Yee-User` 和 `X-Yee-Pass`。后续请求用 `X-Yee-Session` 传递登录响应中的 `session`。首次配网时，页面通过 `GET /api/portal` 探测配网模式，并可在热点内免登录读取状态、扫描网络和保存 Wi-Fi；其余接口仍需会话。设备不保存对话录音，服务端可能保存识别文本和回答。
 
-设备状态页的 AgentServer 卡片显示 `GET /api/status` 的 `agent_version`，值来自最近一次 `/healthz` 或 `/device` 探测返回的 `version`；旧版服务端未提供该字段时显示“—”。
+设备状态页的 AgentServer 卡片显示 `GET /api/status` 的 `agent_version`，值来自最近一次 `/healthz` 或 `/device` 探测返回的 `version`；旧版服务端未提供该字段时显示“—”。设备访问 AgentServer 的 HTTP 请求带有 `X-Yee-Firmware-Version` 头，其中 `POST /device` 心跳会用它刷新后台设备列表的当前固件版本。
 
 | 接口 | 用途 |
 |---|---|

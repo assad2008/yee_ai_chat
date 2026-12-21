@@ -261,6 +261,88 @@ def test_websocket_requires_a_registered_token(tmp_path) -> None:
             raise AssertionError("invalid token should be rejected")
 
 
+def test_websocket_hello_records_firmware_version(tmp_path) -> None:
+    with make_client(tmp_path) as client:
+        login(client)
+        device = create_device(client, "版本设备")
+        hello = (
+            '{"type":"hello","config":{"version":2,"firmware_version":"0.3.2",'
+            '"audio":{"to_server":{"format":"pcm","sample_rate":16000,'
+            '"channels":1,"frame_duration":20},"from_server":{"format":"pcm",'
+            '"sample_rate":16000,"channels":1,"frame_duration":20}}}}'
+        )
+        with client.websocket_connect(f"/ws?token={device['token']}") as socket:
+            socket.send_text(hello)
+            assert '"hello_response"' in socket.receive_text()
+
+        sessions = client.get("/admin/api/sessions").json()["sessions"]
+        assert len(sessions) == 1
+        assert sessions[0]["firmware_version"] == "0.3.2"
+        detail = client.get(f"/admin/api/sessions/{sessions[0]['id']}").json()
+        assert detail["session"]["firmware_version"] == "0.3.2"
+        devices = client.get("/admin/api/devices").json()["devices"]
+        assert devices[0]["firmware_version"] == "0.3.2"
+        # 设备详情页同样返回当前固件版本。
+        device_detail = client.get(f"/admin/api/devices/{device['id']}").json()
+        assert device_detail["device"]["firmware_version"] == "0.3.2"
+
+
+def test_device_heartbeat_header_updates_firmware_version(tmp_path) -> None:
+    with make_client(tmp_path) as client:
+        login(client)
+        device = create_device(client, "心跳设备")
+        headers = {
+            "Authorization": f"Bearer {device['token']}",
+            "X-Yee-Firmware-Version": "0.3.2",
+        }
+        response = client.post("/device", headers=headers)
+        assert response.status_code == 200
+        listed = client.get("/admin/api/devices").json()["devices"]
+        assert listed[0]["firmware_version"] == "0.3.2"
+
+
+def test_device_schema_migration_adds_firmware_version(tmp_path) -> None:
+    import sqlite3
+
+    from app.core.devices import DeviceStore
+
+    path = tmp_path / "devices.db"
+    connection = sqlite3.connect(path)
+    connection.execute(
+        """
+        CREATE TABLE devices (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            device_id TEXT NOT NULL UNIQUE,
+            name TEXT NOT NULL,
+            token TEXT NOT NULL UNIQUE,
+            enabled INTEGER NOT NULL DEFAULT 1,
+            config_json TEXT NOT NULL DEFAULT '{}',
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            last_seen_at TEXT,
+            last_connected_at TEXT,
+            last_ip TEXT,
+            connect_count INTEGER NOT NULL DEFAULT 0
+        )
+        """
+    )
+    connection.execute(
+        "INSERT INTO devices (device_id, name, token, created_at, updated_at) "
+        "VALUES ('old-device', '旧设备', 'tok-old', '2026-01-01T00:00:00+00:00', "
+        "'2026-01-01T00:00:00+00:00')"
+    )
+    connection.commit()
+    connection.close()
+
+    store = DeviceStore(path)
+    store.init()
+    store.init()
+    old = store.get(1)
+    assert old is not None and old["firmware_version"] == ""
+    updated = store.set_firmware_version(1, "0.3.2")
+    assert updated is not None and updated["firmware_version"] == "0.3.2"
+
+
 def test_standby_presence_and_scoped_settings(tmp_path):
     with make_client(tmp_path) as client:
         assert client.get("/admin/api/devices/presence").status_code == 401

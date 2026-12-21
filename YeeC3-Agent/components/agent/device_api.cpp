@@ -1,4 +1,5 @@
 #include "probe.hpp"
+#include "esp_app_desc.h"
 #include "esp_http_client.h"
 #include "esp_crt_bundle.h"
 #include <cstring>
@@ -42,7 +43,10 @@ bool request(const std::string& url,const std::string& token,bool device,Probe& 
     if (!client) return false;
     const auto auth="Bearer "+token;
     const auto err=esp_http_client_set_header(client,"Authorization",auth.c_str());
-    const bool ok=err==ESP_OK && esp_http_client_perform(client)==ESP_OK;
+    const auto* app=esp_app_get_description();
+    const bool version_ok=!app || !app->version[0] ||
+        esp_http_client_set_header(client,"X-Yee-Firmware-Version",app->version)==ESP_OK;
+    const bool ok=err==ESP_OK && version_ok && esp_http_client_perform(client)==ESP_OK;
     const int status=esp_http_client_get_status_code(client);
     esp_http_client_cleanup(client);
     if (res->overflow) { out.result=Check::TooLarge; return false; }

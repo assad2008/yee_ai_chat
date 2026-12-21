@@ -219,7 +219,12 @@ static void engine_test() {
     // hello advertises runtime revision/mute and optional P1 features
     const auto hello=control_format_hello(state);
     CHECK(hello.find("\"control_v1\"")!=std::string::npos);
+    CHECK(hello.find("\"firmware_version\"")==std::string::npos);
     CHECK(hello.find("\"features\":[\"audio\",\"display\",\"status\",\"scene_basic\"]")!=std::string::npos);
+    const auto hello_version=control_format_hello(state,0,"0.3.2");
+    CHECK(hello_version.find("\"firmware_version\":\"0.3.2\"")!=std::string::npos);
+    const auto hello_escaped=control_format_hello(state,0,"0.3\"2");
+    CHECK(hello_escaped.find("\"firmware_version\":\"0.3\\\"2\"")!=std::string::npos);
     const auto hello_p1=control_format_hello(state,kControlFeatureLed|kControlFeatureWeatherPage|kControlFeatureCalendarPage);
     CHECK(hello_p1.find("\"led\",\"weather_page\",\"calendar_page\"")!=std::string::npos);
     const auto hello_battery=control_format_hello(state,kControlFeatureBattery);
