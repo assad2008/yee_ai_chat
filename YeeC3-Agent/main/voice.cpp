@@ -494,6 +494,7 @@ void voice_io(void*) {
                 link.call.press(press_at);
                 set_voice_priority(true);
                 xmini::speaker(false);
+                sounding=false;
                 notify_network();
             }
             continue;
@@ -523,7 +524,7 @@ void voice_io(void*) {
             tail=call.session.phase()==Phase::Tail;
             note_phase(call.session.phase());
             if (call.busy() || play || listen || tail) audio_active_at=now_ms();
-            if (sounding && (!play || !tail || !gate)) {
+            if (sounding && ((!play && !tail) || !gate || !audio_open)) {
                 xmini::speaker(false);
                 sounding=false;
             }
@@ -900,7 +901,8 @@ void snapshot(VoiceDisplay& view) {
     if (audio_fault && view.state.error==Failure::None) view.state.error=Failure::Codec;
     view.state.audio_open=audio_open;
     view.state.audio_fault=audio_fault;
-    view.level=session.listening()?peak_level:0;
+    view.mic_ready=audio_open && !audio_fault && link.call.mic_ready();
+    view.level=view.mic_ready?peak_level:0;
     peak_level=0;
     view.played_ms=session.played_ms();
     // "请说" and "识别中" must match the microphone: Recognize means the

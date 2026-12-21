@@ -18,7 +18,7 @@ from dataclasses import dataclass
 _PUNCT = re.compile(r"[\s，,。.!！?？、…—\-：:；;\"'“”‘’（）()《》]+")
 # 以这些符号结尾通常表示话还没说完，端点应继续等待。
 INCOMPLETE_ENDINGS = ("，", ",", "、", "…", "—", "-", "：", ":")
-# 以这些词结尾说明句子仍在延续，需要推迟端点判定。
+# 以这些多字词结尾说明句子仍在延续，需要推迟端点判定。
 INCOMPLETE_WORDS = (
     "我想",
     "我要",
@@ -45,35 +45,54 @@ INCOMPLETE_WORDS = (
     "关于",
     "对于",
     "以及",
-    # Single-character prefixes are common in an unfinished sentence.  They
-    # must not take the short-word path.
-    "我",
-    "你",
-    "他",
-    "她",
-    "它",
-    "这",
-    "那",
-    "就",
-    "但",
-    "而",
-    "和",
-    "跟",
-    "把",
-    "被",
-    "让",
-    "给",
+    "调到",
+    "调至",
+    "调成",
+    "设为",
+    "设置为",
+    "设置成",
+    "改成",
+    "改为",
+    "换成",
+    "加到",
+    "减到",
+    "放到",
+    "定到",
+    "定在",
+    "等于",
+    "百分之",
 )
+# 仅在孤立出现时视为未完前缀，避免“这个送给你”“我喜欢你”被当作未完句。
+STANDALONE_INCOMPLETE_WORDS = frozenset(
+    {
+        "我",
+        "你",
+        "他",
+        "她",
+        "它",
+        "这",
+        "那",
+        "就",
+        "但",
+        "而",
+        "和",
+        "跟",
+        "把",
+        "被",
+        "让",
+        "给",
+    }
+)
+# 常见犹豫/填充词或否定前缀：先等待 460–600 ms（默认 520 ms），避免 220 ms 抢话。
+HESITATION_WORDS = frozenset({"嗯", "呃", "额", "啊", "哦", "噢", "唉", "不"})
 # 常见短应答词：这类话可以更早收尾，减少用户等待。
 SHORT_WORDS = frozenset(
     {
-        "嗯",
         "好",
         "对",
         "停",
         "继续",
         "是",
-        "不",
         "行",
         "谢谢",
         "再见",
@@ -83,14 +102,37 @@ SHORT_WORDS = frozenset(
         "稍等",
         "不用",
         "没事",
-        "啊",
-        "哦",
-        "噢",
-        "额",
-        "呃",
-        "唉",
         "呀",
     }
+)
+# 未闭合条件句开头。
+_CONDITIONAL_PREFIX = ("如果", "要是", "假如", "虽然", "即使", "只要", "既然")
+_TERMINAL_PUNCT = ("。", "！", "!", "？", "?")
+_CONDITIONAL_CLOSERS = (
+    "吗",
+    "呢",
+    "吧",
+    "怎么办",
+    "好不好",
+    "行不行",
+    "怎么样",
+    "可以吗",
+    "行吗",
+    "好吗",
+    "对吗",
+    "呢",
+    "啊",
+    "呀",
+    "啦",
+)
+_CONDITIONAL_CONTINUATION = re.compile(r"(?:如果|要是|假如|虽然|即使|只要|既然).+?(?:就|那么|便|但是|却|也|才|否则).+")
+# 介词/连词后还缺宾语，区别于句末的人称代词。
+_INCOMPLETE_STRUCTURE = re.compile(
+    r"(?:(?:我|你|他|她|它|我们|你们|他们|请|帮我|帮你|想|要|能|可以|先|再|别|准备|应该)\s*(?:把|被|和|跟|给))$"
+)
+# 动作后仅跟裸数字、缺少单位或明确完成词。
+_MISSING_UNIT_RE = re.compile(
+    r"(?:调到|调至|调成|设为|设置为|设置成|改成|改为|定到|定在)[零一二三四五六七八九十百千万两\d.]+$"
 )
 
 
@@ -113,8 +155,14 @@ def is_short_word(text: str) -> bool:
     return bool(core) and core in SHORT_WORDS
 
 
+def is_hesitation(text: str) -> bool:
+    """判断文本是否为填充词或否定前缀（例如“嗯”“呃”“不”）。"""
+    core = normalize_text(text)
+    return bool(core) and core in HESITATION_WORDS
+
+
 def is_incomplete(text: str) -> bool:
-    """判断文本是否明显没说完（结尾标点或未完词）。"""
+    """判断文本是否明显没说完（结尾标点、未完词、未闭合条件句或缺失参数/单位）。"""
     stripped = (text or "").strip()
     if not stripped:
         return False
@@ -123,7 +171,20 @@ def is_incomplete(text: str) -> bool:
     core = normalize_text(stripped)
     if not core:
         return False
-    return any(core.endswith(word) for word in INCOMPLETE_WORDS)
+    if core in STANDALONE_INCOMPLETE_WORDS:
+        return True
+    if any(core.endswith(word) for word in INCOMPLETE_WORDS):
+        return True
+    if _INCOMPLETE_STRUCTURE.search(core) or _MISSING_UNIT_RE.search(core):
+        return True
+    if (
+        core.startswith(_CONDITIONAL_PREFIX)
+        and not stripped.endswith(_TERMINAL_PUNCT)
+        and not core.endswith(_CONDITIONAL_CLOSERS)
+        and not _CONDITIONAL_CONTINUATION.search(core)
+    ):
+        return True
+    return False
 
 
 def decide_end(
@@ -137,6 +198,7 @@ def decide_end(
     end_ms: int,
     slow_end_ms: int,
     text_assist: bool = True,
+    hesitation_end_ms: int = 520,
 ) -> EndpointDecision:
     """Decide whether the current trailing silence ends the utterance.
 
@@ -148,14 +210,20 @@ def decide_end(
         # 有效语音太短时由 VAD 走噪声拒绝路径，这里不提交。
         return EndpointDecision()
 
+    slow_cap = max(slow_end_ms, end_ms)
     # 超过慢速静音阈值无条件收尾，防止文本证据把回合无限拖长。
-    if silence_ms >= max(slow_end_ms, end_ms):
+    if silence_ms >= slow_cap:
         return EndpointDecision(True, "silence_slow")
 
     if text_assist and text:
         if is_incomplete(text):
             # Protection expires at slow_end_ms above, so this cannot wait
             # forever.  A resumed voice clears the silence counter first.
+            return EndpointDecision()
+        if is_hesitation(text):
+            target = min(max(hesitation_end_ms, end_ms), slow_cap)
+            if silence_ms >= target:
+                return EndpointDecision(True, "hesitation")
             return EndpointDecision()
         if silence_ms >= short_end_ms and is_short_word(text):
             # 未完句表达优先保护，独立短词才走更短的静音阈值；句末标记只影响原因。

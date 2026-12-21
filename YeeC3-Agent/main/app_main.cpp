@@ -236,11 +236,12 @@ void home(uint32_t now,bool show_device,const PageInfo& page) {
     s.buffering=d.phase==Phase::Buffer;
     s.caption=voice.caption;
     s.recognizing=voice.recognizing;
+    s.mic_ready=voice.mic_ready;
     s.notice=voice.notice;
     s.notice_error=voice.notice_error;
     control_note_dimmed(dim_now);
     // Peak hold with a short release. No invented signal during silence.
-    if (s.view==View::Listen) {
+    if (s.view==View::Listen && s.mic_ready) {
         level=uint8_t(std::max<int>(voice.level,level-3));
         s.level=level;
     }

@@ -11,7 +11,7 @@ namespace xmini {
 static esp_codec_dev_handle_t dev=nullptr;
 static i2s_chan_handle_t tx=nullptr,rx=nullptr;
 static int saved_volume=60;
-static bool initialized=false,enabled=false,pa_ready=false;
+static bool initialized=false,enabled=false,pa_ready=false,pa_on=false;
 static float applied_gain=-1.0f;
 static bool gain_ok=false;
 
@@ -65,6 +65,7 @@ bool codec_open(const Board& board, int volume) {
     if (!board.codec_present || !board.pa_allowed || volume<0 || volume>80) return false;
     if (gpio_set_level(pa,0)!=ESP_OK || gpio_set_direction(pa,GPIO_MODE_OUTPUT)!=ESP_OK) return false;
     pa_ready=true;
+    pa_on=false;
     if (initialized) {
         saved_volume=volume;
         if (enabled) return esp_codec_dev_set_out_vol(dev,volume)==ESP_CODEC_DEV_OK;
@@ -155,7 +156,12 @@ bool play(yee::Pcm& samples) {
 void speaker(bool on) {
     std::lock_guard<std::recursive_mutex> lock(codec_mutex);
     // A suspended codec is still a valid reason to force the external PA low.
-    if (pa_ready) gpio_set_level(pa,on && enabled ?1:0);
+    if (!pa_ready) return;
+    const bool target=on && enabled;
+    if (target!=pa_on) {
+        if (gpio_set_level(pa,target?1:0)==ESP_OK)
+            pa_on=target;
+    }
 }
 float input_gain_db() { return float(YEE_INPUT_GAIN_DB); }
 float input_gain_actual_db() { return applied_gain; }

@@ -24,7 +24,7 @@ void Session::start(uint32_t now, bool expect_greeting) {
     stats_ = {};
     played_ms_=0;
     decoder_.crc_errors=0;
-    timed_=waiting_audio_=waiting_play_=false;
+    reset_turn_metrics();
     prev_ = 0;
     weather_ = false;
     question_.clear();
@@ -48,12 +48,32 @@ void Session::start(uint32_t now, bool expect_greeting) {
     turn_audio_ = false;
     report_pending_ = false;
     turn_underruns_ = turn_gap_ = turn_max_gap_ = turn_drops_ = 0;
-    turn_id_ = cancel_turn_ = recognize_at_ = gap_start_ = 0;
+    turn_low_water_ = turn_resume_water_ = 0;
+    turn_low_water_valid_ = false;
+    turn_id_ = last_ended_turn_ = cancel_turn_ = recognize_at_ = gap_start_ = 0;
     idle_ms_ = 35000;
     peak_ = 0;
     tail_ms_ = YEE_TAIL_QUIET_MS;
     phase_ = Phase::Hello;
     last_ = now;
+}
+
+void Session::reset_turn_metrics() {
+    request_at_=played_ms_=recognize_at_=0;
+    timed_=waiting_audio_=waiting_play_=first_play_valid_=timing_started_=false;
+    request_seen_=reply_seen_=false;
+    stats_.first_audio_ms=stats_.first_play_ms=stats_.recognize_ms=stats_.resume_water=0;
+    peak_=gap_start_=text_seq_=0;
+    turn_audio_=false;
+    turn_underruns_=turn_gap_=turn_max_gap_=turn_drops_=0;
+    turn_low_water_=turn_resume_water_=0;
+    turn_low_water_valid_=false;
+}
+void Session::start_timing(uint32_t now) {
+    request_at_=now;
+    timed_=waiting_audio_=waiting_play_=timing_started_=true;
+    first_play_valid_=false;
+    stats_.first_audio_ms=stats_.first_play_ms=0;
 }
 
 void Session::stop(bool fault) {
@@ -166,30 +186,35 @@ Result Session::control(uint32_t now) {
         phase_ = greeting ? Phase::Greeting : Phase::Listen;
     } else if (!std::strcmp(type,"request_text") || !std::strcmp(type,"reply_text")) {
         if (id && turn_id_ && id<turn_id_) return Result::Ok; // late old turn
+        if (id && last_ended_turn_ && id<=last_ended_turn_) return Result::Ok;
+        const bool request=!std::strcmp(type,"request_text");
+        if (id && id==turn_id_ && (request ? (request_seen_ || reply_seen_ || text_seq_) : reply_seen_))
+            return Result::Ok; // idempotent repeat, even during Drain/Tail
         const char* line = field(root.get(),"text");
         if (!line || phase_==Phase::Play || phase_==Phase::Drain || phase_==Phase::Tail ||
             frames_.size()!=0) return Result::BadControl;
+        if ((id && id!=turn_id_) || phase_==Phase::Listen || phase_==Phase::Greeting) {
+            reset_turn_metrics();
+            question_.clear();
+            reply_.clear();
+        }
         if (id) turn_id_ = id;
-        // Each turn owns its loudness estimate: a loud reply must not extend
-        // the next turn's tail protection.
-        peak_ = 0;
-        turn_audio_ = false;
-        gap_start_ = 0;
-        text_seq_ = 0;
-        turn_underruns_ = turn_gap_ = turn_max_gap_ = turn_drops_ = 0;
-        if (!std::strcmp(type,"request_text")) {
+        if (request) {
             if (recognize_at_) {
                 stats_.recognize_ms = now-recognize_at_;
                 recognize_at_ = 0;
             }
+            request_seen_=true;
             question_ = line;
-            request_at_=now;
-            timed_=waiting_audio_=waiting_play_=true;
-            stats_.first_audio_ms=stats_.first_play_ms=0;
+            start_timing(now);
             reply_.clear();
             notice_.clear();
             phase_ = Phase::Thinking;
         } else {
+            // Greeting and ASR fallback may have no request_text. Use this
+            // reply's own arrival as a timing origin, never the previous turn.
+            if (!timing_started_) start_timing(now);
+            reply_seen_=true;
             const size_t length = std::strlen(line);
             reply_.assign(line, length < 4096 ? length : 4096);
             played_ms_=0;
@@ -199,6 +224,7 @@ Result Session::control(uint32_t now) {
         // A late delta from the previous turn must not overwrite the new one,
         // and a retried/duplicated seq must not be appended twice.
         if (id && turn_id_ && id!=turn_id_) return Result::Ok;
+        if (id && last_ended_turn_ && id<=last_ended_turn_) return Result::Ok;
         auto* seq_item=cJSON_GetObjectItemCaseSensitive(root.get(),"seq");
         if (cJSON_IsNumber(seq_item)) {
             const auto seq=uint32_t(seq_item->valuedouble);
@@ -224,25 +250,29 @@ Result Session::control(uint32_t now) {
         const char* state = field(root.get(),"state");
         if (!state) return Result::BadControl;
         if (!std::strcmp(state,"finalizing")) {
-            // Never let a late finalizing for an older turn rewind the id.
-            if (id && (!turn_id_ || id>=turn_id_)) turn_id_ = id;
-            // A late finalizing for this turn must not push an already
-            // recognized question back to "recognizing".
-            if (question_.empty() &&
-                (phase_==Phase::Listen || phase_==Phase::Thinking)) {
+            // Never let a late or duplicate finalizing rewind or re-enter Recognize.
+            if (id && turn_id_ && id<=turn_id_) return Result::Ok;
+            if (id && last_ended_turn_ && id<=last_ended_turn_) return Result::Ok;
+            if (!id && !question_.empty()) return Result::Ok;
+            if (phase_==Phase::Listen || phase_==Phase::Thinking) {
+                if (id) turn_id_ = id;
                 question_.clear();
                 reply_.clear();
-                peak_ = 0;
-                turn_audio_ = false;
+                reset_turn_metrics();
                 recognize_at_ = now;
                 phase_ = Phase::Recognize;
             }
         } else if (!std::strcmp(state,"thinking") || !std::strcmp(state,"tool")) {
+            if (id && turn_id_ && id!=turn_id_) return Result::Ok;
+            if (id && last_ended_turn_ && id<=last_ended_turn_) return Result::Ok;
             if (phase_==Phase::Recognize) phase_ = Phase::Thinking;
         } else if (!std::strcmp(state,"speaking")) {
             if (id && turn_id_ && id!=turn_id_) return Result::Ok;
-        } else if (!std::strcmp(state,"listening")) {
-            // Deliberately ignored: the board only listens after drain + tail.
+            if (id && last_ended_turn_ && id<=last_ended_turn_) return Result::Ok;
+        } else {
+            // speech_started is an unconfirmed candidate. listening is only
+            // advisory; neither may extend the device's user-idle timer.
+            return Result::Ok;
         }
     } else if (!std::strcmp(type,"response.text.done") ||
                !std::strcmp(type,"turn.done")) {
@@ -250,17 +280,23 @@ Result Session::control(uint32_t now) {
         // playback; the binary stream and response.audio.done are the
         // authoritative audio boundary.
         if (id && turn_id_ && id!=turn_id_) return Result::Ok;
+        if (id && last_ended_turn_ && id<=last_ended_turn_) return Result::Ok;
     } else if (!std::strcmp(type,"turn.error")) {
         if (id && turn_id_ && id!=turn_id_ && id!=cancel_turn_) return Result::Ok;
+        if (id && last_ended_turn_ && id<=last_ended_turn_) return Result::Ok;
+        const uint32_t ended = id ? id : turn_id_;
+        if (ended > last_ended_turn_) last_ended_turn_ = ended;
         frames_.clear();
         decoder_.reset();
         played_ms_=0;
-        timed_=waiting_audio_=waiting_play_=false;
+        timed_=waiting_audio_=waiting_play_=first_play_valid_=false;
         cancel_pending_=false;
         cancel_turn_=0;
         peak_=0;
         turn_audio_=false;
         report_pending_=false;
+        turn_low_water_ = turn_resume_water_ = 0;
+        turn_low_water_valid_ = false;
         cmd_head_=cmd_count_=0;
         question_.clear();
         reply_.clear();
@@ -277,22 +313,34 @@ Result Session::control(uint32_t now) {
             // the board can leave Cancel even after cancel_turn_ was cleared.
             if (!current && !pending) return Result::Ok;
         }
+        if (id && phase_!=Phase::Cancel && last_ended_turn_ && id<=last_ended_turn_)
+            return Result::Ok;
+        const uint32_t ended = id ? id : (cancel_turn_ ? cancel_turn_ : turn_id_);
+        if (ended > last_ended_turn_) last_ended_turn_ = ended;
         frames_.clear();
         decoder_.reset();
         played_ms_=0;
-        timed_=waiting_audio_=waiting_play_=false;
+        timed_=waiting_audio_=waiting_play_=first_play_valid_=false;
         cancel_pending_=false;
         cancel_turn_=0;
         peak_=0;
         turn_audio_=false;
         report_pending_=false;
+        turn_low_water_ = turn_resume_water_ = 0;
+        turn_low_water_valid_ = false;
         cmd_head_=cmd_count_=0;
         question_.clear();
         reply_.clear();
         phase_ = Phase::Listen;
     } else if (!std::strcmp(type,"response.audio.done")) {
         if (id && turn_id_ && id!=turn_id_) return Result::Ok;
-        if (phase_!=Phase::Play && phase_!=Phase::Buffer) return Result::BadControl;
+        if (id && last_ended_turn_ && id<=last_ended_turn_) return Result::Ok;
+        if (phase_==Phase::Drain || phase_==Phase::Tail) return Result::Ok;
+        if (phase_!=Phase::Play && phase_!=Phase::Buffer) {
+            // Legacy unnumbered duplicate after playback also stays harmless.
+            if (phase_==Phase::Listen && !id) return Result::Ok;
+            return Result::BadControl;
+        }
         if (timed_) ++stats_.turns;
         timed_=false;
         // Use only this turn's peak; a previous loud answer no longer decides
@@ -308,18 +356,8 @@ Result Session::control(uint32_t now) {
             turn_max_gap_=std::max(turn_max_gap_,gap);
             gap_start_=0;
         }
-        // Snapshot before Drain so the report describes this reply only.
-        report_.turn = turn_id_;
-        report_.first_queue_ms = stats_.first_audio_ms;
-        report_.first_play_ms = stats_.first_play_ms;
-        report_.done_ms = 0;
-        report_.underruns = turn_underruns_;
-        report_.gap_ms = turn_gap_;
-        report_.max_gap_ms = turn_max_gap_;
-        report_.drops = turn_drops_;
-        report_.low_water = stats_.resume_water;
-        // Sent once when Drain reaches Tail, so "playback done" is the real
-        // end of the queued audio, not the moment the server stopped sending.
+        // Enter Drain first; snapshot the report when Drain reaches Tail so
+        // first_play_ms and low_water reflect actual frame consumption.
         phase_ = Phase::Drain;
     } else if (!std::strcmp(type,"control.complete")) {
         if (!control_v1_) return Result::Ok; // old firmware ignores unknown events
@@ -360,6 +398,7 @@ Result Session::control(uint32_t now) {
         turn_audio_ = false;
         reply_.clear();
         if (!std::strcmp(next,"listen")) {
+            if (id > last_ended_turn_) last_ended_turn_ = id;
             phase_ = Phase::Listen;
             last_ = now;
             return Result::Ok;
@@ -464,7 +503,10 @@ bool Session::accept(void* ctx, const Pcm& block, uint16_t seq) {
     // The server already keeps ~200-350 ms queued. Waiting for only two
     // frames saves 40 ms of first-audio latency without risking starvation.
     if (self.frames_.size()>=2) {
-        if (self.phase_==Phase::Buffer) stats.resume_water = uint32_t(self.frames_.size());
+        if (self.phase_==Phase::Buffer) {
+            self.turn_resume_water_ = uint32_t(self.frames_.size());
+            stats.resume_water = self.turn_resume_water_;
+        }
         self.phase_ = Phase::Play;
     }
     return true;
@@ -528,16 +570,38 @@ bool Session::playback(Pcm& block, uint32_t now) {
             gap_start_=0;
         }
         if (waiting_play_) {
-            stats_.first_play_ms=now-request_at_;
+            stats_.first_play_ms=timing_started_?now-request_at_:0;
+            first_play_valid_=true;
             waiting_play_=false;
+        }
+        if (phase_==Phase::Play) {
+            const uint32_t level=uint32_t(frames_.size());
+            if (!turn_low_water_valid_ || level<turn_low_water_) {
+                turn_low_water_=level;
+                turn_low_water_valid_=true;
+            }
         }
         return true;
     }
     if (phase_==Phase::Drain) {
+        report_.turn = turn_id_;
+        report_.first_queue_ms = stats_.first_audio_ms;
+        report_.first_play_ms = first_play_valid_ ? stats_.first_play_ms : 0;
+        report_.has_first_play = first_play_valid_;
+        report_.request_origin = request_seen_;
+        report_.done_ms = 0;
+        report_.underruns = turn_underruns_;
+        report_.gap_ms = turn_gap_;
+        report_.max_gap_ms = turn_max_gap_;
+        report_.drops = turn_drops_;
+        report_.low_water = turn_low_water_valid_ ? turn_low_water_ : 0;
+        report_.resume_water = turn_resume_water_;
         phase_=Phase::Tail;
         last_=now;
         return false;
     }
+    turn_low_water_=0;
+    turn_low_water_valid_=true;
     ++stats_.underruns;
     ++turn_underruns_;
     // Mark when the audible gap starts; it is accumulated when a real frame
@@ -577,8 +641,9 @@ void Session::tick(uint32_t now) {
         case Phase::Tail:
             // Dynamic tail: quiet replies need 120 ms, loud ones 160 ms.
             if (dt>=tail_ms_) {
-                report_.done_ms = request_at_ ? now-request_at_ : 0;
+                report_.done_ms = timing_started_ ? now-request_at_ : 0;
                 report_pending_ = true;
+                if (turn_id_ > last_ended_turn_) last_ended_turn_ = turn_id_;
                 phase_=Phase::Listen;
                 last_=now;
             }

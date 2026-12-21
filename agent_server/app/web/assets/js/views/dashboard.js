@@ -69,7 +69,7 @@ export function renderDashboard(data) {
   );
 
   fillKv($('dashConfig'), [
-    ['服务版本', `${data.service.name} · v${data.service.version}`],
+    ['服务版本', `${data.service.name} v${data.service.version}`],
     ['启动时间', formatDateTime(data.service.started_at)],
     [
       '语音识别 / 合成',

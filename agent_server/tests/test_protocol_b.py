@@ -120,8 +120,9 @@ def test_capability_negotiation_and_old_hello() -> None:
 
 def test_sentence_splitter_keeps_numbers_and_starts_early() -> None:
     splitter = SentenceSplitter()
-    assert splitter.feed("你好呀，") == ["你好呀，"]
-    assert splitter.feed("今天的温度是 3.14，") == ["今天的温度是 3.14，"]
+    assert splitter.feed("你好呀！") == ["你好呀！"]
+    assert splitter.feed("今天的温度是 3.14，") == []
+    assert splitter.feed("记得多穿点衣服。") == ["今天的温度是 3.14，记得多穿点衣服。"]
     assert splitter.flush() is None
 
 
@@ -149,8 +150,8 @@ def test_direct_tool_routing_maps_unambiguous_requests() -> None:
 def test_new_client_gets_text_and_audio_before_full_answer() -> None:
     async def run() -> None:
         gate = asyncio.Event()
-        lead = "你好呀，"
-        rest = "今天想聊什么？"
+        lead = "今天天气真不错，"
+        rest = "你想去哪里玩？"
         settings = Settings(
             voice_trace=False,
             nls_asr_streaming=False,
@@ -318,7 +319,7 @@ def test_tools_enabled_but_unused_still_starts_early() -> None:
         )
 
         async def provider():
-            yield event("小猫出门了，")
+            yield event("小猫推开门走了出去，")
             await gate.wait()
             yield event("然后呢？")
             yield b"data: [DONE]\n\n"

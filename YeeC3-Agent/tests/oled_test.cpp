@@ -54,6 +54,12 @@ int main(int argc,char** argv) {
     show(View::Clock);
     s.level=8;s.elapsed=3200;
     show(View::Listen);
+    s.mic_ready=false;
+    render(frame,s);
+    CHECK(frame!=last);
+    s.mic_ready=true;
+    render(frame,s);
+    CHECK(frame==last);
     s.caption="明天几点日出？";
     show(View::Think);
     s.elapsed=2400;s.played_ms=1460;

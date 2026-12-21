@@ -69,7 +69,7 @@ class Settings:
     本类只保存最终值，不做 I/O。
     """
 
-    service_name: str = "bk7258-wss-agent"
+    service_name: str = "Yee-Agent"
     host: str = "0.0.0.0"
     port: int = 8000
     log_level: str = "INFO"
@@ -351,7 +351,7 @@ class Settings:
             )
 
         return cls(
-            service_name=_env("SERVICE_NAME", "bk7258-wss-agent"),
+            service_name=_env("SERVICE_NAME", "Yee-Agent"),
             host=_env("HOST", "0.0.0.0"),
             port=_env_int("PORT", 8000),
             log_level=_env("LOG_LEVEL", "INFO").upper(),

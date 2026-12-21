@@ -23,7 +23,7 @@ from dataclasses import dataclass
 
 from ...core.settings import Settings
 from .audio_processor import FrameStats, analyze_frame
-from .endpoint_detector import decide_end
+from .endpoint_detector import decide_end, normalize_text
 from .noise_estimator import NoiseEstimator
 
 logger = logging.getLogger(__name__)
@@ -103,7 +103,7 @@ class AdaptiveVAD:
             except Exception as exc:  # pragma: no cover - defensive
                 self.degraded_reason = f"webrtcvad 初始化失败：{exc}"
 
-        self._pre: deque[tuple[bytes, bool, FrameStats, int | None]] = deque(
+        self._pre: deque[tuple[bytes, bool, FrameStats, int | None, bool | None]] = deque(
             maxlen=self._preroll_frames
         )
         # 起音窗口：窗口内命中足够多帧才判定开始说话，抑制偶发噪声。
@@ -125,6 +125,7 @@ class AdaptiveVAD:
         self._noise_at_start = self._noise.floor_dbfs
         self._last_voice_at = 0.0
         self._text = ""
+        self._text_norm = ""
         self._text_voiced_frames = 0
         self._sentence_end = False
 
@@ -170,15 +171,22 @@ class AdaptiveVAD:
             self._settings.vad_min_hold_dbfs,
         )
 
-    def _voice_hit(self, frame: bytes, stats: FrameStats, threshold_dbfs: float) -> bool:
-        """判断一帧是否为人声；有 WebRTC 时把语音证据与能量证据融合。"""
-        energy = stats.rms_db >= threshold_dbfs
+    def _webrtc_is_speech(self, frame: bytes) -> bool | None:
+        """Call WebRTC VAD once per frame; returns None when disabled/errored."""
         if self._webrtc is None:
-            return energy
+            return None
         try:
-            webrtc_voice = self._webrtc.is_speech(frame, self._sample_rate)
+            return bool(self._webrtc.is_speech(frame, self._sample_rate))
         except Exception:
             # A malformed frame must not crash the audio loop.
+            return None
+
+    @staticmethod
+    def _combine_voice(
+        stats: FrameStats, threshold_dbfs: float, webrtc_voice: bool | None
+    ) -> bool:
+        energy = stats.rms_db >= threshold_dbfs
+        if webrtc_voice is None:
             return energy
         if webrtc_voice:
             # WebRTC evidence compensates a soft voice up to 6 dB below the
@@ -187,6 +195,10 @@ class AdaptiveVAD:
         # Very loud energy still counts even when WebRTC rejects a pure tone
         # or a short unvoiced consonant.
         return energy and stats.rms_db >= threshold_dbfs + 12.0
+
+    def _voice_hit(self, frame: bytes, stats: FrameStats, threshold_dbfs: float) -> bool:
+        """判断一帧是否为人声；有 WebRTC 时把语音证据与能量证据融合。"""
+        return self._combine_voice(stats, threshold_dbfs, self._webrtc_is_speech(frame))
 
     # ------------------------------------------------------------------
     # Audio processing
@@ -206,30 +218,54 @@ class AdaptiveVAD:
     ) -> VADResult:
         """未进入说话状态：更新底噪、起音窗口与预卷，等待起音条件成立。"""
         calibrating = not self._noise.calibrated
-        if calibrating:
-            # Calibrate from every frame in the short cold-start window.  The
-            # estimator itself refuses to learn loud speech/tone levels.
-            self._noise.observe(stats.rms_db, allow=True)
-
         onset_dbfs = self.onset_threshold_dbfs()
-        voice = self._voice_hit(frame, stats, onset_dbfs)
+        # 每帧只调用一次 WebRTC VAD，即使底噪更新导致阈值变化也不重复调用。
+        webrtc_voice = self._webrtc_is_speech(frame)
+        voice = self._combine_voice(stats, onset_dbfs, webrtc_voice)
 
-        if not calibrating:
+        if calibrating:
+            # 校准期暂缓用疑似人声更新底噪，但仍按实际经过帧数推进校准期限。
+            self._noise.observe(
+                stats.rms_db, allow=not voice, speech_evidence=webrtc_voice is True
+            )
+        else:
             # 明显高于起音阈值的帧不参与学习，防止把语音当成噪声。
             allow_noise = (not voice) or (stats.rms_db < onset_dbfs + 6.0)
             self._noise.observe(stats.rms_db, allow=allow_noise)
             updated = self.onset_threshold_dbfs()
             if updated != onset_dbfs:
                 onset_dbfs = updated
-                voice = self._voice_hit(frame, stats, onset_dbfs)
+                voice = self._combine_voice(stats, onset_dbfs, webrtc_voice)
 
         self._onset.append(voice)
-        self._pre.append((frame, voice, stats, sequence))
-        hits = sum(1 for item in self._onset if item)
+        self._pre.append((frame, voice, stats, sequence, webrtc_voice))
+        just_calibrated = calibrating and self._noise.calibrated
+        pre_candidate = False
+        if just_calibrated:
+            # Re-evaluate cached evidence at the calibrated threshold without
+            # running the stateful WebRTC detector again on old frames.
+            onset_dbfs = self.onset_threshold_dbfs()
+            self._pre = deque(
+                ((data, self._combine_voice(st, onset_dbfs, evidence), st, seq, evidence)
+                 for data, _, st, seq, evidence in self._pre),
+                maxlen=self._preroll_frames,
+            )
+            flags = [voiced for _, voiced, _, _, _ in self._pre]
+            self._onset = deque(flags[-self._onset_window:], maxlen=self._onset_window)
+            voice = flags[-1]
+            pre_candidate = any(
+                sum(flags[max(0, i + 1 - self._onset_window):i + 1]) >= self._onset_hits_required
+                and flags[i] and i > 0 and flags[i - 1]
+                for i in range(len(flags))
+            )
+        hits = sum(self._onset)
         # 校准完成前，只有达到“高响度起音”阈值才允许触发，避免吞掉第一句话。
         ready = self._noise.calibrated or stats.rms_db >= self._settings.vad_loud_onset_dbfs
 
-        if ready and voice and hits >= self._onset_hits_required:
+        if ready and (
+            (voice and hits >= self._onset_hits_required)
+            or (just_calibrated and pre_candidate)
+        ):
             self._begin_speech()
             return VADResult(
                 event="start",
@@ -253,17 +289,22 @@ class AdaptiveVAD:
         self._last_voice_seq = -1
 
         # 预卷帧按原顺序并入缓冲，其中被标记为人声的帧计入有效语音。
-        for data, voiced, stats, sequence in self._pre:
+        trailing = 0
+        for data, voiced, stats, sequence, _ in self._pre:
             self._buffer.extend(data)
             if voiced:
                 self._count_voiced(stats, sequence)
+                trailing = 0
+            else:
+                trailing += 1
         self._pre.clear()
         self._onset.clear()
-        self._silence_frames = 0
+        self._silence_frames = trailing
         self._pending_voice = None
         self._pending_sequence = None
-        self._last_voice_at = time.monotonic()
+        self._last_voice_at = time.monotonic() - trailing * self._frame_ms / 1000
         self._text = ""
+        self._text_norm = ""
         self._text_voiced_frames = 0
         self._sentence_end = False
 
@@ -435,6 +476,7 @@ class AdaptiveVAD:
         self._last_voice_seq = -1
         self._last_voice_at = 0.0
         self._text = ""
+        self._text_norm = ""
         self._text_voiced_frames = 0
         self._sentence_end = False
         self._pre.clear()
@@ -444,16 +486,21 @@ class AdaptiveVAD:
     # Transcript evidence (optional, streaming ASR intermediate results)
     # ------------------------------------------------------------------
     def note_text(self, text: str, sentence_end: bool = False) -> None:
-        """记录流式 ASR 的中间文本，作为端点判定的文本证据。"""
+        """记录流式 ASR 的中间文本，仅在规范化文本变化时刷新已说帧锚点。"""
         if not self._in_speech:
             return
         value = (text or "").strip()
+        changed_norm = False
         if value:
+            norm = normalize_text(value)
+            changed_norm = norm != self._text_norm
+            if changed_norm:
+                self._text_norm = norm
+                self._text_voiced_frames = self._voiced_frames
             self._text = value
-            self._text_voiced_frames = self._voiced_frames
         if sentence_end:
             self._sentence_end = True
-        elif value:
+        elif value and changed_norm:
             # A new partial after a completed sentence belongs to the next
             # sentence; do not keep the old SentenceEnd flag.
             self._sentence_end = False
@@ -469,6 +516,7 @@ class AdaptiveVAD:
             "requested_provider": self.requested_provider,
             "actual_provider": self.actual_provider,
             "degraded_reason": self.degraded_reason,
+            "webrtc_enabled": self._webrtc is not None,
             "noise_floor_dbfs": round(self._noise.floor_dbfs, 1),
             "onset_dbfs": round(self.onset_threshold_dbfs(), 1),
             "hold_dbfs": round(self.hold_threshold_dbfs(), 1),

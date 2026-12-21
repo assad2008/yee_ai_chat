@@ -23,7 +23,10 @@ struct Stats {
 // connection total, so they can be compared with the server's own timeline.
 struct PlaybackReport {
     uint32_t turn = 0, first_queue_ms = 0, first_play_ms = 0, done_ms = 0;
-    uint32_t underruns = 0, gap_ms = 0, max_gap_ms = 0, drops = 0, low_water = 0;
+    uint32_t underruns = 0, gap_ms = 0, max_gap_ms = 0, drops = 0;
+    uint32_t low_water = 0, resume_water = 0;
+    bool has_first_play = false;
+    bool request_origin = false;
 };
 struct HomeEvent {
     ControlAction action = ControlAction::None;
@@ -75,6 +78,8 @@ private:
     Result control(uint32_t now);
     static bool accept(void*, const Pcm&, uint16_t);
     uint32_t turn_of(const void* root) const;
+    void reset_turn_metrics();
+    void start_timing(uint32_t now);
     Phase phase_ = Phase::Idle;
     Frames<40> frames_;
     Decoder decoder_;
@@ -84,9 +89,10 @@ private:
     std::string question_,reply_,notice_;
     uint32_t last_ = 0, request_at_ = 0, played_ms_ = 0;
     uint32_t peak_ = 0, tail_ms_ = 120;
-    uint32_t turn_id_ = 0, cancel_turn_ = 0, recognize_at_ = 0;
+    uint32_t turn_id_ = 0, last_ended_turn_ = 0, cancel_turn_ = 0, recognize_at_ = 0;
     uint32_t idle_ms_ = 35000, gap_start_ = 0, notice_at_ = 0, text_seq_ = 0;
-    bool timed_=false, waiting_audio_=false, waiting_play_=false;
+    bool timed_=false, waiting_audio_=false, waiting_play_=false, first_play_valid_=false;
+    bool timing_started_=false, request_seen_=false, reply_seen_=false;
     uint16_t prev_ = 0;
     uint8_t opcode_ = 0;
     bool weather_ = false, expect_greeting_ = false;
@@ -116,5 +122,7 @@ private:
     PlaybackReport report_{};
     bool report_pending_ = false;
     uint32_t turn_underruns_ = 0, turn_gap_ = 0, turn_max_gap_ = 0, turn_drops_ = 0;
+    uint32_t turn_low_water_ = 0, turn_resume_water_ = 0;
+    bool turn_low_water_valid_ = false;
 };
 }  // namespace yee

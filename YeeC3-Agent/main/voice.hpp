@@ -31,7 +31,7 @@ struct VoiceDisplay {
     std::string caption, notice;
     uint32_t played_ms=0;
     uint8_t level=0;
-    bool recognizing=false;
+    bool recognizing=false, mic_ready=false;
     bool notice_error=false;
 };
 void snapshot(VoiceDisplay& view);

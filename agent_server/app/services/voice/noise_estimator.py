@@ -64,6 +64,9 @@ class NoiseEstimator:
         self._quantile = max(0.0, min(1.0, quantile))
         self._window: deque[float] = deque(maxlen=self._window_frames)
         self._calibration: list[float] = []
+        self._calibration_levels: list[float] = []
+        self._calibration_speech_hits = 0
+        self._calibration_elapsed = 0
         self._floor = self._initial
         self._updates = 0
         self.calibrated = False
@@ -86,19 +89,26 @@ class NoiseEstimator:
         self._window.extend([self._floor] * self._window_frames)
         self.calibrated = True
 
-    def observe(self, rms_db: float, *, allow: bool = True) -> float:
+    def observe(
+        self, rms_db: float, *, allow: bool = True, speech_evidence: bool = False
+    ) -> float:
         """Feed one frame level; returns the current floor estimate.
 
-        输入一帧的 RMS 电平并返回当前底噪估计；allow=False 时跳过学习。
+        输入一帧的 RMS 电平并返回当前底噪估计。校准期按实际经过帧数推进期限，
+        allow=False 时不污染底噪样本但仍推进校准计时。
         """
-        if not allow:
+        if not self.calibrated:
+            # 区分已过帧数与可信底噪帧数，避免冷启动疑似语音一直拖住校准完成。
+            self._calibration_elapsed += 1
+            self._calibration_levels.append(rms_db)
+            self._calibration_speech_hits += int(speech_evidence)
+            if allow:
+                self._calibration.append(rms_db)
+            if self._calibration_elapsed >= self._calibration_frames:
+                self._finish_calibration()
             return self._floor
 
-        if not self.calibrated:
-            # 冷启动窗口内逐帧收集，达到校准帧数后一次性定底噪。
-            self._calibration.append(rms_db)
-            if len(self._calibration) >= self._calibration_frames:
-                self._finish_calibration()
+        if not allow:
             return self._floor
 
         self._window.append(rms_db)
@@ -122,6 +132,30 @@ class NoiseEstimator:
     def _finish_calibration(self) -> None:
         """校准窗口结束：根据均值、标准差与分位数选定初始底噪。"""
         values = self._calibration
+        levels = self._calibration_levels
+        # Keep an independent level history even when energy alone marked
+        # every frame as a candidate. A steady room noise present throughout
+        # calibration must not become a speech onset at the deadline.
+        if len(levels) >= 3:
+            mean_level = sum(levels) / len(levels)
+            variation = math.sqrt(sum((x - mean_level) ** 2 for x in levels) / len(levels))
+            if (
+                variation <= min(1.5, self._stationarity_db)
+                and mean_level < -25.0
+                and self._calibration_speech_hits < max(3, len(levels) // 3)
+            ):
+                self._floor = _clamp(mean_level)
+                self._window.extend(levels)
+                self.calibrated = True
+                return
+        min_trusted = max(3, self._calibration_frames // 3)
+        if len(values) < min_trusted:
+            # 可信底噪样本不足时保留保守初值，避免把首句轻声当成底噪。
+            self._floor = self._initial
+            if values:
+                self._window.extend(values)
+            self.calibrated = True
+            return
         mean = sum(values) / len(values)
         variance = sum((value - mean) ** 2 for value in values) / len(values)
         deviation = math.sqrt(variance)

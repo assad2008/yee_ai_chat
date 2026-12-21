@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 import time
 from collections.abc import Awaitable, Callable
 
@@ -33,6 +34,120 @@ logger = logging.getLogger(__name__)
 _SENTENCE_END = "。！？!?；;\n"
 _COMMA = "，,"
 _PAUSE = "、…—：:"
+_NUMERIC_LINKS = ":：,.．-−~～–—"
+# Include common units and numeric ranges in the protected token. Chinese
+# punctuation such as ， is kept as an ordinary clause boundary.
+_UNITS = ("摄氏度", "华氏度", "公里", "千米", "厘米", "毫米", "千克", "公斤",
+          "毫克", "毫升", "分钟", "小时", "秒钟", "米", "度", "克", "升",
+          "秒", "分", "元", "人", "个", "岁", "点")
+_UNIT_PREFIXES = {unit[:n] for unit in _UNITS for n in range(1, len(unit))}
+_NUMBER = r"[+＋−－-]?[0-9０-９]+"
+_NUMERIC_TOKEN = re.compile(
+    _NUMBER + r"(?:[^\S\n]*[:：,.．~～–—−到至-][^\S\n]*" + _NUMBER + r")*"
+    r"(?:[^\S\n]*(?:[%％]|" + "|".join(_UNITS) + r"|[a-zA-Z]+))?"
+)
+_NUMERIC_CONNECTOR_TAIL = re.compile(r"[^\S\n]*[:：,.．~～–—−到至-][^\S\n]*[+＋−－-]?[^\S\n]*$")
+def _numeric_spans(text: str) -> list[tuple[int, int]]:
+    spans = []
+    for match in _NUMERIC_TOKEN.finditer(text):
+        start, end = match.span()
+        suffix = text[end:]
+        # A trailing separator, sign, whitespace or partial unit can be
+        # completed by the next delta. Keep it together with the number.
+        if (not suffix.strip() or suffix.lstrip() in _UNIT_PREFIXES
+                or _NUMERIC_CONNECTOR_TAIL.fullmatch(suffix)):
+            end = len(text)
+        spans.append((start, end))
+    return spans
+_TRAILING_CLOSE = "。！？!?…\"'”’）)》」』】"
+_LEAD_FILLERS = frozenset(
+    {
+        "好",
+        "好的",
+        "好呀",
+        "嗯",
+        "嗯嗯",
+        "对",
+        "对的",
+        "行",
+        "哦",
+        "噢",
+        "啊",
+        "呃",
+        "其实",
+        "那",
+        "那么",
+        "所以",
+        "但是",
+        "不过",
+        "然后",
+        "首先",
+        "当然",
+        "可以",
+        "没问题",
+    }
+)
+
+
+def _effective_chars(text: str) -> int:
+    """Count speakable characters (CJK, letters, digits), excluding punctuation."""
+    return sum(1 for ch in text if ch.isalnum())
+
+
+def is_numeric_boundary(text: str, index: int) -> bool:
+    """Return True if text[index] links digits or trails a digit at chunk end."""
+    if index < 0 or index >= len(text):
+        return False
+    char = text[index]
+    if char not in _NUMERIC_LINKS:
+        return False
+    before = text[:index].rstrip()
+    if not before or not before[-1].isdigit():
+        return False
+    after = text[index + 1:].lstrip()
+    if not after:
+        # Digit followed by :, , or . at the chunk boundary: wait for next char.
+        return True
+    if after[0] in "+＋−－-":
+        after = after[1:]
+    return not after or after[0].isdigit()
+
+
+def find_clause_boundary(
+    text: str,
+    *,
+    first: bool = True,
+    first_weak_min: int = 6,
+    next_weak_min: int = 12,
+) -> int:
+    """Find the end index (inclusive) of the first speakable clause, or -1.
+
+    Shared by ``SentenceSplitter`` and ``VoiceStream`` so both paths keep
+    numbers intact across chunks and avoid splitting short openers like "好，".
+    """
+    for index, char in enumerate(text):
+        if is_numeric_boundary(text, index):
+            continue
+        if char in _SENTENCE_END:
+            end = index
+            # Keep repeated punctuation and trailing closing quotes with the sentence.
+            while end + 1 < len(text) and text[end + 1] in _TRAILING_CLOSE:
+                end += 1
+            if end + 1 == len(text):
+                prefix = text[:end + 1]
+                if any(prefix.count(left) > prefix.count(right)
+                       for left, right in (("“", "”"), ("「", "」"), ("『", "』"), ("（", "）"))):
+                    return -1  # allow a fragmented closing quote to arrive
+            return end
+        if char in _COMMA or char in _PAUSE:
+            prefix = text[:index].strip()
+            if first and prefix in _LEAD_FILLERS:
+                continue
+            minimum = first_weak_min if first else next_weak_min
+            if _effective_chars(prefix) >= minimum:
+                return index
+    return -1
+
 
 # Sentinel returned by the audio consumer when the producer has finished and
 # the queue is drained.  A plain None cannot be queued because a full queue
@@ -43,12 +158,14 @@ _END = object()
 class SentenceSplitter:
     """Split streamed text into speakable clauses without cutting numbers.
 
-    把流式文本切成可单独朗读的短句，并避免在数字的小数点或千分位处切断。
+    把流式文本切成可单独朗读的短句，并避免在数字的小数点、时间或千分位处切断，
+    同时把“好，”“嗯，”“其实，”等短引子与后文合并。
     """
 
-    def __init__(self, max_chars: int = 60) -> None:
+    def __init__(self, max_chars: int = 60, first_weak_min: int = 6) -> None:
         # 下限 20 字符，避免切得过碎导致 TTS 请求过密。
         self.max_chars = max(20, int(max_chars))
+        self.first_weak_min = max(1, int(first_weak_min))
         self.buffer = ""
         self.first = True
 
@@ -62,16 +179,18 @@ class SentenceSplitter:
                 break
             segment = self.buffer[: cut + 1].strip()
             self.buffer = self.buffer[cut + 1 :]
-            if segment:
+            if segment and _effective_chars(segment):
                 segments.append(segment)
                 self.first = False
         # A model that ignores punctuation must still start speaking.
         # 没有标点时按 max_chars 硬切，保证首句不会无限等待。
         while len(self.buffer) >= self.max_chars:
             cut = self._hard_cut()
+            if cut <= 0:
+                break  # a numeric token at the start still needs more text
             segment = self.buffer[:cut].strip()
             self.buffer = self.buffer[cut:]
-            if segment:
+            if segment and _effective_chars(segment):
                 segments.append(segment)
                 self.first = False
         return segments
@@ -80,36 +199,38 @@ class SentenceSplitter:
         """把缓冲区剩余文本作为最后一段返回；没有内容时返回 None。"""
         value = self.buffer.strip()
         self.buffer = ""
-        return value or None
+        return value if _effective_chars(value) else None
 
     def _boundary(self) -> int:
         """返回下一个可切分位置；找不到时返回 -1。"""
-        for index, char in enumerate(self.buffer):
-            if char in _SENTENCE_END:
-                if char == "." and self._decimal(index):
-                    continue
-                return index
-            if char in _COMMA or char in _PAUSE:
-                # 首句允许在第 2 个字符后切分，之后要求至少 12 个字符再切。
-                minimum = 2 if self.first else 12
-                if index + 1 >= minimum and not self._decimal(index):
-                    return index
-        return -1
-
-    def _decimal(self, index: int) -> bool:
-        """前后字符都是数字时，判定该标点属于数字（如 3.5）。"""
-        before = self.buffer[index - 1] if index > 0 else ""
-        after = self.buffer[index + 1] if index + 1 < len(self.buffer) else ""
-        return before.isdigit() and after.isdigit()
+        return find_clause_boundary(
+            self.buffer,
+            first=self.first,
+            first_weak_min=self.first_weak_min,
+        )
 
     def _hard_cut(self) -> int:
-        """在 max_chars 窗口内尽量靠后的标点或空格处硬切。"""
+        """在 max_chars 窗口内尽量靠后的安全标点或空格处硬切，避开数字与单位。"""
         window = self.buffer[: self.max_chars]
-        # 从窗口末尾向前找，最多回退到下标 8 的位置，尽量保持语义完整。
+        spans = _numeric_spans(self.buffer)
+
+        def safe_cut(cut: int) -> int:
+            for start, end in spans:
+                if start < cut < end or start < cut == end == len(self.buffer):
+                    return start
+            if self.buffer[cut - 1] in "+＋-−－" and cut == len(self.buffer):
+                return cut - 1
+            return cut
+
+        # Prefer a natural break, provided it does not separate a number
+        # from its fractional part, range endpoint or unit.
         for index in range(len(window) - 1, 7, -1):
-            if window[index] in _COMMA + _PAUSE + " ":
-                return index + 1
-        return self.max_chars
+            cut = index + 1
+            if (window[index] in _COMMA + _PAUSE + " "
+                    and not is_numeric_boundary(self.buffer, index)
+                    and safe_cut(cut) == cut):
+                return cut
+        return safe_cut(self.max_chars)
 
 
 class StreamingReply:
@@ -200,6 +321,9 @@ class StreamingReply:
             self.turn.first_content_at = time.monotonic()
         for segment in self._splitter.feed(delta):
             self._enqueue(segment)
+            if self.refused or self.turn.cancelled or not self._accepting:
+                self._splitter.buffer = ""
+                break
 
     def start(self) -> None:
         """启动文本、TTS 与音频三个后台发送任务。"""
@@ -298,20 +422,33 @@ class StreamingReply:
 
     def _enqueue(self, segment: str) -> None:
         """审核一个短句，通过后同时加入文本队列与 TTS 队列。"""
+        if self._closed or not self._accepting or self.turn.cancelled or self.refused:
+            return
         value = segment.strip()
         if not value:
             return
         if self._audit is not None:
-            # Audit the new clause with a short overlap from the previous one
-            # so a sentence split across deltas ("一次吃" / "两片") is still
-            # judged as one instruction.
-            ok, replacement = self._audit((self._audit_tail + value)[-80:])
-            if not ok:
-                self.refused = True
-                value = replacement.strip()
-                self._audit_tail = ""
+            # Audit the entire new segment with cross-clause overlap via sliding
+            # windows so merged/long clauses are never partially skipped.
+            full = self._audit_tail + value
+            window = 80
+            step = 40
+            if len(full) <= window:
+                chunks: tuple[str, ...] = (full,)
             else:
-                self._audit_tail = (self._audit_tail + value)[-40:]
+                starts = list(range(0, len(full) - window + 1, step))
+                if starts[-1] != len(full) - window:
+                    starts.append(len(full) - window)
+                chunks = tuple(full[pos : pos + window] for pos in starts)
+            for chunk in chunks:
+                ok, replacement = self._audit(chunk)
+                if not ok:
+                    self.refused = True
+                    value = replacement.strip()
+                    self._audit_tail = ""
+                    break
+            else:
+                self._audit_tail = full[-40:]
         if not value:
             return
         if self._text_queue.full() or self._tts_queue.full():

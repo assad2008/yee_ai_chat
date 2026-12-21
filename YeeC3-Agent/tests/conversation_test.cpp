@@ -345,6 +345,209 @@ static void sequence_wrap_test() {
     call.receive(2,packet.data(),packet.size(),true,75022);
     CHECK(call.session.stats().gaps==1);
 }
+static void second_turn_finalizing_test() {
+    call.cancel();
+    call.press(80000);
+    CHECK(call.begin(80000,true,true,false));
+    hello_v2(80001);
+    Pcm pcm{};
+    Packet packet;
+    event(R"({"type":"turn.state","turn_id":1,"state":"finalizing"})",80010);
+    CHECK(call.session.recognizing());
+    event(R"({"type":"request_text","turn_id":1,"text":"第一轮问题"})",80020);
+    for (int i=0;i<2;++i) {
+        encode(packet,pcm,i,0);
+        call.receive(2,packet.data(),packet.size(),true,80030+i);
+    }
+    event(R"({"type":"response.audio.done","turn_id":1})",80040);
+    uint32_t t=80050;
+    while (call.session.playback(pcm,t)) t+=20;
+    call.tick(t+200);
+    CHECK(call.session.listening());
+    CHECK(!call.session.question().empty()); // old display text remains until turn 2
+    const auto old_epoch=call.epoch();
+    event(R"({"type":"turn.state","turn_id":2,"state":"speech_started"})",t+250);
+    event(R"({"type":"turn.state","turn_id":2,"state":"finalizing"})",t+300);
+    CHECK(call.session.turn_id()==2);
+    CHECK(call.session.recognizing());
+    CHECK(!call.session.listening());
+    CHECK(call.session.question().empty());
+    CHECK(call.epoch()!=old_epoch);
+    // Jumping turn IDs (e.g. a rejected noise candidate consumed turn 3) also work.
+    event(R"({"type":"turn.error","turn_id":2,"message":"retry"})",t+350);
+    CHECK(call.session.listening());
+    event(R"({"type":"turn.state","turn_id":4,"state":"finalizing"})",t+400);
+    CHECK(call.session.turn_id()==4 && call.session.recognizing());
+}
+static void late_old_turn_messages_ignored_test() {
+    call.cancel();
+    call.press(85000);
+    CHECK(call.begin(85000,true,true,false));
+    hello_v2(85001);
+    event(R"({"type":"turn.state","turn_id":1,"state":"finalizing"})",85010);
+    event(R"({"type":"request_text","turn_id":1,"text":"旧问题"})",85020);
+    event(R"({"type":"turn.error","turn_id":1,"message":"err1"})",85030);
+    event(R"({"type":"turn.state","turn_id":2,"state":"finalizing"})",85040);
+    event(R"({"type":"turn.error","turn_id":2,"message":"err2"})",85050);
+    CHECK(call.session.turn_id()==2 && call.session.listening());
+    // Late turn 1 messages must not change state or rewind turn_id.
+    event(R"({"type":"turn.state","turn_id":1,"state":"finalizing"})",85060);
+    CHECK(call.session.turn_id()==2 && call.session.listening());
+    event(R"({"type":"turn.state","turn_id":1,"state":"thinking"})",85070);
+    CHECK(call.session.turn_id()==2 && call.session.listening());
+    event(R"({"type":"turn.state","turn_id":1,"state":"tool"})",85080);
+    CHECK(call.session.turn_id()==2 && call.session.listening());
+    event(R"({"type":"response.text.delta","turn_id":1,"seq":1,"text":"旧字幕"})",85090);
+    CHECK(call.session.turn_id()==2 && call.session.listening() && call.session.reply().empty());
+    // Duplicate finalizing for the already-ended turn 2 must also be ignored.
+    event(R"({"type":"turn.state","turn_id":2,"state":"finalizing"})",85100);
+    CHECK(call.session.turn_id()==2 && call.session.listening());
+}
+static void playback_report_timing_test() {
+    call.cancel();
+    call.press(90000);
+    CHECK(call.begin(90000,true,true,false));
+    event(R"({"type":"hello_response","code":200,"capabilities":["turn_v1","text_delta_v1","cancel_v1","playback_report_v1"]})",90001);
+    // Exact Section 2.2 repro: request_text at 1100, frames at 1140/1141,
+    // audio.done at 1145, first playback pop at 1160 -> first_play_ms == 60.
+    event(R"({"type":"request_text","turn_id":1,"text":"hi"})",1100);
+    Pcm pcm{};
+    Packet packet;
+    for (int i=0;i<2;++i) {
+        encode(packet,pcm,i,0);
+        call.receive(2,packet.data(),packet.size(),true,1140+i);
+    }
+    event(R"({"type":"response.audio.done","turn_id":1})",1145);
+    CHECK(call.session.phase()==Phase::Drain);
+    CHECK(call.session.playback(pcm,1160));
+    CHECK(call.session.playback(pcm,1180));
+    CHECK(!call.session.playback(pcm,1200));
+    CHECK(call.session.phase()==Phase::Tail);
+    call.tick(1350);
+    CHECK(call.session.listening());
+    PlaybackReport report{};
+    CHECK(call.session.take_report(report));
+    CHECK(report.turn==1 && report.has_first_play && report.first_play_ms==60);
+    CHECK(report.first_queue_ms==40 && report.resume_water==2);
+
+    // Single-frame reply where first pop happens at the same ms as request_text
+    // must report has_first_play==true and first_play_ms==0.
+    event(R"({"type":"request_text","turn_id":2,"text":"ok"})",2000);
+    encode(packet,pcm,10,0);
+    call.receive(2,packet.data(),packet.size(),true,2000);
+    event(R"({"type":"response.audio.done","turn_id":2})",2000);
+    CHECK(call.session.playback(pcm,2000));
+    CHECK(!call.session.playback(pcm,2020));
+    call.tick(2200);
+    CHECK(call.session.take_report(report));
+    CHECK(report.turn==2 && report.has_first_play && report.first_play_ms==0);
+    CHECK(report.resume_water==0);
+
+    // Active-play low_water reflects the real minimum remaining depth during Play.
+    event(R"({"type":"request_text","turn_id":3,"text":"water"})",3000);
+    for (int i=0;i<3;++i) {
+        encode(packet,pcm,20+i,0);
+        call.receive(2,packet.data(),packet.size(),true,3010+i);
+    }
+    CHECK(call.session.playback(pcm,3020)); // leaves 2
+    CHECK(call.session.playback(pcm,3040)); // leaves 1 -> low_water = 1
+    event(R"({"type":"response.audio.done","turn_id":3})",3050);
+    CHECK(call.session.playback(pcm,3060)); // Drain, excluded from low_water
+    CHECK(!call.session.playback(pcm,3080));
+    call.tick(3250);
+    CHECK(call.session.take_report(report));
+    CHECK(report.turn==3 && report.low_water==1 && report.resume_water==2);
+    CHECK(report.has_first_play && report.first_play_ms==20);
+
+    // Verify worst-case JSON fits in ws_client.cpp's 384-byte buffer.
+    char json[384];
+    const uint32_t m=0xFFFFFFFFu;
+    const int n=std::snprintf(json,sizeof(json),
+        R"({"type":"playback.report","turn_id":%u,"first_queue_ms":%u,"first_play_ms":%u,"first_play_valid":%s,"timing_origin":"%s","playback_done_ms":%u,"underruns":%u,"gap_ms":%u,"max_gap_ms":%u,"drops":%u,"low_water":%u,"resume_water":%u})",
+        m,m,m,"false","request_text",m,m,m,m,m,m,m);
+    CHECK(n>0 && size_t(n)<sizeof(json));
+}
+static void capture_reason_test() {
+    call.cancel();
+    CHECK(call.mic.clears(ClearReason::Cancel)==1);
+    CHECK(call.mic.clears(ClearReason::Other)==0);
+    CHECK(!call.mic_ready());
+    call.press(95000);
+    CHECK(call.begin(95000,true,true,false));
+    hello_v2(95001);
+    CHECK(call.mic.clears(ClearReason::ColdStart)==1);
+    CHECK(call.mic.clears(ClearReason::Other)==0);
+    CHECK(!call.mic_ready());
+    Pcm pcm{};
+    for (int i=0;i<4;++i) CHECK(call.mic.capture(pcm,95010+i*20));
+    CHECK(call.mic_ready());
+    // Entering Recognize via finalizing invalidates epoch & flushes queued
+    // frames without adding a spurious ClearReason::Other clear.
+    CHECK(call.mic.capture(pcm,95100));
+    const auto old_epoch=call.epoch();
+    event(R"({"type":"turn.state","turn_id":1,"state":"finalizing"})",95110);
+    CHECK(call.epoch()!=old_epoch);
+    CHECK(call.mic.clears(ClearReason::Other)==0);
+    CHECK(!call.mic_ready());
+    uint32_t stamp=0;
+    CHECK(!call.mic.take(pcm,95115,stamp));
+}
+static void reviewed_turn_boundaries_test() {
+    call.cancel();
+    call.session.start(100000);
+    call.mic.reset();
+    event(R"({"type":"hello_response","code":200,"idle_timeout_s":2,"capabilities":["turn_v1","cancel_v1","playback_report_v1","control_v1"]})",100010);
+    Pcm pcm{};
+    Packet packet;
+    for (int i=0;i<4;++i) CHECK(call.mic.capture(pcm,100020+i));
+    CHECK(call.mic_ready());
+    event(R"({"type":"request_text","turn_id":1,"text":"one"})",100100);
+    for(int i=0;i<2;++i) {
+        encode(packet,pcm,i,0);
+        call.receive(2,packet.data(),packet.size(),true,100200+i);
+    }
+    CHECK(call.session.playback(pcm,100220));
+    event(R"({"type":"request_text","turn_id":1,"text":"one"})",100225);
+    CHECK(call.session.phase()==Phase::Play && call.session.buffered()==1);
+    event(R"({"type":"response.audio.done","turn_id":1})",100230);
+    event(R"({"type":"response.audio.done","turn_id":1})",100231);
+    CHECK(call.session.phase()==Phase::Drain && call.session.buffered()==1);
+    CHECK(call.session.playback(pcm,100240));
+    CHECK(!call.session.playback(pcm,100260));
+    event(R"({"type":"response.audio.done","turn_id":1})",100270);
+    CHECK(call.session.phase()==Phase::Tail);
+    call.tick(100450);
+    PlaybackReport report{};
+    CHECK(call.session.take_report(report) && report.turn==1 && report.first_play_ms==120);
+    for (int i=0;i<4;++i) CHECK(call.mic.capture(pcm,100460+i));
+    CHECK(call.mic_ready());
+
+    event(R"({"type":"turn.state","turn_id":2,"state":"finalizing"})",100600);
+    event(R"({"type":"reply_text","turn_id":2,"text":"retry"})",100900);
+    encode(packet,pcm,2,0);
+    call.receive(2,packet.data(),packet.size(),true,100910);
+    event(R"({"type":"response.audio.done","turn_id":2})",100920);
+    CHECK(call.session.playback(pcm,100930));
+    CHECK(!call.session.playback(pcm,100950));
+    call.tick(101120);
+    CHECK(call.session.take_report(report) && report.turn==2);
+    CHECK(report.first_queue_ms==10 && report.has_first_play && !report.request_origin && report.first_play_ms==30 && report.done_ms==220);
+
+    for (int i=0;i<4;++i) CHECK(call.mic.capture(pcm,101125+i));
+    event(R"({"type":"request_text","turn_id":3,"text":"three"})",101200);
+    encode(packet,pcm,3,0);
+    call.receive(2,packet.data(),packet.size(),true,101210);
+    event(R"({"type":"turn.error","turn_id":3,"message":"retry"})",101220);
+    CHECK(call.session.listening() && !call.mic_ready() && call.mic.stale_frames()==4);
+    for (int i=0;i<4;++i) CHECK(call.mic.capture(pcm,101230+i));
+    CHECK(call.mic_ready());
+    event(R"({"type":"request_text","turn_id":4,"text":"mute"})",101300);
+    event(R"({"type":"control.complete","turn_id":4,"next":"listen"})",101310);
+    CHECK(call.session.listening() && !call.mic_ready() && call.mic.stale_frames()==4);
+    event(R"({"type":"turn.state","turn_id":5,"state":"speech_started"})",102900);
+    call.tick(103311);
+    CHECK(!call.active()); // rejected candidate cannot extend idle timeout
+}
 static void probe_test() {
     std::string url;
     CHECK(endpoint("wss://host:8080/a/ws/",false,url) && url=="wss://host:8080/a/ws");
@@ -381,6 +584,11 @@ int main() {
     playback_gap_test();
     fragment_cancel_test();
     finalizing_state_test();
+    second_turn_finalizing_test();
+    late_old_turn_messages_ignored_test();
+    playback_report_timing_test();
+    capture_reason_test();
+    reviewed_turn_boundaries_test();
     idle_negotiation_test();
     sequence_wrap_test();
     probe_test();

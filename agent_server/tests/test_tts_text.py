@@ -116,3 +116,133 @@ def test_unspeakable_reply_never_reaches_the_provider() -> None:
 
     assert asyncio.run(collect()) == b""
     assert tts.seen == []
+
+
+def test_sentence_splitter_merges_openers_and_protects_chunk_split_numbers() -> None:
+    from app.services.voice.reply_stream import SentenceSplitter
+
+    # Section 2.2 repro: opener "好，" merges with the following sentence.
+    s = SentenceSplitter()
+    assert s.feed("好，明天我们去公园吧。") == ["好，明天我们去公园吧。"]
+    assert s.flush() is None
+
+    # Section 2.2 repro: digit followed by :, , or . at chunk end waits.
+    s = SentenceSplitter()
+    assert s.feed("现在是8:") == []
+    assert s.feed("30。") == ["现在是8:30。"]
+
+    s = SentenceSplitter()
+    assert s.feed("一共有1,") == []
+    assert s.feed("200人。") == ["一共有1,200人。"]
+
+    # Character-by-character replay of numbers and percentages.
+    for sample in ("现在是8:30。", "一共有1,200人。", "3.5米。", "今天30%。"):
+        s = SentenceSplitter()
+        out: list[str] = []
+        for ch in sample:
+            out.extend(s.feed(ch))
+        tail = s.flush()
+        if tail:
+            out.append(tail)
+        assert out == [sample]
+
+    # Single opener at end of reply flushes cleanly once.
+    s = SentenceSplitter()
+    assert s.feed("好，") == []
+    assert s.flush() == "好，"
+
+    # Fullwidth Chinese comma after a digit is a real clause break, not a numeric link.
+    s = SentenceSplitter()
+    assert s.feed("今天白天的温度是 3.14，") == ["今天白天的温度是 3.14，"]
+
+
+def test_streaming_reply_audit_covers_full_long_segment() -> None:
+    from app.core.settings import Settings
+    from app.services.voice.reply_stream import StreamingReply
+    from app.services.voice.turn_manager import TurnState
+
+    seen: list[str] = []
+
+    def audit(chunk: str) -> tuple[bool, str]:
+        seen.append(chunk)
+        return ("禁词" not in chunk), "已拦截"
+
+    reply = StreamingReply(None, TurnState(id=1), Settings(), None, audit=audit)
+    # Place the forbidden word at the very start of a >100 char clause; the old
+    # [-80:] audit window missed it completely.
+    long_clause = "禁词" + "今天天气真不错" * 16 + "。"
+    reply._enqueue(long_clause)
+    assert reply.refused is True
+    assert any("禁词" in chunk for chunk in seen)
+    assert reply.released_text == "已拦截"
+
+
+def test_review_numeric_tokens_at_every_hard_cut_position():
+    from app.services.voice.reply_stream import SentenceSplitter
+
+    # Force all parts of the numeric token to meet the 60-character cut.
+    for token in ("8:30", "8：30", "1,200人", "3.5米", "3.5厘米", "30%",
+                  "−2~6摄氏度", "15到20", "-2 到 6 摄氏度", "3.5 米"):
+        for pad in range(50, 65):
+            sample = "今" * pad + token + "。"
+            s = SentenceSplitter()
+            clauses = []
+            for ch in sample:
+                clauses.extend(s.feed(ch))
+            tail = s.flush()
+            if tail:
+                clauses.append(tail)
+            assert any(token in clause for clause in clauses), (token, pad, clauses)
+            assert "".join(clauses) == sample
+
+
+def test_review_fragmented_closing_punctuation():
+    from app.services.voice.reply_stream import SentenceSplitter
+
+    s = SentenceSplitter()
+    assert s.feed("她说：“你好吗？") == []
+    assert s.feed("”") == ["她说：“你好吗？”"]
+    assert s.feed("！") == []
+    assert s.flush() is None
+
+
+def test_review_audit_refusal_stops_same_model_delta():
+    from app.agent.safety import audit_reply
+    from app.core.settings import Settings
+    from app.services.voice.reply_stream import StreamingReply
+    from app.services.voice.turn_manager import TurnState
+
+    def audit(text):
+        verdict = audit_reply(text, user_text="给我讲个故事")
+        return verdict.ok, verdict.replacement
+
+    for pieces in (("我已经通知了老师。接下来请继续。",),
+                   ("我已经通知了老师。", "接下来请继续。")):
+        reply = StreamingReply(None, TurnState(id=1), Settings(), None, audit=audit)
+        for piece in pieces:
+            reply.on_delta(piece)
+        assert reply.refused
+        assert reply.released_text == audit("我已经通知了老师。")[1]
+        assert reply._tts_queue.qsize() == 1
+        assert reply._text_queue.qsize() == 1
+
+
+def test_review_prefetch_complete_short_sentence():
+    from app.core.settings import Settings
+    from app.services.voice_stream import VoiceStream
+
+    class TTS:
+        async def stream(self, text, **_kwargs):
+            yield bytes(640)
+
+    async def run():
+        voice = VoiceStream(TTS(), Settings())
+        voice.prefetch("好，")
+        assert voice.prefix == ""
+        voice.prefetch("可以。")
+        assert voice.prefix == "可以。"
+        frames = [frame async for frame in voice.frames("可以。")]
+        assert len(frames) == 1
+        await voice.close()
+
+    asyncio.run(run())

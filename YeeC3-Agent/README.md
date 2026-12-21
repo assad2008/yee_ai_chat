@@ -8,7 +8,7 @@ YeeC3-Agent 是 YeeXiaozhi 的 ESP32-C3 语音助手固件，仅支持虾哥 **X
 
 ## 开发方案与当前进度
 
-设计依据为[《ESP32-C3 智能语音助手固件开发方案》v1.0](../docs/ESP32-C3智能语音助手固件开发方案.md)。方案描述目标体验，以下操作、路径和参数按本项目的[固件 0.3.1](CMakeLists.txt) 与 [AgentServer 1.10.0](../agent_server/app/core/version.py) 编写。设备直接连接自研服务，无需小智云激活、绑定或 MQTT。原版固件使用的 Opus 协议与本工程的 PCM 协议不同，单独修改服务地址无法切换协议。
+设计依据为[《ESP32-C3 智能语音助手固件开发方案》v1.0](../docs/ESP32-C3智能语音助手固件开发方案.md)。方案描述目标体验，以下操作、路径和参数按本项目的[固件 0.3.2](CMakeLists.txt) 与 [AgentServer 2.0.0](../agent_server/app/core/version.py) 编写。设备直接连接自研服务，无需小智云激活、绑定或 MQTT。原版固件使用的 Opus 协议与本工程的 PCM 协议不同，单独修改服务地址无法切换协议。
 
 | 方案阶段 | 当前实现 | 下一项验收 |
 |---|---|---|
@@ -195,7 +195,7 @@ idf.py --version
 
 ## 对话协议与音频时序
 
-AgentServer 1.10.0 支持实时识别、流式合成、首句开播、增量字幕、同连接取消和分段耗时日志，并补充故障轮次收尾、纯闲聊早播与播放回执，当前固件可直接使用。服务端默认断句已由旧 480 ms 调为阶段 A 的 400 ms；已有部署须核对服务端环境变量。参见[语音响应优化与上线核对](../agent_server/README.md#voice-latency)。
+AgentServer 2.0.0 支持实时识别、流式合成、首句开播、增量字幕、同连接取消和分段耗时日志，并补充故障轮次收尾、纯闲聊早播与播放回执，当前固件可直接使用。服务端默认断句已由旧 480 ms 调为阶段 A 的 400 ms；已有部署须核对服务端环境变量。参见[语音响应优化与上线核对](../agent_server/README.md#voice-latency)。
 
 详见方案的[服务接口](../docs/ESP32-C3智能语音助手固件开发方案.md#protocol)和[对话时序](../docs/ESP32-C3智能语音助手固件开发方案.md#conversation)。协议变更时同时核对[固件编解码](components/agent/wire_format.cpp)、[会话状态机](components/agent/session.cpp)和[服务端语音管线](../agent_server/app/services/pipeline.py)。
 

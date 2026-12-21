@@ -515,3 +515,114 @@ def test_r6_residual_noise_after_commit_does_not_start_a_second_turn() -> None:
         await session.cancel_tasks()
 
     asyncio.run(run())
+
+
+def test_hung_tts_warm_does_not_block_input_gate_reopen() -> None:
+    """Section 2.2 repro: a hanging TTS preconnect must not isolate next frames."""
+
+    class HungWarmTTS:
+        def __init__(self) -> None:
+            self.release = asyncio.Event()
+            self.started = asyncio.Event()
+
+        def new_session(self, _settings):
+            return HungWarmSession(self)
+
+        async def aclose(self) -> None:
+            return None
+
+    class HungWarmSession:
+        def __init__(self, owner: HungWarmTTS) -> None:
+            self.owner = owner
+
+        async def open(self) -> None:
+            self.owner.started.set()
+            await self.owner.release.wait()
+
+        async def stream(self, _text: str, **_kwargs):
+            yield bytes(640)
+
+        async def close(self) -> None:
+            return None
+
+    async def run() -> None:
+        tts = HungWarmTTS()
+        session = make_session(FixedASR(), tts)
+        session.capabilities = frozenset({"turn_v1"})
+        await feed(session, utterance_packets())
+        await wait_until(
+            lambda: any(
+                event.get("type") == "turn.done" for event in session.websocket.events
+            )
+        )
+        await asyncio.wait_for(tts.started.wait(), timeout=1.0)
+        # Gate must already be open even though TTS open() is still hung.
+        await wait_until(lambda: session._input_gate_open, timeout=0.5)
+        before_isolated = session._isolated_frames
+        await feed(session, [pack_frame(tone_frame(), 900 + i) for i in range(5)])
+        assert session._isolated_frames == before_isolated
+        tts.release.set()
+        await session.cancel_tasks()
+
+    asyncio.run(run())
+
+
+def test_old_turn_cannot_open_new_turn_gate() -> None:
+    session = make_session(FixedASR(), SlowCloseTTS(0.0))
+    session._input_gate_open = False
+    session._gate_owner_turn = 2
+    session._open_input_gate(1)
+    assert not session._input_gate_open
+    session._open_input_gate(2)
+    assert session._input_gate_open
+
+
+def test_stale_warm_asr_does_not_overwrite_new_stream_ready_time() -> None:
+    class SlowStream:
+        def __init__(self) -> None:
+            self.release = asyncio.Event()
+            self.started = asyncio.Event()
+
+        async def start(self) -> None:
+            self.started.set()
+            await self.release.wait()
+
+    async def run() -> None:
+        session = make_session(FixedASR(), SlowCloseTTS(0.0))
+        old_stream = SlowStream()
+        new_stream = SlowStream()
+        session._asr_stream = old_stream
+        task = asyncio.create_task(session._warm_asr(old_stream))
+        await asyncio.wait_for(old_stream.started.wait(), timeout=1.0)
+        session._asr_stream = new_stream
+        session._asr_ready_at = 123.45
+        old_stream.release.set()
+        await task
+        assert session._asr_ready_at == 123.45
+        await session.cancel_tasks()
+
+    asyncio.run(run())
+
+
+def test_review_duplicate_cancel_waits_until_input_reopens():
+    async def run():
+        asr = SlowASR()
+        session = make_session(asr, SlowCloseTTS(0))
+        session.capabilities = frozenset({"turn_v1", "cancel_v1"})
+        await feed(session, utterance_packets()[:30])
+        await asyncio.wait_for(asr.blocked.wait(), timeout=2)
+        await session.on_text('{"type":"turn.cancel","turn_id":1}')
+        await session.on_text('{"type":"turn.cancel","turn_id":1}')
+        assert not session._input_gate_open
+        session._open_input_gate(1)
+        assert not session._input_gate_open  # old normal cleanup cannot win the cancel race
+        assert not any(m["type"] == "turn.cancelled" for m in session.websocket.events)
+        asr.release.set()
+        await wait_until(lambda: any(m["type"] == "turn.cancelled" for m in session.websocket.events))
+        assert session._input_gate_open
+        await feed(session, utterance_packets(500)[:5])
+        assert session._isolated_frames == 0
+        assert sum(m["type"] == "turn.cancelled" for m in session.websocket.events) == 1
+        await session.cancel_tasks()
+
+    asyncio.run(run())

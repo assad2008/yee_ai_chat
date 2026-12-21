@@ -28,6 +28,7 @@ struct Screen {
     // The board committed the utterance and is waiting for the server text.
     // Kept separate from "thinking" so the screen matches the microphone.
     bool recognizing=false;
+    bool mic_ready=true;
     std::string_view primary,secondary,caption,notice;
     std::string_view weather_city,weather_text,weather_updated,lunar;
 };

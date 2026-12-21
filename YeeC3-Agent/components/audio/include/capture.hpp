@@ -11,6 +11,9 @@ class CaptureQueue {
 public:
     void reset();
     void clear(ClearReason reason=ClearReason::Other);
+    // Drop already-queued frames without adding DMA discard frames.
+    void flush();
+    bool ready() const { return stale_==0; }
     bool capture(const Pcm& frame, uint32_t now);
     bool take(Pcm& frame, uint32_t now, uint32_t& timestamp);
     // Legacy total: frames lost from the queue itself. DMA skips after

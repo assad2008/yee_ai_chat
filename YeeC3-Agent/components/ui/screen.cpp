@@ -287,14 +287,14 @@ struct Canvas {
     }
     void listen(const Screen& s) {
         mic(2,0);
-        label(49,0,"聆听中","LISTEN");
+        label(49,0,s.mic_ready?"聆听中":"准备中",s.mic_ready?"LISTEN":"WAIT");
         timer(96,s.elapsed);
         buddy(5,17,s.now);
         if (!s.notice.empty() && s.notice_error) {
             // A failed turn leaves a readable prompt long enough to notice,
             // while the microphone is already usable again.
             label(83,17,"出错了","ERROR");
-            label(64,48,"请再说一次","PLEASE REPEAT");
+            label(64,48,s.mic_ready?"请再说一次":"准备中",s.mic_ready?"PLEASE REPEAT":"GET READY");
             return;
         }
         if (!s.notice.empty()) {
@@ -312,7 +312,12 @@ struct Canvas {
                     x+=cp<128?8:16;
                 }
             }
-            label(64,48,"短按说话","PRESS TO TALK");
+            label(64,48,s.mic_ready?"请继续说":"准备中",s.mic_ready?"SPEAK":"GET READY");
+            return;
+        }
+        if (!s.mic_ready) {
+            label(83,17,"准备中","GET READY");
+            label(64,48,"短按结束","PRESS TO END");
             return;
         }
         label(83,17,s.repeat?"请重说":"请说",s.repeat?"REPEAT":"SPEAK");

@@ -418,6 +418,7 @@ class ConnectionSession:
     # 未结束的回合表，供取消、输入闸门与诊断按 turn_id 查找。
     _turns: dict[int, TurnState] = field(default_factory=dict)
     _background: set[asyncio.Task] = field(default_factory=set)
+    _cancelling_turns: set[int] = field(default_factory=set)
     _vad_key: tuple | None = None
     _last_uplink_seq: int | None = None
     _uplink_missing: int = 0
@@ -700,13 +701,15 @@ class ConnectionSession:
         task.add_done_callback(done)
         return task
 
-    def _open_input_gate(self, turn_id: int) -> None:
+    def _open_input_gate(self, turn_id: int, *, finishing_cancel: bool = False) -> None:
         """Reopen the audio uplink gate for the next listening turn.
 
         中文说明：只有发起方仍是闸门持有者且会话未在结束时才生效；重新开启时
         清零隔离帧计数与上行序号、时间戳，避免旧回合的残留统计污染新回合。
         """
-        if self._ending or self._gate_owner_turn != turn_id:
+        if self._ending or self._closed or self._gate_owner_turn != turn_id:
+            return
+        if turn_id in self._cancelling_turns and not finishing_cancel:
             return
         if not self._input_gate_open:
             self._input_gate_open = True
@@ -1038,6 +1041,7 @@ class ConnectionSession:
                 response_audio_done(turn_id=self._turn_extra(turn.id))
             )
             turn.send_done_at = time.monotonic()
+            self._open_input_gate(turn.id)
             if self.supports_turn:
                 await self.send_text(turn_done(turn.id, reason=reason))
                 await self._send_state(turn.id, "listening")
@@ -1072,6 +1076,8 @@ class ConnectionSession:
                 await self.send_text(
                     response_audio_done(turn_id=self._turn_extra(turn.id))
                 )
+            # The board can start uploading as soon as it receives turn.error.
+            self._open_input_gate(turn.id)
             await self.send_text(
                 turn_error(turn.id, message, retryable=True)
             )
@@ -1134,11 +1140,13 @@ class ConnectionSession:
                         self._commit_utterance(result, b"", 0)
                     else:
                         self._pending_stall_ms = 0
+                        self._pending_turn = 0
+                        self._vad_start_at = 0.0
                         await self._drop_asr_stream()
                         self._asr_idle = True
                     continue
             # An utterance, ASR/LLM call or TTS stream is in progress.
-            if self._active_turns > 0:
+            if self._active_turns > 0 or self._cancelling_turns:
                 continue
             if getattr(self.vad, "in_speech", False):
                 continue
@@ -1254,17 +1262,21 @@ class ConnectionSession:
                 turn.playback_report_at = time.monotonic()
             logger.info(
                 "playback report: session=%s turn=%s first_queue=%s first_play=%s "
-                "done=%s underruns=%s gap_ms=%s max_gap_ms=%s drops=%s low=%s",
+                "first_play_valid=%s timing_origin=%s done=%s underruns=%s gap_ms=%s max_gap_ms=%s "
+                "drops=%s low=%s resume=%s",
                 self.session_key[:8],
                 turn_id,
                 root.get("first_queue_ms"),
                 root.get("first_play_ms"),
+                root.get("first_play_valid"),
+                root.get("timing_origin"),
                 root.get("playback_done_ms"),
                 root.get("underruns"),
                 root.get("gap_ms"),
                 root.get("max_gap_ms"),
                 root.get("drops"),
                 root.get("low_water"),
+                root.get("resume_water"),
             )
         elif msg_type == "ping":
             await self.send_text(json.dumps({"type": "pong"}))
@@ -1407,7 +1419,7 @@ class ConnectionSession:
         中文说明：播放结束即提前续期令牌；若上一次预热任务尚未结束则直接复用，
         不重复发请求。
         """
-        if self._ending or not hasattr(self.pipeline.asr, "prepare"):
+        if self._ending or self._closed or not hasattr(self.pipeline.asr, "prepare"):
             return
         if self._prepare_task is None or self._prepare_task.done():
             self._prepare_task = asyncio.create_task(self._prepare_asr())
@@ -1519,7 +1531,8 @@ class ConnectionSession:
             fed_pre_roll = False
             if result.event == "start":
                 self._vad_start_at = time.monotonic()
-                self.touch()
+                # Unconfirmed candidate: do not refresh idle activity or emit
+                # agent.activity before the utterance is actually committed.
                 if self.supports_turn:
                     self._turn += 1
                     self._pending_turn = self._turn
@@ -1530,10 +1543,6 @@ class ConnectionSession:
                     self._prepare_task is None or self._prepare_task.done()
                 ):
                     self._prepare_task = asyncio.create_task(self._prepare_asr())
-                try:
-                    await self.send_text(agent_activity())
-                except Exception:
-                    logger.exception("failed to send activity message")
                 await self.barge_in()
                 if self._asr_stream is not None and not getattr(
                     self._asr_stream, "healthy", True
@@ -1557,7 +1566,8 @@ class ConnectionSession:
                 )
                 return
             elif result.event == "reject":
-                self.touch()
+                self._pending_turn = 0
+                self._vad_start_at = 0.0
                 await self._drop_asr_stream()
                 self._asr_idle = True
                 logger.info(
@@ -1571,6 +1581,8 @@ class ConnectionSession:
                 if was_speaking and not self.vad.in_speech and result.event is None:
                     # The VAD discarded a too-short/noise utterance without an
                     # end event; release its stream instead of feeding forever.
+                    self._pending_turn = 0
+                    self._vad_start_at = 0.0
                     await self._drop_asr_stream()
                     self._asr_idle = True
 
@@ -1763,7 +1775,8 @@ class ConnectionSession:
         except Exception:
             logger.warning("streaming ASR start failed", exc_info=True)
         finally:
-            self._asr_ready_at = time.monotonic()
+            if self._asr_stream is stream:
+                self._asr_ready_at = time.monotonic()
 
     async def process_utterance(
         self,
@@ -1863,6 +1876,12 @@ class ConnectionSession:
             self._record("user", text)
 
             intent = detect_intent(text)
+            interrupted = turn.forced or turn.reason in {"interrupted", "max_duration"} or turn.stall_ms > 0
+            if interrupted and intent in {INTENT_END, INTENT_SHOW_DISPLAY}:
+                await self._reply_control_text(
+                    voice, turn, "刚才的话可能没收完整，请重新说一次。", silence_ms
+                )
+                return
             # 语音指令优先于模型处理：结束对话与旧固件跳转展示页直接断开，
             # 不消耗一次生成。
             if intent == INTENT_END:
@@ -2198,28 +2217,34 @@ class ConnectionSession:
                 if self._tts_task is turn.tts_task:
                     self._tts_task = None
         finally:
-            # 统一收尾：打印时序、关闭语音流、回收预连接、移除回合并恢复输入闸门。
+            # 统一收尾：先移除回合并恢复输入闸门，再把旧语音流/预热回收放到后台。
             self._log_turn_trace(turn, voice, settings)
-            await voice.close()
-            if warm is not None:
-                try:
-                    await asyncio.wait_for(warm, timeout=2.0)
-                except (asyncio.TimeoutError, Exception):
-                    if not warm.done():
-                        warm.cancel()
-                    await asyncio.gather(warm, return_exceptions=True)
-            if tts_session is not tts:
-                closer = getattr(tts_session, "close", None)
-                if closer is not None:
-                    # Old-session cleanup must not block the next utterance.
-                    self._schedule_background(closer())
             self._turns.pop(turn.id, None)
             self._active_turns = max(0, self._active_turns - 1)
             self._processing = self._active_turns > 0
+            if self._process_task is asyncio.current_task():
+                self._process_task = None
             if not self._ending and turn.input_gate_closed and not turn.cancelled:
                 self._open_input_gate(turn.id)
             self._prewarm_next_asr()
-            self.touch()
+
+            async def _cleanup_turn_resources() -> None:
+                try:
+                    await voice.close()
+                finally:
+                    if warm is not None and not warm.done():
+                        warm.cancel()
+                    if warm is not None:
+                        await asyncio.gather(warm, return_exceptions=True)
+                    if tts_session is not tts:
+                        closer = getattr(tts_session, "close", None)
+                        if closer is not None:
+                            await closer()
+
+            if self._closed:
+                await _cleanup_turn_resources()
+            else:
+                self._schedule_background(_cleanup_turn_resources())
 
     @staticmethod
     def _truncate_notice(text: str, limit: int = 60) -> str:
@@ -2363,6 +2388,8 @@ class ConnectionSession:
             return
         turn.terminal_sent = True
         turn.outcome = "control_home" if next_state == "home" else "control_silent"
+        if next_state == "listen":
+            self._open_input_gate(turn.id)
         try:
             await self.send_text(
                 control_complete(
@@ -2419,6 +2446,16 @@ class ConnectionSession:
     ) -> None:
         """Route one deterministic control decision without invoking the model."""
         if turn.cancelled or self._ending:
+            return
+        if (
+            decision.decision == "execute"
+            and (turn.forced or turn.reason in {"interrupted", "max_duration"} or turn.stall_ms > 0)
+        ):
+            # Never apply a possibly truncated command, including local
+            # speech preferences and actions that would close the device UI.
+            reply = "刚才的话可能没收完整，请重新说一次完整的指令。"
+            self._record_control_history(user_text, reply, settings)
+            await self._reply_control_text(voice, turn, reply, silence_ms)
             return
         if decision.decision in {"clarify", "unsupported", "deny"}:
             reply = decision.reply or "没太听清，请再说一遍。"
@@ -3109,16 +3146,20 @@ class ConnectionSession:
     async def _handle_turn_cancel(self, requested_turn) -> None:
         """Cancel a specific turn (or the newest one) on the board's request.
 
-        中文说明：优先按 turn_id 定位；找不到时退化为最新回合，再退化为仅打断
-        播放并回 turn.cancelled。取消幂等，重复请求直接回执；真正的收尾（等任
-        务退出、重开闸门）交给后台的 ``_finish_cancel``。
+        中文说明：优先按 turn_id 定位；旧协议可使用最新活动回合。取消期间的重复
+        请求由同一任务处理，待旧任务退出并恢复输入后才确认；已结束轮次可重发确认。
         """
         turn = None
         if requested_turn is not None:
             try:
-                turn = self._turns.get(int(requested_turn))
+                requested_turn = int(requested_turn)
             except (TypeError, ValueError):
-                turn = None
+                return
+            if requested_turn in self._cancelling_turns:
+                return
+            turn = self._turns.get(requested_turn)
+        elif self._gate_owner_turn in self._cancelling_turns:
+            return
         if turn is None and requested_turn is None and self._turns:
             # Legacy firmware sends no turn id: keep the old "newest turn"
             # fallback. An explicit but expired id must not cancel the next
@@ -3130,17 +3171,15 @@ class ConnectionSession:
                 await self.barge_in()
             await self.send_text(turn_cancelled(turn_id))
             return
-        if turn.cancelled:
-            await self.send_text(turn_cancelled(turn.id))
+        if turn.id in self._cancelling_turns:
             return
 
         logger.info(
             "turn.cancel: session=%s turn=%d", self.session_key[:8], turn.id
         )
+        self._cancelling_turns.add(turn.id)
         turn.cancelled = True
         self._cancel_control(turn.id)
-        if turn.reply_stream is not None:
-            await turn.reply_stream.abort(user_cancel=True)
         for task in (turn.llm_task, turn.tts_task):
             if task is not None and not task.done():
                 task.cancel()
@@ -3149,39 +3188,47 @@ class ConnectionSession:
     async def _finish_cancel(self, turn: TurnState) -> None:
         """Wait briefly for the turn task, then acknowledge the cancellation.
 
-        中文说明：给 ``process_task`` 1.5 秒自行退出，超时则强制取消；会话未在
-        结束时回 turn.cancelled，并重开输入闸门、预热下一轮 ASR。
+        中文说明：给 process_task 1.5 秒自行退出，超时则强制取消并限时等待；
+        输入恢复后才发送 turn.cancelled，旧任务无法退出则关闭连接。
         """
         started = time.monotonic()
         timed_out = False
-        task = turn.process_task
-        if task is not None and not task.done():
-            try:
-                await asyncio.wait_for(asyncio.shield(task), timeout=1.5)
-            except asyncio.TimeoutError:
-                timed_out = True
-                task.cancel()
-                await asyncio.gather(task, return_exceptions=True)
-            except asyncio.CancelledError:
-                pass
-            except Exception:
-                pass
-        waited = round((time.monotonic() - started) * 1000)
-        if not self._ending:
-            try:
-                await self.send_text(turn_cancelled(turn.id))
-            except Exception:
-                logger.exception("failed to send turn.cancelled")
-            self._open_input_gate(turn.id)
-            self._prewarm_next_asr()
-        logger.info(
-            "turn cancel finished: session=%s turn=%d wait_ms=%d forced=%s link_failed=%s",
-            self.session_key[:8],
-            turn.id,
-            waited,
-            timed_out,
-            self._link_failed,
-        )
+        try:
+            task = turn.process_task
+            if task is not None and not task.done():
+                _, pending = await asyncio.wait({task}, timeout=1.5)
+                if pending:
+                    timed_out = True
+                    task.cancel()
+                    _, pending = await asyncio.wait({task}, timeout=0.5)
+                    if pending:
+                        self._mark_link_failed(f"cancel turn={turn.id} timed out")
+                        await self.websocket.close()
+                        return
+            if task is not None and task.done() and not task.cancelled():
+                task.exception()  # consume an exceptional old turn
+            if turn.reply_stream is not None:
+                await turn.reply_stream.abort(user_cancel=True)
+            if not self._ending and not self._closed:
+                # Reopen before the acknowledgment can reach the board. Keep
+                # ownership checks so a late cancel cannot affect a newer turn.
+                self._open_input_gate(turn.id, finishing_cancel=True)
+                try:
+                    await self.send_text(turn_cancelled(turn.id))
+                except Exception:
+                    self._mark_link_failed(f"cancel turn={turn.id} ack")
+                    logger.exception("failed to send turn.cancelled")
+                    return
+                self.touch()
+                self._prewarm_next_asr()
+        finally:
+            self._cancelling_turns.discard(turn.id)
+            logger.info(
+                "turn cancel finished: session=%s turn=%d wait_ms=%d forced=%s link_failed=%s",
+                self.session_key[:8], turn.id,
+                round((time.monotonic() - started) * 1000),
+                timed_out, self._link_failed,
+            )
 
     async def cancel_tasks(self) -> None:
         """Cancel every task owned by this session and wait for cleanup.
@@ -3244,3 +3291,4 @@ class ConnectionSession:
                 await asyncio.gather(*pending, return_exceptions=True)
         self._turns.clear()
         self._background.clear()
+        self._cancelling_turns.clear()

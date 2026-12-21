@@ -12,7 +12,7 @@ bool Conversation::active() const {
 }
 void Conversation::invalidate() {
     ++epoch_;
-    mic.clear();
+    mic.flush();
 }
 void Conversation::cancel() {
     pending_=recovering_=repeat_=false;
@@ -114,8 +114,11 @@ void Conversation::tick(uint32_t now) {
     // Playback just finished: the RX DMA has been clocking the speaker audio
     // the whole time. Discard that backlog before the next upload so the old
     // answer cannot be recognized as the user's first words.
-    if (before==Phase::Tail && session.listening())
-        mic.clear(ClearReason::PlaybackEnd);
+    if (before!=Phase::Listen && session.listening()) {
+        invalidate();
+        if (before==Phase::Tail) mic.clear(ClearReason::PlaybackEnd);
+        // Greeting timeout still uses the initial cold-start discard.
+    }
 }
 void Conversation::receive(uint8_t op,const uint8_t* data,size_t n,bool end,uint32_t now) {
     if (!active()) return;
@@ -127,11 +130,19 @@ void Conversation::receive(uint8_t op,const uint8_t* data,size_t n,bool end,uint
         return;
     }
     if (before==Phase::Hello && session.phase()!=Phase::Hello) recovering_=false;
-    if (before==Phase::Cancel && session.listening()) {
-        // The server confirmed cancellation; the same connection is ready for
-        // the next utterance.  Discard capture taken during the boundary wait.
-        repeat_=interrupted_=recovering_=pending_=false;
-        mic.clear(ClearReason::Cancel);
+    if (before!=Phase::Listen && session.listening() && before!=Phase::Hello) {
+        // Every non-cold recovery, including turn.error/control.complete,
+        // starts a fresh DMA boundary. Old reads cannot enter the new queue.
+        invalidate();
+        if (before==Phase::Cancel) {
+            repeat_=interrupted_=recovering_=pending_=false;
+            mic.clear(ClearReason::Cancel);
+        } else if (before==Phase::Play || before==Phase::Drain || before==Phase::Tail ||
+                   before==Phase::Buffer) {
+            mic.clear(ClearReason::PlaybackEnd);
+        } else {
+            mic.clear(ClearReason::Other);
+        }
     }
     if (before==Phase::Listen && !session.listening()) {
         repeat_=false;

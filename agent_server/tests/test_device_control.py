@@ -752,3 +752,25 @@ def test_pipeline_save_preferences_uses_revision_and_reports_saved() -> None:
         await session.cancel_tasks()
 
     asyncio.run(run())
+
+
+@pytest.mark.parametrize("reason,forced,stall", [
+    ("interrupted", False, 2000), ("max_duration", True, 0),
+])
+def test_review_truncated_voice_cannot_execute_control(reason, forced, stall):
+    from app.services.voice.turn_manager import TurnState
+
+    async def run():
+        websocket = FakeWebSocket()
+        session = make_session(websocket, "音量调到百分之五十")
+        async def hook(message):
+            if message.get("type") == "agent.command":
+                raise AssertionError("truncated utterance executed a hardware command")
+        websocket.hook = hook
+        turn = TurnState(id=1, reason=reason, forced=forced, stall_ms=stall)
+        await session.process_utterance(bytes(32000), turn=turn)
+        assert not any(m.get("type") == "agent.command" for m in websocket.texts)
+        assert any("重新说一次" in m.get("text", "") for m in websocket.texts)
+        await session.cancel_tasks()
+
+    asyncio.run(run())

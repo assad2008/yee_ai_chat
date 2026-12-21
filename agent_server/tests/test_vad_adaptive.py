@@ -6,7 +6,12 @@ import random
 import struct
 
 from app.core.settings import Settings
-from app.services.voice.endpoint_detector import decide_end, is_incomplete, is_short_word
+from app.services.voice.endpoint_detector import (
+    decide_end,
+    is_hesitation,
+    is_incomplete,
+    is_short_word,
+)
 from app.services.voice.vad import AdaptiveVAD
 
 FRAME_SAMPLES = 320
@@ -322,9 +327,168 @@ def test_short_word_and_incomplete_pause_rules() -> None:
 
 def test_transcript_helpers() -> None:
     assert is_short_word("你好。")
-    assert is_short_word("啊")
+    assert is_short_word("好")
+    assert is_hesitation("啊")
+    assert is_hesitation("嗯")
+    assert is_hesitation("呃")
+    assert is_hesitation("不")
+    assert not is_short_word("啊")
     assert not is_short_word("我")
     assert is_incomplete("我想……")
     assert is_incomplete("然后")
     assert is_incomplete("我")
+    assert is_incomplete("如果明天")
+    assert is_incomplete("帮我把音量调到")
+    assert is_incomplete("帮我把音量调到三十")
     assert not is_incomplete("今天西安天气怎么样")
+    assert not is_incomplete("这个送给你。")
+    assert not is_incomplete("我喜欢你。")
+    assert not is_incomplete("你能帮我吗？")
+    assert not is_incomplete("如果明天下雨怎么办？")
+
+
+def test_p1_endpoint_classification_and_timing() -> None:
+    settings = Settings()
+    common = dict(
+        voiced_ms=600,
+        min_speech_ms=settings.vad_min_speech_ms,
+        short_end_ms=settings.vad_short_end_ms,
+        end_ms=settings.vad_end_ms,
+        slow_end_ms=settings.vad_slow_end_ms,
+        text_assist=True,
+    )
+    # Short confirmations stay at 220 ms.
+    assert decide_end(silence_ms=220, text="好", sentence_end=False, **common).should_end
+    # Hesitation / negation prefix waits past 220 ms and ends at 520 ms.
+    for word in ("嗯", "呃", "不"):
+        assert not decide_end(silence_ms=220, text=word, sentence_end=False, **common).should_end
+        assert not decide_end(silence_ms=300, text=word, sentence_end=False, **common).should_end
+        dec = decide_end(silence_ms=520, text=word, sentence_end=False, **common)
+        assert dec.should_end and dec.reason == "hesitation"
+    # Complete sentences ending in single-char pronouns use normal 300 ms.
+    for sentence in ("这个送给你。", "我喜欢你。", "你能帮我吗？"):
+        dec = decide_end(silence_ms=300, text=sentence, sentence_end=False, **common)
+        assert dec.should_end and dec.reason == "silence"
+    # Unclosed conditionals, missing parameters and missing units wait to 760 ms.
+    for incomplete in ("如果明天", "帮我把音量调到", "帮我把音量调到三十", "我想", "嗯，"):
+        assert not decide_end(silence_ms=300, text=incomplete, sentence_end=False, **common).should_end
+        dec = decide_end(silence_ms=760, text=incomplete, sentence_end=False, **common)
+        assert dec.should_end and dec.reason == "silence_slow"
+
+
+def test_p1_note_text_dedup_by_normalized_text() -> None:
+    vad = AdaptiveVAD(Settings())
+    feed(vad, tone_frames(400))
+    vad.note_text("好")
+    # Speak 240 ms more; repeated identical callback must NOT refresh anchor.
+    feed(vad, tone_frames(240))
+    vad.note_text("好")
+    feed(vad, tone_frames(80))  # total 320 ms since first "好"
+    end, = feed(vad, silence_frames(300))
+    assert (end.reason, end.silence_ms) == ("silence", 300)
+
+    # Genuine normalized text change ("好" -> "好……好", "不" -> "不，不对") refreshes.
+    vad = AdaptiveVAD(Settings())
+    feed(vad, tone_frames(400))
+    vad.note_text("好")
+    feed(vad, tone_frames(240))
+    vad.note_text("好……好")
+    assert vad._text_norm == "好好"
+    assert vad._text_voiced_frames == vad._voiced_frames
+
+    vad.note_text("不")
+    feed(vad, tone_frames(100))
+    vad.note_text("不，不对")
+    assert vad._text_norm == "不不对"
+    assert vad._text_voiced_frames == vad._voiced_frames
+
+
+def test_p1_cold_start_weak_pure_tone_starts_and_ends() -> None:
+    """Section 2.2 repro: 440 Hz tone amp 400 (200 ms) + 900 ms silence from cold start."""
+    vad = AdaptiveVAD(Settings())
+    events = feed(vad, tone_frames(200, amplitude=400) + silence_frames(900))
+    starts = [event for event in events if event.event == "start"]
+    ends = [event for event in events if event.event == "end"]
+    assert len(starts) == 1
+    assert len(ends) == 1
+    assert ends[0].voiced_ms >= 160
+
+
+def test_p1_noise_candidate_does_not_extend_session_or_send_activity() -> None:
+    import asyncio
+    import json
+    from app.services.pipeline import AgentPipeline, ConnectionSession
+
+    class Socket:
+        def __init__(self) -> None:
+            self.events: list[dict] = []
+
+        async def send_text(self, body: str) -> None:
+            self.events.append(json.loads(body))
+
+        async def send_bytes(self, _data: bytes) -> None:
+            return None
+
+    async def run() -> None:
+        settings = Settings(voice_trace=False, nls_asr_streaming=False, send_greeting=False)
+        session = ConnectionSession(Socket(), AgentPipeline(settings, None, None, None))
+        session._last_activity = 10.0
+        frames = silence_frames(400) + tone_frames(120) + silence_frames(300)
+        from app.core.protocol import pack_frame
+
+        for seq, frame in enumerate(frames):
+            await session.on_audio(pack_frame(frame, seq))
+        assert session._last_activity == 10.0
+        assert session._pending_turn == 0
+        assert not any(ev.get("type") == "agent.activity" for ev in session.websocket.events)
+        await session.cancel_tasks()
+
+    asyncio.run(run())
+
+
+def test_p1_webrtc_called_at_most_once_per_frame() -> None:
+    calls = 0
+
+    class CountingWebRTC:
+        def is_speech(self, _frame: bytes, _rate: int) -> bool:
+            nonlocal calls
+            calls += 1
+            return False
+
+    vad = AdaptiveVAD(Settings())
+    vad._webrtc = CountingWebRTC()
+    frames = silence_frames(400) + white_noise_frames(200, rms=30)
+    for frame in frames:
+        calls = 0
+        vad.process(frame)
+        assert calls == 1
+
+
+def test_review_cold_start_noise_does_not_submit_and_weak_voice_keeps_tail():
+    # Keep this review deterministic even if the optional WebRTC dependency is installed.
+    for rms in (30, 90, 120, 180, 220, 300):
+        for seed in range(10):
+            vad = AdaptiveVAD(Settings())
+            vad._webrtc = None
+            events = feed(vad, white_noise_frames(600, rms=rms, seed=seed) + silence_frames(600))
+            assert not any(event.event == "end" for event in events), (rms, seed, events)
+    for duration in (160, 200):
+        vad = AdaptiveVAD(Settings())
+        vad._webrtc = None
+        for i, audio in enumerate(tone_frames(duration, amplitude=400) + silence_frames(600)):
+            event = vad.process(audio, sequence=i)
+            if event.event == "end":
+                assert event.voiced_ms == duration
+                assert event.silence_ms == 300
+                assert (i - event.last_voice_seq) * 20 == 300
+                break
+        else:
+            raise AssertionError("weak cold-start response was lost")
+
+
+def test_review_chinese_structures_and_percentage_endpoints():
+    for text in ("帮我把", "我想把", "请给", "我和", "如果明天下雨了", "如果明天的话"):
+        assert is_incomplete(text), text
+    for text in ("我喜欢你", "这是扫把", "这是棉被", "如果明天下雨就带伞",
+                 "帮我把音量调到百分之三十", "帮我把音量调到30%"):
+        assert not is_incomplete(text), text

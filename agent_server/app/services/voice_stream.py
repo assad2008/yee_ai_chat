@@ -8,19 +8,12 @@
 from __future__ import annotations
 
 import asyncio
-import re
 import time
 from collections.abc import AsyncIterator
 
 from ..core.protocol import FRAME_BYTES
 from .tts import TTSError
-
-# Wait for a natural boundary. Never split a number on a decimal point.
-# Short Chinese greetings ("你好呀！") are complete phrases; waiting for 15
-# characters before starting TTS delayed the first audio by hundreds of ms.
-# 中文说明：在开头 4~79 个字符内找第一个句末标点或逗号作为切分点；4 字符下限
-# 避免碎片化请求，逗号后不接数字以免把小数点的分隔符当成断句。
-_LEAD = re.compile(r"^.{4,79}?[。！？；!?]|^.{4,79}?(?:，|,(?![0-9]))", re.S)
+from .voice.reply_stream import find_clause_boundary
 
 
 class VoiceStream:
@@ -61,18 +54,17 @@ class VoiceStream:
     def prefetch(self, text: str) -> None:
         """Kick off synthesis for the first clause as soon as it is available.
 
-        中文说明：重复调用幂等——已有生产任务或文本不足 4 个字符时直接返回；
-        命中 ``_LEAD`` 断句规则时记住前缀与时间戳，并用一个 future 等终稿余下
-        的文本。
+        中文说明：已有生产任务时直接返回。共用分句规则，完整短句也可以预取；
+        命中自然边界后记住前缀与时间戳，并用一个 future 等终稿余下的文本。
         """
         now = time.monotonic()
         if self.first_content_at is None:
             self.first_content_at = now
-        if self._producer or len(text) < 4:
+        if self._producer or not text:
             return
-        match = _LEAD.match(text)
-        if match:
-            self.prefix = match.group()
+        cut = find_clause_boundary(text[:80], first=True)
+        if cut >= 0 and any(ch.isalnum() for ch in text[:cut + 1]):
+            self.prefix = text[: cut + 1]
             self.prefetch_at = now
             self._remaining = asyncio.get_running_loop().create_future()
             self._producer = asyncio.create_task(self._produce(self.prefix, self._remaining))

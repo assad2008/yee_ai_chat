@@ -141,17 +141,17 @@ void run_socket(Link& link,const std::string& uri,const std::string& headers,boo
         if (report_ready) {
             char json[384];
             const int n=std::snprintf(json,sizeof(json),
-                R"({"type":"playback.report","turn_id":%u,"first_queue_ms":%u,"first_play_ms":%u,"playback_done_ms":%u,"underruns":%u,"gap_ms":%u,"max_gap_ms":%u,"drops":%u,"low_water":%u})",
+                R"({"type":"playback.report","turn_id":%u,"first_queue_ms":%u,"first_play_ms":%u,"first_play_valid":%s,"timing_origin":"%s","playback_done_ms":%u,"underruns":%u,"gap_ms":%u,"max_gap_ms":%u,"drops":%u,"low_water":%u,"resume_water":%u})",
                 unsigned(report.turn),unsigned(report.first_queue_ms),
-                unsigned(report.first_play_ms),unsigned(report.done_ms),
-                unsigned(report.underruns),unsigned(report.gap_ms),
-                unsigned(report.max_gap_ms),unsigned(report.drops),
-                unsigned(report.low_water));
-            // snprintf returns the would-be length; never send past the buffer
-            // when a large turn id makes the JSON longer than expected.
-            if (n>0) {
-                const size_t length=size_t(n)<sizeof(json)?size_t(n):sizeof(json)-1;
-                esp_websocket_client_send_text(client,json,length,
+                unsigned(report.first_play_ms),report.has_first_play?"true":"false",
+                report.request_origin?"request_text":"reply_text",
+                unsigned(report.done_ms),unsigned(report.underruns),
+                unsigned(report.gap_ms),unsigned(report.max_gap_ms),
+                unsigned(report.drops),unsigned(report.low_water),
+                unsigned(report.resume_water));
+            // snprintf returns the would-be length; never send truncated JSON.
+            if (n>0 && size_t(n)<sizeof(json)) {
+                esp_websocket_client_send_text(client,json,size_t(n),
                                                pdMS_TO_TICKS(100));
             }
         }

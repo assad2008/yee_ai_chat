@@ -21,6 +21,7 @@ public:
     void tick(uint32_t now);
     void receive(uint8_t op,const uint8_t* data,size_t length,bool end,uint32_t now);
     bool active() const;
+    bool mic_ready() const { return session.listening() && mic.ready(); }
     bool pending() const { return pending_; }
     bool busy() const { return pending_ || active(); }
     bool interrupted() const { return interrupted_; }
