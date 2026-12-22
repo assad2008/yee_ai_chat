@@ -1,26 +1,29 @@
-# 完全自研语音 Agent（Beken WebSocket + 阿里云 ASR/TTS）
+# AgentServer · 自研实时语音 Agent（WebSocket + 阿里云 ASR/TTS）
 
 ## 1. 这是什么
 
-这是 `SELF_HOSTED_AGENT.md` 的落地版本：
+AgentServer 是本项目的自研语音服务（当前 **2.1.0**），对接 [YeeC3-Agent](../YeeC3-Agent/README.md) 固件（0.3.2，Xmini-C3 原版 Wi-Fi 板）。设备通过同一条 WebSocket `/ws` 上传 16 kHz / 16-bit / 单声道 PCM（20 ms 一帧），服务端完成端点检测、语音识别、模型对话、工具调用、设备语音控制和语音合成，再以 PCM 下行播放。运行时不需要 Agora / ConvoAI，也无需小智云激活。
+
+> 本文档保留了早期 BK7258 / Beken 板的协议与部署示例（`bk_wss`、`beken_genie` 等）。这些内容描述兼容路径，**不适用于** Xmini-C3 的引脚、配网、唤醒词或按键操作；Xmini-C3 的实际行为以 [YeeC3-Agent README](../YeeC3-Agent/README.md) 为准。
 
 ```text
-BK7258 麦克风 PCM 16k/20ms
-        │  WebSocket binary（16 字节帧头 + PCM）
+设备（YeeC3-Agent 0.3.2 / 兼容 BK7258）麦克风 PCM 16k/20ms
+        │  WebSocket binary：16 字节帧头 + 640 字节 PCM
         ▼
 Python Agent Server（本目录）
-        │  VAD
-        ├─ 阿里云一句话识别（ASR）
-        ├─ 通义千问 / DeepSeek（LLM）
+        │  端点检测（自适应 VAD，可回退 energy）
+        ├─ 阿里云 NLS 实时识别（ASR，失败自动回退一次 REST）
+        ├─ 风险评估 → 意图识别 → 设备控制 / 工具路由 / 多轮上下文
+        ├─ 通义千问 / DeepSeek / OpenAI 兼容 / Ollama（LLM）
         │     └─ 工具：日期时间 / 农历 / 天气 / 空气质量 / 生活指数 / 预警 / 计算 / 节气 / 节假日 / 诗词成语故事 / 数学口算 / 联网搜索
-        └─ 阿里云语音合成（TTS，PCM 16k）
+        ├─ 回复审核 → 播放偏好与设备控制策略（control_v1）
+        └─ 阿里云 NLS 语音合成（TTS，PCM 16k）
         │  WebSocket binary
         ▼
-BK7258 扬声器播放
+设备扬声器播放 / 字幕与动画 / 本机控制执行
 ```
 
-**运行时不再依赖 Agora / ConvoAI。** 音频通道复用固件已有的 Beken WebSocket
-（`bk_wss`），服务端完全自己实现 ASR/LLM/TTS。
+**运行时不再依赖 Agora / ConvoAI。** 音频通道复用 WebSocket（`/ws`），服务端完全自己实现断句、ASR、LLM、工具与 TTS。
 
 ### 1.1 代码结构
 
@@ -28,15 +31,16 @@ BK7258 扬声器播放
 agent_server/
 ├── app/
 │   ├── main.py            # 应用工厂 + lifespan，只负责组装各层
+│   ├── cli.py             # 账号维护、preflight 等命令行入口
 │   ├── api/               # HTTP/WebSocket 层
-│   │   ├── dependencies.py
-│   │   ├── security.py
-│   │   └── routes/        # health / device / admin / admin_devices / websocket
-│   ├── core/              # 配置、协议、设备、运行时设置、会话存储、音频工具
-│   ├── services/          # ASR / LLM / TTS / 对话管线 / voice 端点检测
-│   ├── agent/             # 意图识别 + LLM 工具
-│   ├── integrations/      # 和风天气、JWT、联网搜索
-│   ├── knowledge/         # 本地知识/计算：农历、节气、节假日、诗词、口算
+│   │   ├── dependencies.py / security.py
+│   │   └── routes/        # health / device / websocket / admin / admin_auth / admin_devices
+│   ├── core/              # settings、protocol、devices、control_policy、privacy、prompt_stages、runtime_settings、store、version
+│   ├── services/          # asr / tts / llm / pipeline / device_control / voice_stream
+│   │   └── voice/         # vad、endpoint_detector、noise_estimator、pacer、reply_stream、turn_manager
+│   ├── agent/             # intent、device_intent、router、safety、tools
+│   ├── integrations/      # 和风天气、qweather_auth、联网搜索
+│   ├── knowledge/         # calc、lunar、solar_terms、cn_holidays、culture(+culture_data)、math_quiz、city_tz
 │   └── web/               # /admin 前端（无构建，见 web/README.md）
 ├── tests/
 ├── scripts/
@@ -44,8 +48,7 @@ agent_server/
 └── data/                  # 运行时生成（gitignore）
 ```
 
-依赖方向：`api` → `services`/`agent`/`core`，`services` → `agent`/`core`，
-`agent` → `integrations`/`knowledge`/`core`；`core` 不依赖其他层。
+当前 `tests/` 共 445 项测试（2026-12-22 全量通过）。依赖方向：`api` → `services`/`agent`/`core`，`services` → `agent`/`core`，`agent` → `integrations`/`knowledge`/`core`；`core` 不依赖其他层。
 
 ---
 
@@ -142,10 +145,32 @@ agent_server/
 
 ### 3.4 对话状态（固件行为）
 
+> 以下是早期 BK7258/Beken 固件的行为记录；Xmini-C3 使用 BOOT 按键启动和单块 OLED，语音控制与页面交互以 [YeeC3-Agent README](../YeeC3-Agent/README.md#voice-control) 为准。
+
 - 只有“小艾小艾”会启动会话；唤醒后两块屏幕显示 `/genie_eye.avi` 眨眼动画。
 - 服务端连续 30 秒没有新的用户语音/回复时发送 `end_session`（`AGENT_IDLE_TIMEOUT`）；固件另有 35 秒本地兜底。
 - 对话结束后固件不再关闭屏幕，而是立即重绘天气 + 时钟/日期/农历页面。
 - 说“屏幕显示”时服务端识别为显示命令（离线 Wanson 词表没有该词，必须先唤醒）；说“对话结束/不想对话/再见/拜拜”会结束对话。
+
+### 3.5 设备控制协议（control_v1，固件 0.3.2 / 服务端 2.1.0）
+
+`hello.config.capabilities` **同时声明 `control_v1` 与 `turn_v1`** 时启用；`hello.config.control` 上报 `features`（`audio`、`display`、`status`、`scene_basic`，以及按设备能力附加的 `led`、`weather_page`、`calendar_page`、`battery`）、`muted`、`revision`、`scene`。服务端只下发设备已声明且参数合法的功能。
+
+- 控制命令仍使用 `agent.command`，额外携带 `request_id`、`turn_id`、`action`、`params`，以及可选的 `scope`（`preference` / `session` / `scene` / `boot`）、`persist`、`if_revision`、`ttl_ms`。设备只接受当前回合处于 `thinking` 阶段且 `turn_id` 匹配的命令，过期或旧轮命令返回失败结果而不结束连接。
+- 设备执行后回 `device.command.result`：`request_id`、`turn_id`、`action`、`success`、`code`、`data`、`persistence`（`none` / `pending` / `saved` / `failed`）、`elapsed_ms`。成功时 `data` 按动作返回实际生效值（如音量原始值与百分比、静音、亮度、开关屏、场景、LED 状态、查询摘要）；失败码包括 `invalid_params`、`unsupported`、`forbidden`、`busy`、`stale_turn`、`expired`、`revision_conflict`、`duplicate_conflict`、`hardware_error`、`partial_failure`、`storage_error`、`cancelled`。
+- 服务端按 `request_id + turn_id + action` 严格匹配回执并校验字段范围；超时或格式不符记为结果未知，不重复执行。设备端保留 30 秒请求去重表，同编号同参数重发返回缓存结果，同编号不同参数返回 `duplicate_conflict`，不会重复加减。
+- 不需要口头回答的控制回合由服务端发送 `{"type":"control.complete","turn_id":...,"request_id":"...","next":"listen|home","notice":"..."}` 作为唯一终态；`home` 用于切页/场景并结束当次会话。旧固件不声明 `control_v1` 时保留不带 `request_id` 的 `show_weather` / `end_session` 兼容路径。
+
+| 类别 | 动作（参数） |
+|---|---|
+| 音量 | `set_volume(percent)`、`adjust_volume(delta)`、`set_mute(enabled)`、`reset_audio`、`save_preferences(section=audio)` |
+| 屏幕 | `set_brightness(percent)`、`adjust_brightness(delta)`、`set_screen(on)`、`set_captions(enabled)`、`set_display_policy(dim_s / off_s)`、`save_preferences(section=display)` |
+| 页面 / 场景 | `show_page(page=clock|device|weather|calendar)`、`set_scene(name=normal|quiet|eco|night|study|sleep|story)` |
+| 彩灯 | `set_led(mode / color / brightness / delta)`（固件上报 `led` 能力时） |
+| 查询 | `get_status(section=audio|display|network|system|summary|battery)` |
+| 仅服务端 | `change_speech_rate(delta=±50)`、`reset_speech_rate`、`select_voice`、`reset_voice`、`repeat_last_reply` |
+
+参数校验在服务端 `app/core/control_policy.py` 与固件 `components/control/control.cpp` 使用同一套契约。音量百分比 0–100 映射到驱动原始值 0–80；亮度 1–100；自动调暗为 0 或 5–3600 秒；自动息屏为 0 或 10–7200 秒，两者都开启时要求 `dim_s < off_s`。带 `persist=true` / `scope=preference` 的修改写 NVS，`scope=session` 仅当前连接有效，`set_scene` / `set_mute` / `set_screen` / `set_led` 不持久化。具体说法、场景上限与限制见 [YeeC3-Agent 语音控制说明](../YeeC3-Agent/README.md#voice-control)。
 
 ---
 
@@ -404,8 +429,7 @@ python -m app.cli reset-password --username admin
 前端源码在 `app/web/`（HTML + CSS + 原生 ES Module，无构建步骤），目录结构和
 本地调试方法见 `app/web/README.md`。
 
-服务端设置保存在 `data/agent_settings.json`，优先级高于 `.env`；点“恢复默认”回到
-`.env` 的初始值。板子下一次唤醒时会用它自己的配置覆盖服务端设置。
+服务端**全局**设置保存在 `data/agent_settings.json`，优先级高于 `.env`；点“恢复默认”回到 `.env` 的初始值。设备页或板载页面推送的音色、语速、模型等按设备覆盖写入 `data/devices.db`，不再改写全局；点设备页“恢复继承全局”可清除该设备的覆盖项。
 
 ### 6.2 工具调用（日期 / 农历 / 天气 / 计算 / 节气 / 节假日 / 诗词成语故事 / 数学口算 / 联网搜索）
 
@@ -428,17 +452,18 @@ python -m app.cli reset-password --username admin
 
 说明：
 
-- `AGENT_TOOLS=1` 开启（默认），`AGENT_TOOLS=0` 关闭。
-- `AGENT_TOOL_ROUTING=1`（默认）时，高置信请求不再让模型先选工具：路由表命中后服务端直接执行对应工具，模型只负责组织口语回答，少一轮 LLM 请求。可直连的是时间/日期、农历、节气、节假日、天气、空气质量、生活指数、天气预警、算术和联网搜索，参数由文本（城市名、年份、表达式、搜索词）推导。命中但无法唯一确定工具（如“打开”“播放”“时间过得真快”），或完全没有命中时，仍把完整工具列表交给模型自己判断。
-- 路由只做“直连或交给模型”，不猜参数：城市不在内置表、表达式无法安全转换、搜索关键词为空的请求都会退回模型路径。工具报错时同样退回模型，避免把错误结果念给用户。
+- `AGENT_TOOLS=1` 开启（默认），`AGENT_TOOLS=0` 关闭。非模拟部署启动时创建一次工具注册表（构造过程不发外部请求），运行期在后台切换 `tools_enabled` 或单工具开关**从下一轮对话立即生效，无需重启**；mock 模式不注册工具。
+- `AGENT_TOOL_ROUTING=1`（默认）时，`decide_route()` 按整句任务与会话上下文返回 `direct` / `clarify` / `model` / `chat`。只有任务单一、参数明确且允许的工具才由服务端直接执行，模型只负责组织口语回答，少一轮 LLM 请求。可直连的是时间/日期、农历/节气/节假日、天气/空气质量/生活指数/预警、单位换算与算术/百分数、活动中的口算游戏、诗词成语/睡前故事和联网搜索。几何题中的“几度”、运动会获奖的“运动”、戴口罩的“空气”、写作请求等不会误触发天气或生活指数。
+- 路由不猜参数：城市未知、存在多座城市、复合请求（“查天气，再算 5 加 6”）、表达式无法安全转换、搜索词为空或口算答案含糊时保留候选工具交给模型或先澄清；直连结果还会检查是否覆盖用户问题（如预报城市与天数、故事/诗词正文），不完整时不直接据此作答。
+- 会话只保存经核对的最小结构化摘要：天气（城市、目标日期/天数，90 秒内）、算术（最近结果与单位，45 秒内）和 `MathQuiz` 当前对局（30 分钟 TTL）。支持“那明天会下雨吗”“上海呢”“那后天呢”“再加四”“再加百分之十”等连续追问；换人、断连、话题切换或过期后清除，不从模型自然语言里猜数字或城市。
 - 一次用户语音可能需要多轮 LLM 请求（工具调用 + 最终回答）。
   `AGENT_TOOL_MAX_ROUNDS=3` 控制最多请求几次，最后一轮会强制 `tool_choice=none`
   直接回答，避免无限调用工具。直连路径只需要一次组织回答的请求。
-- `calculate` 使用 AST 白名单求值，不会执行任意代码；支持四则运算、乘方、开方、三角函数（弧度）、对数、阶乘等，单位换算支持长度、重量、温度、面积、体积、速度、时间、数据量和压力，并接受中文单位名（公里、斤、摄氏度、GB 等）。
+- `calculate` 使用 AST 白名单求值，不会执行任意代码；支持四则运算、乘方、开方、三角函数（弧度）、对数、阶乘等；百分数、相对增减和取余按语义转写（`50%乘以80` → `(50/100)*80`，`200增加10%` → `200*(1+10/100)`，`10除以3的余数` → `10 % 3`；Python 表达式中 `%` 仅表示取余）。“一百二”等歧义中文数先追问。单位换算支持长度、重量、温度、面积、体积、速度、时间、数据量和压力，并接受中文单位名（公里、斤、摄氏度、GB 等）。
 - `get_solar_term` 用天文公式计算 1900–2100 年的二十四节气（UTC+8，误差约几分钟）；不传年份时额外返回今天所处节气和下一个节气。
 - `get_holiday` 内置国务院 2026–2027 年节假日和调休安排，支持按年份或日期查询；数据是静态表，每年通知发布后需要更新 `app/knowledge/cn_holidays.py`。
-- `get_culture_content` 的 `kind` 取 `poem` / `idiom` / `story`，可按 `title`、`author`（仅诗词）或 `keyword` 查找；都不传时随机推荐，并避免最近 4 条重复。语料在 `app/knowledge/culture_data/`：`poems.json`（76 首，含 50 首从《唐诗三百首》挑选的五绝/七绝）、`idioms.json`（70 个成语故事）、`stories.json`（12 个原创睡前故事），按现有字段追加 JSON 即可扩充，无需改代码。古诗为公版作品，成语故事和睡前故事为本项目原创短文。
-- `math_quiz` 按 WebSocket 会话保存状态（`ToolContext.session_key`），默认每局 5 题、`easy/mixed`；支持 `start/answer/next/stop/status`。答对自动下一题，答错一次给提示，第二次公布答案；答案只保存在服务端，支持阿拉伯数字和中文数字（`15`、`十五`），会话结束时自动清理。难度：`easy` 1–2 年级、`medium` 3–4 年级、`hard` 5–6 年级；题型：`add/sub/mul/div/mixed`。
+- `get_culture_content` 的 `kind` 取 `poem` / `idiom` / `story`，可按 `title`、`author`（仅诗词）或 `keyword` 查找；都不传时随机推荐，并避免最近 4 条重复。语料在 `app/knowledge/culture_data/`：`poems.json`（76 首，含 50 首从《唐诗三百首》挑选的五绝/七绝）、`idioms.json`（70 个成语故事）、`stories.json`（12 个原创睡前故事），按现有字段追加 JSON 即可扩充，无需改代码。古诗为公版作品，成语故事和睡前故事为本项目原创短文。“讲个睡前故事”“背一首静夜思”“讲守株待兔”走本地内容；只有“开启/进入故事模式”等明确口令才切换场景，原创故事（“编一个小恐龙的故事”）仍由模型生成；未收录的指定作品会说明无法核对原文。
+- `math_quiz` 按 WebSocket 会话保存状态（`ToolContext.session_key`），默认每局 5 题、`easy/mixed`；支持 `start/answer/hint/next/stop/status`。答对自动下一题，答错一次给提示，第二次公布答案；`hint` 只给提示、不计答错；答案只保存在服务端，支持阿拉伯数字、中文数字与数值 `0`（`15`、`十五`），且只把整句明确答案计分（“我今年13岁”“12或13”不计分）。活动对局期间直接说“13”“下一题”“给个提示”“结束游戏”会被路由到对应动作；答案和题面只存服务端，会话结束时清理。每回合最多提交一次口算状态变更，变更先在单会话副本上暂存，回答成功交付前按对局版本原子提交。难度：`easy` 1–2 年级、`medium` 3–4 年级、`hard` 5–6 年级；题型：`add/sub/mul/div/mixed`。
 - 天气默认使用 Open-Meteo，无需 Key。国内部署更稳可以配置
   [和风天气](https://console.qweather.com/) 的项目凭据，支持两种认证方式：
   ```dotenv
@@ -471,8 +496,9 @@ python -m app.cli reset-password --username admin
   function 工具同时声明，所以这里用同一搜索引擎的独立 Search API 作为
   `web_search` 工具，这样能和日期/农历/天气工具共存。没有可用 Key 时不会注册
   `web_search`，但日期/农历/天气仍可用。
+- 两条工具调用路径（直连与模型 function calling）共用 `_run_turn_tool()`：检查当前回合、风险等级与授权、工具白名单和参数 JSON，按规范化参数在回合内去重（相同调用命中缓存、进行中的重复调用等待同一任务），口算每回合最多一次状态变更；外部工具共享从识别完成起的 6 秒累计预算（整轮到回答 12 秒），超时或上游错误返回稳定 JSON `{ok:false,error,code,retryable,tool}`，不重复请求同一已失败调用，也不把异常原文、密钥或完整上游响应交给模型。直连失败或结果不完整时退回模型路径。
 - `AGENT_DEFAULT_CITY=西安`：用户只说“今天天气怎么样”时使用的默认城市。
-- 工具结果只用于生成本轮回答，不写入对话历史；历史里只保留用户原话和最终回复。
+- 完整工具结果不写入对话历史；历史里只保留用户原话和最终回复，以及上面提到的已核对短时上下文摘要。
 - 验证：`GET http://127.0.0.1:8000/healthz`，`tools` 字段会显示是否启用、
   `web_search` 是否配置以及天气来源（`qweather` / `open-meteo`）。
 
@@ -551,7 +577,7 @@ Token：放在 WebSocket Upgrade 请求的 Authorization: Bearer <设备Token> �
 
 ---
 
-## 8. 固件补丁
+## 8. 固件补丁（旧 BK7258/Beken 路径）
 
 ### 8.1 打开配置
 
@@ -640,7 +666,7 @@ OTA 包：`build/beken_genie/bk7258/encrypt/app_pack.rbl`。
 
 ---
 
-## 9. 设备配置与验收
+## 9. 设备配置与验收（旧 BK7258/Beken 路径）
 
 1. 设备网页“Agent 服务地址”填 `https://agent.example.com`；
 2. 登录 `/admin/devices`，点“添加设备”。Token 默认以脱敏形式显示；点“显示”查看完整内容，点“复制”可直接复制完整 Token。把它填到设备网页“设备 Token”；
@@ -885,6 +911,22 @@ C 阶段先只做高收益部分，不引入全双工语音插话：
 - **新增配置。** `TTS_REPLY_QUEUE_MS`、`TTS_REPLY_CLAUSE_LIMIT`、`TTS_STALL_TIMEOUT_S`、`WS_SEND_TIMEOUT_S`，默认值见 `.env.example`。
 - **升级核对。** 启动前执行 `python -m app.cli preflight`；`GET /` 返回的 `version` 应为 `1.10.0`，`GET /healthz` 正常。真机门槛（100 轮首音、接话、增益对照、24 小时）仍按[通信稳定性与采音分析](../docs/ESP32-C3语音聊天通信稳定性与采音清晰度分析.md)第八节执行。
 
+### 10.5 对话理解、设备控制精度与工具调用修复（2.1.0）
+
+2.1.0（2026-12-22）沿用现有 WebSocket / PCM 协议、角色模板、模型客户端和工具注册表，**未新增环境变量或数据库字段**；兼容旧固件，设备语音控制由 0.3.2 固件的 `control_v1` 提供。改动集中在 `services/pipeline.py`、`agent/{router,intent,device_intent,safety,tools}.py`、`services/llm.py`、`knowledge/math_quiz.py`、`services/voice/{endpoint_detector,reply_stream,turn_manager}.py`，并新增 `tests/test_repair_regressions.py`。
+
+- **风险回复优先于语音退出、切页、控制和工具。** `process_utterance()` 在风险评估后先执行固定安全回复（S3、S2 及需澄清的 S1），不会先下发 `end_session` / `show_weather` / 硬件命令或调用工具；旧协议 `control.complete` 和 `agent.command` 同样受保护。非固定 S1 不提供工具、不早播、不预取，整段审核后再播。风险评估区分本人 / 他人 / 虚构与普通饮食语境：“我朋友说他不想活了”归为他人风险，“朋友陪着我，我现在想伤害自己”仍为本人风险，“我吃了很多苹果”不再被当作误服药物。换人语句先清空历史、口算和上下文，再记入新会话。
+- **设备控制只执行完整、明确的整句。** 指令匹配要求“对象 + 动作 + 合法数值 + 可选单位”；“解释一下屏幕亮度”“调到50合适吗”“换成减法”“别告诉我答案”等解释、建议、否定或任务切换保持问答。“音量调到百分之百 / 100% / 五成 / 一半”分别解析为 100 / 100 / 50 / 50；`4.5%`、负数、101、`一百二` 等小数、越界或歧义值会追问，不再截断或取整。否定句（“不要静音”等）返回不操作；复合命令（“把音量调到40再把亮度调到30”）和没有上下文的“换成蓝色”先澄清。“讲个睡前故事”取内容，“开启故事模式”才切场景；“开启故事模式并讲个故事”会先问要哪一种。无目标增减（“再小一点”“再加四”）仅在 15 秒内最近一次成功调节同一目标且未换话题时继承，查状态/失败/取消不会建立控制上下文。
+- **取消与迟到结果彻底失效。** 每回合记录 `owner_key`、截止时间、路由与提交状态；模型、工具、口算和发送任务登记到 `TurnState`。取消或换人后，旧任务即使在等待窗口内返回，也不能再调用工具、写正式历史、修改口算/偏好或下发成功播报；取消确认可能重复到达时按幂等处理，不取消最新回合。已发出的硬件写命令不假设可撤销，后续用状态查询重新核对实际值。
+- **状态只在成功交付时提交一次。** 用户原话、助手回复、路由上下文摘要、口算变更和 `history_committed` 先暂存在回合对象，审核通过并确认可交付后才在 TTS/终态前提交。`math_quiz` 在单会话副本上执行并带版本号，交付前按 `session_key` 与版本原子提交；同一回合只允许一次口算状态变更，答错重答/重复 `next` 不会连续改题。内部失败不会重新执行已成功的工具或硬件命令，取消后也不写入可复述历史。
+- **任务优先路由与上下文。** `decide_route()` 先识别整句任务，再补参数：几何题、写作、日常运动分享、戴口罩建议等不会误查天气/空气/生活指数；多城市、复合请求、未知城市、空搜索词交给模型或先澄清；单位换算、百分数、取余、明确日期（含“明年”“2027年1月1日”）优先直连。天气上下文保留 90 秒、算术 45 秒、口算沿用 `MathQuiz` 的 30 分钟 TTL，支持“那明天呢 / 上海呢 / 那后天呢 / 再加四 / 再加百分之十”；换人、断连、过期或话题切换后清除。
+- **口算与内容请求能真正收尾。** 活动对局中整句数字（含 `0`、`十五`、`答案是十三`）只判一次，`hint` 只给提示不计错，“下一题 / 换一题 / 结束游戏 / 继续口算”各走明确动作，年龄或含多个候选数字的句子不计分；未开局时不会凭空创建对局。诗词、成语按标题核对，未收录时说明无法核对；睡前故事默认由本地语料返回正文，原创故事仍由模型生成。
+- **工具调用统一入口与失败恢复。** 直连与模型调用共用 `_run_turn_tool()`：校验当前回合、风险授权、工具白名单、参数 JSON 与规范化参数去重；同一回合内相同调用共享结果/进行中任务，避免重复查询。外部工具共享 6 秒累计预算，整轮从识别完成起 12 秒；超时、限流、鉴权/配置、无结果、网络、参数非法等错误返回稳定的 `{ok:false,error,code,retryable,tool}`，不泄露异常原文或密钥。非法/被截断的模型工具调用不会进入历史；最后一轮仍不守约束或回答未完成时按失败收尾。
+- **回答完整性与断句。** LLM 三条返回路径（流式、普通 JSON、流式请求收到整包 JSON）统一保留 `finish_reason`；`length` 截断、流被截断或分句队列满时不再提交历史，也不会把半句记成成功回答：尚未发声则提示“回答没有生成完整，请再说一次”，已有音频则停止并以 `turn.error` 说明；字幕与音频都不会重复。断句侧，“二加 / 100减去 / 二乘以 / 一百除以”等未完算式和“不用 / 先别”前缀等待到 760 / 520 ms，普通完整句仍按 300 ms（短词 220 ms）收尾。
+- **运行期工具开关立即生效。** 非 mock 部署启动时即创建 `ToolRegistry`（构造不发外部查询），后台修改 `tools_enabled` 或单工具禁用列表后下一轮生效，无需重启；系统提示只列出本轮可用/禁用工具。`GET /admin/api/settings` 新增 `tools_configured`、`tools_available`、`tools_registry_ready` 三个状态字段。即使工具被禁用或配置未就绪，也不能通过重试、模型自选或搜索绕过。
+- **可观测性。** `voice_turn` INFO 日志新增 `route_kind`、`route_reason`、`context_source`、`tool_name`、`tool_status`、`tool_ms`、`dedup_hit`、`finish_reason`、`history_committed`；`VOICE_TRACE` 继续输出耗时与时间线；风险、取消、直连与工具失败路径都在日志中可定位。`/admin/api/settings` 用 `tools_configured`、`tools_available`、`tools_registry_ready` 分别表示配置开启、实际可用和注册表已创建。
+- **验证与升级核对。** 2026-12-22 在 `agent_server/` 执行 `python -B -m pytest -q`：**445 项全部通过**，包括新增的 [test_repair_regressions.py](tests/test_repair_regressions.py)（A01–C02）和原有安全、路由、工具、口算、取消、断句、流式与端到端管线测试。升级后执行 `python -m app.cli preflight`，确认 `GET /` 与 `GET /healthz` 的 `version` 为 `2.1.0`、`ok` 为 `true`，并核对 `tools` 与 `voice` 字段。回退时还原源码与 `.env` 即可，本版本不需要数据库迁移；更完整的修复背景与验收条目见[对话理解与工具调用修复方案](../docs/AgentServer对话理解与工具调用修复方案.md)。
+
 ## 11. 故障排查
 
 | 现象 | 排查 |
@@ -901,6 +943,10 @@ C 阶段先只做高收益部分，不引入全双工语音插话：
 | 天气查不到 | 服务端能否访问和风天气专属 Host / Open-Meteo；城市名是否准确；配置了和风天气时检查 API Key 或 JWT 的 kid/sub/私钥，失败会自动回退 |
 | 联网搜索返回 401/402/429 | DeepSeek Search API Key 无效、余额不足或请求过快；检查 `DEEPSEEK_SEARCH_API_KEY`，DeepSeek LLM 默认复用 `LLM_API_KEY` |
 | 工具调用很多、回复变慢 | 降低 `AGENT_TOOL_MAX_ROUNDS`；关闭思考模式；或设 `AGENT_TOOLS=0` 完全关闭工具 |
+| 语音调音量/屏幕被追问或不执行 | 确认固件 0.3.2 且握手协商了 `control_v1/turn_v1`；一次只说一个操作，数值用明确整数（如“音量调到50”）；含糊数值、否定句和复合命令会先澄清 |
+| 控制回复“没有收到设备确认” | 查看是否在等待期间断线、切换页面或超过 1.2–2.5 秒回执预算；服务端不会自动重发，下一次“现在音量多少”会读取实际值。设备端日志可查 `control` |
+| 口算答数字不计分或题号乱跳 | 只在活动对局内按整句判分，避免“我今年13岁”“12或13”这类多数字句子；说“提示”“下一题”“结束游戏”明确操作。每轮提示或答案只转发一次 |
+| 天气/故事/计算问题答非所问或没有调用工具 | 确认后台工具总开关和单项开关、`AGENT_TOOL_ROUTING=1`；查看 `voice_turn` 的 `route_kind/tool_name/tool_status` 与 `VOICE_TRACE`。多城市、复合请求或未知城市按设计交给模型澄清 |
 | 后台打不开 / 401 / 403 | `/admin` 用服务器 IP:端口；确认已初始化管理员并登录；忘记密码用 `python -m app.cli reset-password --username <名字>` |
 | 设备重复唤醒 | 固件 ASR 问题，不是本服务；检查唤醒词配置 |
 

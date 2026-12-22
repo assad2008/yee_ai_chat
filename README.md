@@ -1,11 +1,11 @@
 # YeeXiaozhi
 
-YeeXiaozhi 是一套运行在 **Xmini-C3 原版 Wi-Fi 板**上的桌面语音助手。短按 BOOT，等 OLED 显示「请说」后提问。设备会显示识别结果和回答字幕，播报结束后可以继续追问。当前采用半双工对话，播报期间暂停上传麦克风音频，短按 BOOT 可以打断回答。
+YeeXiaozhi 是一套运行在 **Xmini-C3 原版 Wi-Fi 板**上的桌面语音助手。短按 BOOT，等 OLED 显示「请说」后提问。设备会显示识别结果和回答字幕，播报结束后可以继续追问。当前采用半双工对话，播报期间暂停上传麦克风音频，短按 BOOT 可以打断回答。除问答和工具查询外，还可以用语音调节音量、屏幕亮度、字幕、场景模式和 WS2812 彩灯，并查询设备状态与电池电量（以板卡实际硬件能力为准）。
 
 | 模块 | 职责 | 开发入口 |
 | --- | --- | --- |
-| [YeeC3-Agent](YeeC3-Agent/README.md) · [0.3.2](YeeC3-Agent/CMakeLists.txt) | 设备配网、录音与播放、OLED 显示、按键控制和本地 Web 管理 | [固件主程序](YeeC3-Agent/main/)、[板级驱动](YeeC3-Agent/boards/xmini_c3/) |
-| [AgentServer](agent_server/README.md) · [2.0.0](agent_server/app/core/version.py) | 语音断句、识别、模型对话、工具调用、语音合成，以及设备与会话管理 | [FastAPI 入口](agent_server/app/main.py)、[语音处理](agent_server/app/services/)、[配置模板](agent_server/.env.example) |
+| [YeeC3-Agent](YeeC3-Agent/README.md) · [0.3.2](YeeC3-Agent/CMakeLists.txt) | 设备配网、录音与播放、OLED 显示、按键控制、本地 Web 管理、硬件语音控制与场景联动 | [固件主程序](YeeC3-Agent/main/)、[板级驱动](YeeC3-Agent/boards/xmini_c3/)、[控制模块](YeeC3-Agent/components/control/) |
+| [AgentServer](agent_server/README.md) · [2.1.0](agent_server/app/core/version.py) | 语音断句、识别、模型对话、工具调用、设备语音控制、语音合成，以及设备与会话管理 | [FastAPI 入口](agent_server/app/main.py)、[语音处理](agent_server/app/services/)、[配置模板](agent_server/.env.example) |
 
 设备通过 WebSocket 与自建 AgentServer 双向传输 16 kHz、16 位、单声道 PCM。每帧 20 ms，包含 640 字节音频和 16 字节[协议头](agent_server/app/core/protocol.py)。设备无需小智云激活。原厂固件使用的 Opus 协议与本项目不同，仅修改原厂服务地址无法接入。
 
@@ -99,6 +99,18 @@ idf.py --version
 
 局域网调试时，假设电脑 IP 为 `192.168.1.20`，服务地址可填 `http://192.168.1.20:8000`，并在板端开启「允许 HTTP / WS 明文调试」。仅在隔离的测试网络中使用明文连接。设备上的 `localhost` 和 `127.0.0.1` 都指向设备自身。
 
+## 语音控制与状态查询
+
+在「请说」后直接说完整的句子即可（服务端按整句规则解析，不经过大模型）：
+
+- **音量**：「音量调到五十」「大声一点」「静音」「恢复声音」「音量恢复到默认」「记住现在的音量」。
+- **屏幕**：「亮度调到三十」「屏幕暗一点」「关屏」「亮屏」「关闭字幕」「显示字幕」「屏幕保持常亮」。
+- **页面与场景**：「回到时钟」「显示设备信息」「打开日历」「显示西安天气」；「安静模式」「省电模式」「夜间模式」「学习模式」「睡眠模式」「故事模式」，以及「退出夜间模式」。
+- **彩灯与电量**：「开灯」「呼吸灯」「彩虹灯」「把灯换成蓝色」「小灯亮度调到五十」；「电量还有多少」。彩灯和电池检测共用 GPIO2，同一块板只启用检测到的那一项。
+- **播报**：「说慢点」「说快点」「恢复默认语速」「换成知小夏」「再说一遍」。
+
+数值含糊（如“调到4.5%”“调到一百二”）或一句话包含多个操作时，设备会先追问，不会猜测执行。更多示例、场景上限与协议见 [YeeC3-Agent 的语音控制说明](YeeC3-Agent/README.md#voice-control)。
+
 ## 常见问题
 
 | 现象 | 优先检查 |
@@ -108,10 +120,14 @@ idf.py --version
 | 健康检查正常，按键后连接失败 | 检查反向代理是否转发 `/ws` 的 WebSocket 升级和鉴权头，同时放行 `/device` 和 `/device/agent-config` |
 | 多台设备只显示一台在线 | 检查是否共用令牌。待机设备依靠周期报到维持在线，活跃会话数与在线设备数含义不同 |
 | 对话能收发，但回答不随问题变化 | 检查服务端 `MOCK_PIPELINE` 和 `LLM_PROVIDER`，修改 `.env` 后重启服务 |
+| 语音调音量或屏幕没生效 | 确认固件为 0.3.2、服务端为 2.1.0，且握手已协商 `control_v1`。一次只说一个操作、数值要明确；含糊句、复合句或设备不支持时会先追问或说明原因 |
 
 ## 设计与参考资料
 
 - [硬件与驱动开发资料](docs/Xmini-C3_硬件与驱动开发资料.md) · 引脚、屏幕、音频与板型差异
 - [固件开发方案](docs/ESP32-C3智能语音助手固件开发方案.md) · 系统设计、功能规划与验收目标
 - [语音对话流畅性优化方案](docs/ESP32-C3语音对话流畅性优化方案.md) · 断句、首音延迟与播放缓冲
+- [硬件语音控制与场景联动方案](docs/ESP32-C3硬件语音控制与场景联动方案.md) · 语音指令、场景、参数与反馈规则
+- [电池供电与固件省电优化方案](docs/ESP32-C3电池供电与固件省电优化方案.md) · 电源状态、音频挂起、轻睡与续航测量
+- [AgentServer 对话理解与工具调用修复方案](docs/AgentServer对话理解与工具调用修复方案.md) · 2.1.0 的风险优先级、控制精度、路由与回归清单
 - [OLED 页面预览](docs/oled-preview.png) · [板卡照片](board.png) · [实机验收清单](YeeC3-Agent/README.md#acceptance)
