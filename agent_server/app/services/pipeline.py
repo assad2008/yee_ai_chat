@@ -25,7 +25,7 @@ from ..agent.intent import (
     detect_intent,
     is_plain_chat,
 )
-from ..agent.router import route_tool
+from ..agent.router import RouteDecision, decide_route, route_tool
 from ..agent.safety import (
     CATEGORY_PERSON_SWITCH,
     RiskSession,
@@ -84,14 +84,79 @@ FAST_REPLY_HINT = "\n请先用一句不超过15个字的话直接回应，再补
 def _tool_result_failed(result: str) -> bool:
     """A tool-side error falls back to the model instead of composing around it.
 
-    中文说明：工具返回的 JSON 里带 ``error`` 字段即视为执行失败，调用方会丢掉
-    服务端直连的结果、把问题交回模型说明；解析失败同样按失败处理。
+    中文说明：工具返回的 JSON 里带 ``error`` 或 ``ok=False`` 即视为执行失败，
+    解析失败同样按失败处理。
     """
     try:
         payload = json.loads(result)
     except (TypeError, ValueError):
         return True
-    return isinstance(payload, dict) and payload.get("error") is not None
+    if not isinstance(payload, dict):
+        return True
+    return payload.get("error") is not None or payload.get("ok") is False
+
+
+def _validate_direct_result(name: str, arguments: dict, result: str) -> tuple[bool, str]:
+    """Check that a direct tool result actually covers what was asked."""
+    try:
+        payload = json.loads(result)
+    except (TypeError, ValueError):
+        return False, "invalid_json"
+    if not isinstance(payload, dict):
+        return False, "invalid_shape"
+    if payload.get("error") is not None or payload.get("ok") is False:
+        return False, str(payload.get("code") or "tool_error")
+    if name == "get_weather":
+        if not str(payload.get("city") or "").strip():
+            return False, "missing_city"
+        forecast = payload.get("forecast")
+        needed_days = int(arguments.get("days") or 1)
+        if needed_days >= 2:
+            if not isinstance(forecast, list) or len(forecast) < needed_days:
+                return False, "incomplete_forecast"
+        elif isinstance(forecast, list):
+            if len(forecast) < 1:
+                return False, "incomplete_forecast"
+        elif not isinstance(payload.get("current"), dict) or not payload.get("current"):
+            return False, "missing_weather"
+    if name == "get_culture_content":
+        kind = str(arguments.get("kind") or "")
+        if kind == "story" and not str(payload.get("story") or payload.get("content") or "").strip():
+            return False, "missing_story"
+        if kind == "poem" and not str(payload.get("content") or payload.get("lines") or "").strip():
+            return False, "missing_poem"
+        if kind == "idiom" and not str(payload.get("story") or payload.get("content") or "").strip():
+            return False, "missing_idiom"
+    return True, "ok"
+
+
+def _canonical_tool_args(name: str, args: dict, settings: Settings) -> dict:
+    """Fill safe defaults so equivalent calls share one per-turn dedup key."""
+    norm = dict(args or {})
+    if name == "get_weather":
+        city = str(norm.get("city") or settings.default_city or "").strip()
+        if city:
+            norm["city"] = city
+        try:
+            days = int(norm.get("days") or 2)
+        except (TypeError, ValueError):
+            days = 2
+        norm["days"] = max(1, min(days, 3))
+    elif name in {"get_air_quality", "get_life_index", "get_weather_warning"}:
+        city = str(norm.get("city") or settings.default_city or "").strip()
+        if city:
+            norm["city"] = city
+    return norm
+
+
+def _tool_dedup_key(name: str, canonical_args: dict) -> str:
+    return f"{name}:{json.dumps(canonical_args, ensure_ascii=False, sort_keys=True, separators=(',', ':'))}"
+
+
+WEATHER_CONTEXT_TTL_S = 90.0
+CALC_CONTEXT_TTL_S = 45.0
+TOOL_BUDGET_S = 6.0
+TURN_ANSWER_BUDGET_S = 12.0
 
 
 @dataclass(slots=True)
@@ -456,6 +521,10 @@ class ConnectionSession:
     _last_control_at: float = 0.0
     _scene_rate_delta: int = 0
     _last_reply_text: str = ""
+    # Small structured follow-up summaries (monotonic timestamps, cleared on topic/user switch).
+    _weather_ctx: dict = field(default_factory=dict)
+    _calc_ctx: dict = field(default_factory=dict)
+    _clarify_ctx: dict = field(default_factory=dict)
 
     def __post_init__(self):
         """Load effective settings, build the first VAD and seed the history.
@@ -511,11 +580,99 @@ class ConnectionSession:
             if message.get("role") == "user"
         ][-limit:]
 
+    def _turn_is_current(self, turn: TurnState) -> bool:
+        """True only while this turn still owns execution and state commits."""
+        return (
+            not self._closed
+            and not self._ending
+            and not turn.cancelled
+            and not turn.terminal_sent
+            and self._turns.get(turn.id) is turn
+            and (not turn.owner_key or turn.owner_key == self.session_key)
+        )
+
+    def _active_routing_context(self, tools) -> dict:
+        """Return unexpired structured context for routing (never parses prose)."""
+        now = time.monotonic()
+        ctx: dict = {}
+        if self._weather_ctx and now - float(self._weather_ctx.get("at") or 0.0) <= WEATHER_CONTEXT_TTL_S:
+            ctx["weather"] = dict(self._weather_ctx)
+        elif self._weather_ctx:
+            self._weather_ctx.clear()
+        if self._calc_ctx and now - float(self._calc_ctx.get("at") or 0.0) <= CALC_CONTEXT_TTL_S:
+            ctx["calc"] = dict(self._calc_ctx)
+        elif self._calc_ctx:
+            self._calc_ctx.clear()
+        peek = getattr(tools, "peek_quiz", None) if tools is not None else None
+        if peek is not None:
+            try:
+                quiz = peek(self.session_key)
+                if quiz:
+                    ctx["quiz"] = quiz
+            except Exception:
+                logger.warning("failed to peek quiz state", exc_info=True)
+        return ctx
+
+    def _clear_topic_contexts(self) -> None:
+        self._weather_ctx.clear()
+        self._calc_ctx.clear()
+        self._clarify_ctx.clear()
+
+    def _commit_turn_state(self, turn: TurnState, settings: Settings) -> None:
+        """Atomically commit staged quiz, context summaries and history once."""
+        if turn.history_committed or turn.truncated:
+            return
+        if not self._turn_is_current(turn):
+            return
+        # 1. Commit staged math_quiz mutation if any (version-checked, single session).
+        if turn.pending_quiz_commit is not None:
+            session_key, expected_ver, next_state = turn.pending_quiz_commit
+            turn.pending_quiz_commit = None
+            tools = self.pipeline.tools
+            committer = getattr(tools, "commit_quiz", None) if tools is not None else None
+            if committer is not None and session_key == self.session_key:
+                committed = committer(session_key, expected_ver, next_state)
+                if not committed:
+                    logger.warning("quiz commit skipped due to version mismatch: turn=%d", turn.id)
+        # 2. Commit staged follow-up context summaries.
+        if turn.pending_context_updates:
+            now = time.monotonic()
+            updates = turn.pending_context_updates
+            turn.pending_context_updates = None
+            if updates.get("clear_control"):
+                self._last_control_target = ""
+                self._last_control_at = 0.0
+            if updates.get("clear_weather"):
+                self._weather_ctx.clear()
+            if updates.get("clear_calc"):
+                self._calc_ctx.clear()
+            if "weather" in updates:
+                w = dict(updates["weather"])
+                w["at"] = now
+                self._weather_ctx = w
+            if "calc" in updates:
+                c = dict(updates["calc"])
+                c["at"] = now
+                self._calc_ctx = c
+        # 3. Commit user + assistant messages to formal history and repeatable reply.
+        if turn.pending_user_text:
+            self.history.append({"role": "user", "content": turn.pending_user_text})
+        if turn.pending_assistant_text:
+            assistant_msg: dict = {"role": "assistant", "content": turn.pending_assistant_text}
+            if turn.pending_reasoning:
+                assistant_msg["reasoning_content"] = turn.pending_reasoning
+            self.history.append(assistant_msg)
+            self._record("assistant", turn.pending_assistant_text)
+        limit = max(1, int(getattr(settings, "max_history", 12) or 12))
+        if len(self.history) > 1 + limit * 2:
+            self.history = [self.history[0]] + self.history[-limit * 2 :]
+        turn.history_committed = True
+
     def _begin_new_user(self) -> None:
         """Drop everything tied to the previous person on a shared device.
 
-        中文说明：清空对话历史与工具会话状态，重置风险上下文，并按机器人 ID
-        重新开一条会话记录，避免把上一位用户的隐私内容带给下一位。
+        中文说明：清空对话历史与工具会话状态，重置风险上下文和会话摘要，并按
+        机器人 ID 重新开一条会话记录，避免把上一位用户的隐私内容带给下一位。
         """
         previous = len(self.history) - 1
         self.history = [self.history[0]] if self.history else []
@@ -533,6 +690,7 @@ class ConnectionSession:
         self._current_scene = "normal"
         self._last_reply_text = ""
         self._scene_rate_delta = 0
+        self._clear_topic_contexts()
         self.refresh_settings()
         if self.history:
             self.history[0]["content"] = self.settings.system_prompt
@@ -1678,6 +1836,7 @@ class ConnectionSession:
 
         turn = TurnState(
             id=turn_id,
+            owner_key=self.session_key,
             committed_at=time.monotonic(),
             speech_started_at=self._vad_start_at,
             uplink_at=self._uplink_at or self._vad_start_at,
@@ -1825,6 +1984,7 @@ class ConnectionSession:
             self._turn += 1
             turn = TurnState(
                 id=self._turn,
+                owner_key=self.session_key,
                 committed_at=time.monotonic(),
                 speech_started_at=self._vad_start_at,
                 uplink_at=self._uplink_at or self._vad_start_at,
@@ -1834,6 +1994,9 @@ class ConnectionSession:
             self._turns[turn.id] = turn
         else:
             self._turn = max(self._turn, turn.id)
+            if not turn.owner_key:
+                turn.owner_key = self.session_key
+            self._turns.setdefault(turn.id, turn)
         turn.asr_stream = asr_stream
         turn.asr_start = asr_start
 
@@ -1873,7 +2036,10 @@ class ConnectionSession:
             if turn.cancelled:
                 return
 
-            turn.asr_at = time.monotonic()
+            now_mono = time.monotonic()
+            turn.asr_at = now_mono
+            turn.tool_deadline_at = now_mono + TOOL_BUDGET_S
+            turn.deadline_at = now_mono + TURN_ANSWER_BUDGET_S
             turn.stage_id = settings.stage_id
             turn.policy_version = PROMPT_POLICY_VERSION
             turn.user_text = transcript
@@ -1881,6 +2047,7 @@ class ConnectionSession:
             # history and tool arguments; the risk decision still sees the raw
             # transcript so it can recognise a leaked code or phone number.
             text = redact_text(transcript)
+            turn.pending_user_text = text
             assessment = assess_utterance(
                 transcript,
                 self._recent_user_texts(2),
@@ -1900,45 +2067,93 @@ class ConnectionSession:
             await self.send_text(
                 request_text(text, turn_id=self._turn_extra(turn.id))
             )
+            if not self._turn_is_current(turn):
+                return
             if self.supports_turn:
                 await self._send_state(turn.id, "thinking")
+
+            # Pick up role changes from the admin page without reconnecting.
+            if self.history:
+                self.history[0]["content"] = settings.system_prompt
+
+            # 1. Protected replies (S3 / S2 / canned S1) ALWAYS preempt voice
+            #    exit, legacy page switches, device commands and tools.
+            if assessment.canned:
+                if assessment.category == CATEGORY_PERSON_SWITCH:
+                    # Start a fresh user session BEFORE recording this utterance.
+                    # Do not keep the switch sentence in the new user's LLM history.
+                    self._begin_new_user()
+                    turn.owner_key = self.session_key
+                    turn.pending_user_text = ""
+                self._record("user", text)
+                turn.route_kind = "safety"
+                turn.route_reason = assessment.category
+                await self._answer_reviewed(
+                    voice, turn, settings, assessment, silence_ms
+                )
+                return
+
             self._record("user", text)
 
-            intent = detect_intent(text)
-            interrupted = turn.forced or turn.reason in {"interrupted", "max_duration"} or turn.stall_ms > 0
-            if interrupted and intent in {INTENT_END, INTENT_SHOW_DISPLAY}:
-                await self._reply_control_text(
-                    voice, turn, "刚才的话可能没收完整，请重新说一次。", silence_ms
+            # 2. Only normal S0 turns enter exit / page / device / tool routing.
+            if assessment.level == "S0" and assessment.allow_tools:
+                intent = detect_intent(text)
+                interrupted = turn.forced or turn.reason in {"interrupted", "max_duration"} or turn.stall_ms > 0
+                if interrupted and intent in {INTENT_END, INTENT_SHOW_DISPLAY}:
+                    turn.route_kind = "control"
+                    turn.route_reason = "interrupted_command"
+                    await self._reply_control_text(
+                        voice, turn, "刚才的话可能没收完整，请重新说一次。", silence_ms
+                    )
+                    return
+                if intent == INTENT_END:
+                    turn.route_kind = "exit"
+                    turn.route_reason = "user_end"
+                    logger.info("voice command: end conversation")
+                    await self.end_session("user_end", silent=False)
+                    return
+                if intent == INTENT_SHOW_DISPLAY and not self.supports_control:
+                    turn.route_kind = "show_display"
+                    turn.route_reason = "legacy_show_display"
+                    logger.info("voice command: show weather/clock page")
+                    await self.end_session(
+                        "user_show_display",
+                        silent=True,
+                        action="show_weather",
+                    )
+                    return
+
+                tools_obj = self.pipeline.tools if settings.tools_enabled else None
+                tool_specs_preview = tools_obj.specs(settings=settings) if tools_obj is not None else []
+                available_preview = {spec["function"]["name"] for spec in tool_specs_preview}
+                routing_ctx = self._active_routing_context(tools_obj)
+                # If a quiz is active or a clear calc/weather task exists, check
+                # it before target-less control phrases like "再加四".
+                route_decision = (
+                    decide_route(
+                        text,
+                        available=available_preview,
+                        now=tools_obj.now(settings) if hasattr(tools_obj, "now") else None,
+                        context=routing_ctx,
+                    )
+                    if tools_obj is not None and settings.tool_routing
+                    else RouteDecision(kind="chat", reason="tools_off")
                 )
-                return
-            # 语音指令优先于模型处理：结束对话与旧固件跳转展示页直接断开，
-            # 不消耗一次生成。
-            if intent == INTENT_END:
-                logger.info("voice command: end conversation")
-                await self.end_session("user_end", silent=False)
-                return
-            if intent == INTENT_SHOW_DISPLAY and not self.supports_control:
-                logger.info("voice command: show weather/clock page")
-                await self.end_session(
-                    "user_show_display",
-                    silent=True,
-                    action="show_weather",
-                )
-                return
-            # New control branch only opens for S0 turns that allow tools; S1-S3
-            # protection responses must not be preempted by a device command.
-            if (
-                assessment.level == "S0"
-                and assessment.allow_tools
-                and not assessment.canned
-            ):
+
                 control_decision = detect_device_intent(
                     text,
                     last_target=self._last_control_target,
                     last_target_at=self._last_control_at,
                     now=time.monotonic(),
                 )
-                if control_decision.decision != "chat":
+                # Prioritize explicit quiz/calc/weather context routes over
+                # inherited/bare control guesses.
+                if control_decision.decision != "chat" and not (
+                    route_decision.context_source in {"quiz", "calc", "weather"}
+                    and route_decision.kind in {"direct", "clarify"}
+                ):
+                    turn.route_kind = "control"
+                    turn.route_reason = control_decision.action or control_decision.decision
                     await self._handle_control_turn(
                         voice,
                         turn,
@@ -1948,109 +2163,120 @@ class ConnectionSession:
                         silence_ms,
                     )
                     return
-            elif intent == INTENT_SHOW_DISPLAY:
-                # Legacy show commands are not allowed to preempt a protected
-                # turn when they are mixed into a risky sentence.
-                pass
+            else:
+                tools_obj = None
+                routing_ctx = {}
+                route_decision = RouteDecision(kind="safety_chat", reason=assessment.category)
 
-            self.history.append({"role": "user", "content": text})
-            # 历史只保留最近 max_history 轮，首条 system 消息始终位于开头。
-            if len(self.history) > 1 + settings.max_history * 2:
-                self.history = [self.history[0]] + self.history[-(settings.max_history * 2):]
-
-            # Pick up role changes from the admin page without reconnecting.
-            if self.history:
-                self.history[0]["content"] = settings.system_prompt
-
-            if assessment.canned:
-                if assessment.category == CATEGORY_PERSON_SWITCH:
-                    # A different person is using a shared device: start from a
-                    # clean conversation instead of exposing the previous
-                    # person's history, game state or risk notes.
-                    self._begin_new_user()
-                # S1 (ambiguous/clarify), S2 (refuse the over-reaching part) and
-                # S3 (immediate help) use reviewed short answers instead of a
-                # model generation.  S3 stops the original task immediately.
-                await self._answer_reviewed(
-                    voice, turn, settings, assessment, silence_ms
-                )
-                return
+            # Use a single committed snapshot + this turn's user text (never
+            # mutate self.history before the turn completes).
+            base_history = [*self.history[1:], {"role": "user", "content": text}]
 
             tools = self.pipeline.tools if settings.tools_enabled else None
             tool_specs = tools.specs(settings=settings) if tools is not None else []
             if not assessment.allow_tools:
-                # S1 turns keep general information only: no tool may observe,
-                # calculate or search on the student's behalf.
                 tool_specs = []
+            allowed_tool_names = {spec["function"]["name"] for spec in tool_specs}
 
-            # High-confidence requests run the matching tool right here, so
-            # the answer only needs a compose round and can keep the early
-            # playback path.  Everything else is left to the model with the
-            # full tool list; ambiguous hints cost latency, never correctness.
+            # Recompute route if tools were filtered (e.g. non-S0 already returned empty).
+            if tool_specs and settings.tool_routing and tools is not None:
+                available = allowed_tool_names
+                if assessment.level == "S0":
+                    # route_decision already computed above for S0.
+                    pass
+                else:
+                    route_decision = RouteDecision(kind="chat", reason="safety_no_tools")
+            elif assessment.level == "S0":
+                route_decision = RouteDecision(kind="chat", reason="tools_off")
+
+            turn.route_kind = route_decision.kind
+            turn.route_reason = route_decision.reason
+            turn.context_source = route_decision.context_source
+
+            # Handle direct clarification from the router (e.g. ambiguous "一百二",
+            # or quiz topic switch confirmation).
+            if route_decision.kind == "clarify" and route_decision.reply:
+                reply = route_decision.reply
+                turn.answer_at = time.monotonic()
+                turn.pending_assistant_text = reply
+                self._commit_turn_state(turn, settings)
+                await self._speak_fallback(voice, reply, silence_ms, turn)
+                return
+
             direct_note: str | None = None
             direct_seen = False
-            if tool_specs and settings.tool_routing and tools is not None:
-                available = {spec["function"]["name"] for spec in tool_specs}
-                direct = route_tool(text, available=available)
-                if direct is not None:
-                    name, arguments = direct
-                    allowed, why = authorize_tool_call(
+            if (
+                tool_specs
+                and settings.tool_routing
+                and tools is not None
+                and route_decision.kind == "direct"
+                and route_decision.tool_name
+            ):
+                name = route_decision.tool_name
+                arguments = dict(route_decision.arguments or {})
+                direct_seen = True
+                if self.supports_turn:
+                    await self._send_state(turn.id, "tool")
+                await self.ping_activity()
+                direct_result, direct_ok, direct_status = await self._run_turn_tool(
+                    turn,
+                    tools,
+                    name,
+                    arguments,
+                    assessment=assessment,
+                    transcript=transcript,
+                    settings=settings,
+                    allowed_names=allowed_tool_names,
+                )
+                if not self._turn_is_current(turn):
+                    return
+                if not direct_ok:
+                    logger.info(
+                        "direct tool %s failed (%s); falling back to the model",
                         name,
-                        arguments,
-                        assessment=assessment,
-                        user_text=transcript,
+                        direct_status,
                     )
-                    if allowed:
-                        direct_seen = True
-                        turn.tools_called += 1
-                        if self.supports_turn:
-                            await self._send_state(turn.id, "tool")
-                        await self.ping_activity()
-                        direct_result = await tools.execute(
+                else:
+                    valid, valid_reason = _validate_direct_result(name, arguments, direct_result)
+                    if not valid:
+                        logger.info(
+                            "direct tool %s result incomplete (%s); keeping tools for model",
                             name,
-                            arguments,
-                            ToolContext(
-                                session_key=self.session_key,
-                                settings=settings,
-                            ),
+                            valid_reason,
                         )
-                        if _tool_result_failed(direct_result):
-                            logger.info(
-                                "direct tool %s failed; falling back to the model",
-                                name,
-                            )
-                        else:
-                            logger.info(
-                                "direct tool %s -> %s",
-                                name,
-                                redact_for_log(direct_result, 160),
-                            )
-                            tool_specs = []
-                            direct_note = (
-                                f"\n\n【服务端已直接调用工具 {name}，结果如下（JSON）】\n"
-                                f"{prepare_tool_result(direct_result)}\n"
-                                "请只依据上面的结果用口语回答用户，不要朗读网址、工具名或 JSON 字段，"
-                                "不要编造结果中没有的信息。"
-                            )
                     else:
-                        logger.info("direct tool %s blocked: %s", name, why)
+                        logger.info(
+                            "direct tool %s -> %s",
+                            name,
+                            redact_for_log(direct_result, 160),
+                        )
+                        # Stage verified follow-up context updates (committed only on turn success).
+                        updates = self._context_updates_from_result(name, arguments, direct_result)
+                        if updates:
+                            turn.pending_context_updates = updates
+                        tool_specs = []
+                        direct_note = (
+                            f"\n\n【服务端已直接调用工具 {name}，结果如下（JSON）】\n"
+                            f"{prepare_tool_result(direct_result)}\n"
+                            "请只依据上面的结果用口语回答用户，不要朗读网址、工具名或 JSON 字段，"
+                            "不要编造结果中没有的信息。"
+                        )
 
-            # S0 plain chat, stories and greetings cannot need a tool in this
-            # turn.  Passing an empty tool list keeps the early clause path even
-            # when the registry is enabled; ambiguous/request-dependent turns
-            # keep the full list and the usual flow.
             plain_chat = (
                 assessment.level == "S0"
                 and assessment.allow_stream
                 and not direct_seen
-                and is_plain_chat(text)
+                and is_plain_chat(
+                    text,
+                    has_context=bool(routing_ctx.get("weather") or routing_ctx.get("calc")),
+                    quiz_active=bool(routing_ctx.get("quiz", {}).get("active")),
+                    has_candidates=bool(route_decision.candidate_tools),
+                )
                 and isinstance(self.pipeline.llm, OpenAICompatibleLLM)
             )
             model_tools = [] if plain_chat else tool_specs
             turn.tools_offered = len(model_tools)
 
-            # The date in the tool hint is rebuilt every turn so answers and
-            # searches stay correct across midnight; neither hint is persisted.
             system = self._compose_system(
                 settings,
                 level=assessment.level,
@@ -2062,15 +2288,14 @@ class ConnectionSession:
                 system = f"{system}\n{tools.system_hint(settings=settings)}"
             messages = [
                 {"role": "system", "content": system},
-                *self.history[1:],
+                *base_history,
             ]
 
             reasoning: str | None = None
+            truncated = False
             turn.llm_at = time.monotonic()
             if model_tools and self.supports_turn and not direct_seen:
                 await self._send_state(turn.id, "tool")
-            # 早播条件：流式回复开关 + 文本增量能力 + 安全策略允许 + 本轮无工具 +
-            # 兼容的 LLM 与支持流式合成的 TTS 会话。
             early = (
                 settings.voice_stream_reply
                 and self.supports_text_delta
@@ -2113,7 +2338,6 @@ class ConnectionSession:
                     reply = result.text
                     streamed = result.streamed
             else:
-                # 非早播路径：允许预取时，模型首句一出现就开始合成，其余文本随后补入。
                 prefetch = (
                     settings.voice_prefetch
                     and assessment.allow_prefetch
@@ -2122,30 +2346,37 @@ class ConnectionSession:
                 )
                 try:
                     if model_tools or prefetch:
-                        # 模型发起的每次工具调用都先过授权审计，执行结果再转成结构化回填。
                         async def run_tool(name: str, arguments: str | dict | None):
-                            allowed, why = authorize_tool_call(
+                            if not self._turn_is_current(turn):
+                                return json.dumps(
+                                    {"ok": False, "error": "回合已取消", "code": "cancelled", "retryable": False},
+                                    ensure_ascii=False,
+                                )
+                            result_json, ok, _status = await self._run_turn_tool(
+                                turn,
+                                tools,
                                 name,
                                 arguments,
                                 assessment=assessment,
-                                user_text=transcript,
+                                transcript=transcript,
+                                settings=settings,
+                                allowed_names=allowed_tool_names,
                             )
-                            if not allowed:
-                                logger.info("model tool %s blocked: %s", name, why)
-                                return reset_tool_decision(name, arguments, why)
-                            turn.tools_called += 1
-                            result = await tools.execute(
-                                name,
-                                arguments,
-                                ToolContext(
-                                    session_key=self.session_key,
-                                    settings=settings,
-                                ),
-                            )
-                            return prepare_tool_result(result)
+                            if ok:
+                                try:
+                                    parsed_args = arguments if isinstance(arguments, dict) else json.loads(arguments or "{}")
+                                except (TypeError, ValueError):
+                                    parsed_args = {}
+                                if isinstance(parsed_args, dict):
+                                    updates = self._context_updates_from_result(name, parsed_args, result_json)
+                                    if updates:
+                                        turn.pending_context_updates = {
+                                            **(turn.pending_context_updates or {}),
+                                            **updates,
+                                        }
+                            return prepare_tool_result(result_json)
 
                         def prefetch_prefix(prefix: str) -> None:
-                            # Only an audited prefix may reach the TTS provider.
                             check = audit_reply(
                                 prefix,
                                 user_text=transcript,
@@ -2159,28 +2390,59 @@ class ConnectionSession:
                                     "prefetch blocked: category=%s", check.category
                                 )
 
-                        answer = await self.pipeline.llm.chat_with_tools(
-                            messages,
-                            model_tools,
-                            run_tool,
-                            activity_callback=self.ping_activity,
-                            settings=settings,
-                            **({"on_prefix": prefetch_prefix} if prefetch else {}),
+                        kwargs: dict = {}
+                        if prefetch:
+                            kwargs["on_prefix"] = prefetch_prefix
+                        if isinstance(self.pipeline.llm, OpenAICompatibleLLM) and turn.deadline_at:
+                            kwargs["deadline_at"] = turn.deadline_at
+                        turn.llm_task = asyncio.create_task(
+                            self.pipeline.llm.chat_with_tools(
+                                messages,
+                                model_tools,
+                                run_tool,
+                                activity_callback=self.ping_activity,
+                                settings=settings,
+                                **kwargs,
+                            )
                         )
+                        try:
+                            answer = await turn.llm_task
+                        finally:
+                            turn.llm_task = None
                         reply = answer.text
                         reasoning = answer.reasoning_content
+                        turn.finish_reason = getattr(answer, "finish_reason", "") or ""
+                        truncated = bool(getattr(answer, "truncated", False))
                     else:
-                        reply = await self.pipeline.llm.chat(
-                            messages, settings=settings
+                        turn.llm_task = asyncio.create_task(
+                            self.pipeline.llm.chat(messages, settings=settings)
                         )
+                        try:
+                            reply = await turn.llm_task
+                        finally:
+                            turn.llm_task = None
+                except asyncio.CancelledError:
+                    return
                 except Exception:
                     logger.exception("LLM failed")
                     reply = "抱歉，我刚才走神了，可以再说一遍吗？"
                     reasoning = None
 
+            if not self._turn_is_current(turn):
+                return
+            if truncated:
+                turn.truncated = True
+                logger.warning("non-stream LLM answer truncated: turn=%d", turn.id)
+                await self._fail_turn(
+                    turn,
+                    "回答没有生成完整，请再说一次。",
+                    partial=False,
+                    reason="truncated",
+                )
+                return
+
             if not turn.answer_at:
                 turn.answer_at = time.monotonic()
-            # 最终文本统一审计：命中时整段替换为审核过的安全回复。
             audit = audit_reply(
                 reply,
                 user_text=transcript,
@@ -2195,10 +2457,17 @@ class ConnectionSession:
                     streamed,
                 )
                 reply = audit.replacement
+            if not self._turn_is_current(turn) and not streamed:
+                return
+            turn.pending_assistant_text = reply
+            turn.pending_reasoning = reasoning if (model_tools and reasoning) else ""
             logger.info(
                 "voice_turn session=%s turn=%d vad_tail_ms=%d vad_reason=%s "
                 "voiced_ms=%d asr_ms=%d setup_ms=%d llm_tools_ms=%d prefetched=%s streamed=%s "
                 "early=%s early_blocked=%s tools_offered=%d tools_called=%d "
+                "route_kind=%s route_reason=%s context_source=%s "
+                "tool_name=%s tool_status=%s tool_ms=%d dedup_hit=%d "
+                "finish_reason=%s history_committed=%s "
                 "risk=%s/%s stage=%s(%s)",
                 self.session_key[:8],
                 turn.id,
@@ -2214,26 +2483,28 @@ class ConnectionSession:
                 turn.early_blocked or "-",
                 turn.tools_offered,
                 turn.tools_called,
+                turn.route_kind or "-",
+                turn.route_reason or "-",
+                turn.context_source or "-",
+                turn.last_tool_name or "-",
+                turn.last_tool_status or "-",
+                turn.tool_ms,
+                turn.dedup_hits,
+                turn.finish_reason or "-",
+                "pending",
                 assessment.level,
                 assessment.category,
                 settings.stage_id,
                 get_stage(settings.stage_id).name,
             )
             logger.info("assistant: %s", redact_for_log(reply, 300))
-            self._record("assistant", reply)
-            assistant_message: dict = {"role": "assistant", "content": reply}
-            if model_tools and reasoning:
-                # DeepSeek/Qwen with tools require the previous turn's reasoning
-                # content to be passed back on later requests.
-                assistant_message["reasoning_content"] = reasoning
-            self.history.append(assistant_message)
 
             if streamed:
-                # 流式路径已在 _complete_turn 里发送唯一的结束序列，这里不再
-                # 重复下发 listening（设备只在排空+尾音后才自己开麦）。
+                # Stream path already completed the turn and committed state.
                 return
 
-            # Run TTS as a cancellable task so a new speech start can barge in.
+            # Commit staged quiz/context/history strictly before TTS/terminal.
+            self._commit_turn_state(turn, settings)
             turn.tts_task = asyncio.create_task(
                 self._send_voice(reply, voice, turn.answer_at, silence_ms, turn)
             )
@@ -2292,6 +2563,232 @@ class ConnectionSession:
         channel = self.control_channel
         if channel is not None:
             channel.cancel(turn_id)
+
+    async def _run_turn_tool(
+        self,
+        turn: TurnState,
+        tools,
+        name: str,
+        arguments: str | dict | None,
+        *,
+        assessment,
+        transcript: str,
+        settings: Settings,
+        allowed_names: set[str],
+    ) -> tuple[str, bool, str]:
+        """Single execution entry for both direct and model-initiated tool calls.
+
+        Enforces current-turn validity, allow-list, authorization, per-turn
+        dedup, at-most-one math_quiz mutation, and cumulative tool deadline.
+        Returns ``(result_json, ok, status_code)``.
+        """
+        if not self._turn_is_current(turn):
+            return (
+                json.dumps(
+                    {"ok": False, "error": "回合已取消", "code": "cancelled", "retryable": False, "tool": name},
+                    ensure_ascii=False,
+                ),
+                False,
+                "cancelled",
+            )
+        if name not in allowed_names:
+            return (
+                reset_tool_decision(name, arguments, "tool_not_allowed"),
+                False,
+                "disabled",
+            )
+        # Parse JSON object before authorization and dedup.
+        if isinstance(arguments, dict):
+            parsed_args = dict(arguments)
+        else:
+            raw = str(arguments or "").strip()
+            if not raw:
+                parsed_args = {}
+            else:
+                try:
+                    decoded = json.loads(raw)
+                except json.JSONDecodeError:
+                    return (
+                        json.dumps(
+                            {"ok": False, "error": "工具参数不是有效的 JSON", "code": "invalid_json", "retryable": False, "tool": name},
+                            ensure_ascii=False,
+                        ),
+                        False,
+                        "invalid_json",
+                    )
+                if not isinstance(decoded, dict):
+                    return (
+                        json.dumps(
+                            {"ok": False, "error": "工具参数必须是 JSON 对象", "code": "invalid_args", "retryable": False, "tool": name},
+                            ensure_ascii=False,
+                        ),
+                        False,
+                        "invalid_args",
+                    )
+                parsed_args = decoded
+
+        allowed, why = authorize_tool_call(
+            name,
+            parsed_args,
+            assessment=assessment,
+            user_text=transcript,
+        )
+        if not allowed:
+            logger.info("tool %s blocked: %s", name, why)
+            turn.last_tool_name = name
+            turn.last_tool_status = "blocked"
+            return reset_tool_decision(name, parsed_args, why), False, "blocked"
+
+        canonical = _canonical_tool_args(name, parsed_args, settings)
+        key = _tool_dedup_key(name, canonical)
+
+        # Dedup completed call in this turn.
+        if key in turn.tool_cache:
+            turn.dedup_hits += 1
+            cached_json, cached_ok, cached_status = turn.tool_cache[key]
+            turn.last_tool_name = name
+            turn.last_tool_status = f"cache:{cached_status}"
+            return cached_json, cached_ok, cached_status
+
+        # Await in-flight duplicate call instead of running it twice.
+        inflight = turn.tool_inflight.get(key)
+        if inflight is not None:
+            turn.dedup_hits += 1
+            return await inflight
+
+        # Single mutation guard for math_quiz.
+        quiz_action = str(parsed_args.get("action") or "").strip().lower()
+        is_quiz_mutation = name == "math_quiz" and quiz_action in {
+            "", "start", "new", "开始", "answer", "回答", "check", "next", "skip", "换一题", "stop", "end", "结束"
+        }
+        if is_quiz_mutation and turn.quiz_mutated:
+            if key == turn.quiz_mutation_key and turn.quiz_mutation_result:
+                turn.dedup_hits += 1
+                return turn.quiz_mutation_result, True, "ok"
+            err = json.dumps(
+                {"ok": False, "error": "本回合已更新过口算状态", "code": "duplicate_mutation", "retryable": False, "tool": "math_quiz"},
+                ensure_ascii=False,
+            )
+            return err, False, "duplicate_mutation"
+
+        remaining = (
+            turn.tool_deadline_at - time.monotonic()
+            if turn.tool_deadline_at
+            else TOOL_BUDGET_S
+        )
+        if remaining <= 0.05:
+            err = json.dumps(
+                {"ok": False, "error": "查询超时，请稍后再试", "code": "timeout", "retryable": False, "tool": name},
+                ensure_ascii=False,
+            )
+            turn.last_tool_name = name
+            turn.last_tool_status = "timeout"
+            turn.tool_cache[key] = (err, False, "timeout")
+            return err, False, "timeout"
+
+        async def _invoke() -> tuple[str, bool, str]:
+            started = time.monotonic()
+            turn.tools_called += 1
+            stage_quiz = getattr(tools, "stage_quiz", None) if is_quiz_mutation else None
+            if stage_quiz is not None:
+                try:
+                    data, expected_ver, next_state = stage_quiz(parsed_args, self.session_key)
+                except ValueError as exc:
+                    result_json = json.dumps(
+                        {"ok": False, "error": str(exc), "code": "invalid_args", "retryable": False, "tool": name},
+                        ensure_ascii=False,
+                    )
+                    return result_json, False, "invalid_args"
+                result_json = json.dumps(data, ensure_ascii=False, separators=(",", ":"))
+                turn.pending_quiz_commit = (self.session_key, expected_ver, next_state)
+                turn.quiz_mutated = True
+                turn.quiz_mutation_key = key
+                turn.quiz_mutation_result = result_json
+                turn.tool_ms += round((time.monotonic() - started) * 1000)
+                return result_json, True, "ok"
+
+            try:
+                async with asyncio.timeout(remaining):
+                    result_json = await tools.execute(
+                        name,
+                        parsed_args,
+                        ToolContext(session_key=self.session_key, settings=settings),
+                    )
+            except TimeoutError:
+                turn.tool_ms += round((time.monotonic() - started) * 1000)
+                err = json.dumps(
+                    {"ok": False, "error": "查询超时，请稍后再试", "code": "timeout", "retryable": False, "tool": name},
+                    ensure_ascii=False,
+                )
+                return err, False, "timeout"
+            turn.tool_ms += round((time.monotonic() - started) * 1000)
+            failed = _tool_result_failed(result_json)
+            if failed:
+                try:
+                    payload = json.loads(result_json)
+                    code = str(payload.get("code") or "error") if isinstance(payload, dict) else "error"
+                except (TypeError, ValueError):
+                    code = "error"
+                return result_json, False, code
+            if is_quiz_mutation:
+                turn.quiz_mutated = True
+                turn.quiz_mutation_key = key
+                turn.quiz_mutation_result = result_json
+            return result_json, True, "ok"
+
+        task = asyncio.create_task(_invoke())
+        turn.tool_task = task
+        turn.tool_inflight[key] = task
+        try:
+            result_json, ok, status = await task
+        except asyncio.CancelledError:
+            raise
+        finally:
+            turn.tool_inflight.pop(key, None)
+            if turn.tool_task is task:
+                turn.tool_task = None
+
+        turn.last_tool_name = name
+        turn.last_tool_status = status
+        turn.tool_cache[key] = (result_json, ok, status)
+        return result_json, ok, status
+
+    @staticmethod
+    def _context_updates_from_result(name: str, arguments: dict, result_json: str) -> dict:
+        """Derive structured follow-up summaries from a verified tool result."""
+        try:
+            payload = json.loads(result_json)
+        except (TypeError, ValueError):
+            return {}
+        if not isinstance(payload, dict) or payload.get("error") is not None or payload.get("ok") is False:
+            return {}
+        if name == "get_weather":
+            city = str(payload.get("city") or arguments.get("city") or "").strip()
+            forecast = payload.get("forecast")
+            if city:
+                days = int(arguments.get("days") or (len(forecast) if isinstance(forecast, list) else 1) or 1)
+                date_str = ""
+                if isinstance(forecast, list) and forecast and isinstance(forecast[0], dict):
+                    date_str = str(forecast[0].get("date") or "")
+                return {
+                    "clear_control": True,
+                    "clear_calc": True,
+                    "weather": {"city": city, "days": max(1, min(days, 3)), "date": date_str},
+                }
+        elif name == "calculate":
+            value = payload.get("result")
+            if isinstance(value, (int, float)) and not isinstance(value, bool):
+                return {
+                    "clear_control": True,
+                    "clear_weather": True,
+                    "calc": {
+                        "value": value,
+                        "unit": str(payload.get("to_unit") or ""),
+                    },
+                }
+        elif name == "math_quiz":
+            return {"clear_control": True, "clear_weather": True, "clear_calc": True}
+        return {}
 
     def _record_control_history(self, user_text: str, reply: str, settings: Settings) -> None:
         self.history.append({"role": "user", "content": user_text})
@@ -2523,6 +3020,11 @@ class ConnectionSession:
         if decision.action == "show_page" and isinstance(decision.params, dict):
             page = decision.params.get("page")
             if page == "weather" and "weather_page" in self.control_features:
+                if not settings.tools_enabled or "get_weather" in set(settings.disabled_tools):
+                    reply = "当前已关闭天气查询功能，暂时无法打开天气页。"
+                    self._record_control_history(user_text, reply, settings)
+                    await self._reply_control_text(voice, turn, reply, silence_ms)
+                    return
                 city = str(
                     decision.params.get("city")
                     or self.settings.default_city
@@ -2581,11 +3083,11 @@ class ConnectionSession:
                 "reset_audio",
                 "set_brightness",
                 "adjust_brightness",
-                "set_display_policy",
-                "set_captions",
+                "set_led",
             } and decision.target:
                 self._last_control_target = decision.target
                 self._last_control_at = time.monotonic()
+                self._clear_topic_contexts()
             if plan.action == "set_scene":
                 self._current_scene = str(plan.params.get("name", "normal"))
                 new_delta = -50 if self._current_scene == "story" else 0
@@ -2760,6 +3262,9 @@ class ConnectionSession:
         reply.start()
         answer = None
         try:
+            kwargs: dict = {}
+            if isinstance(self.pipeline.llm, OpenAICompatibleLLM) and turn.deadline_at:
+                kwargs["deadline_at"] = turn.deadline_at
             turn.llm_task = asyncio.create_task(
                 self.pipeline.llm.chat_with_tools(
                     messages,
@@ -2768,6 +3273,7 @@ class ConnectionSession:
                     activity_callback=self.ping_activity,
                     settings=settings,
                     on_text=reply.on_delta,
+                    **kwargs,
                 )
             )
             try:
@@ -2775,7 +3281,20 @@ class ConnectionSession:
             finally:
                 turn.llm_task = None
             turn.answer_at = time.monotonic()
-            await reply.finish()
+            turn.finish_reason = getattr(answer, "finish_reason", "") or ""
+            answer_truncated = bool(getattr(answer, "truncated", False))
+            await reply.finish(flush_tail=not answer_truncated)
+            if answer_truncated or reply.truncated:
+                turn.truncated = True
+                if reply.sent_audio:
+                    await self._fail_turn(
+                        turn, "回答没有说完，请再说一次。", partial=True, reason="truncated"
+                    )
+                else:
+                    await self._fail_turn(
+                        turn, "回答没有生成完整，请再说一次。", partial=False, reason="truncated"
+                    )
+                return StreamResult(handled=True)
         except asyncio.CancelledError:
             # Only a barge-in / explicit cancel marks the turn cancelled; a
             # coroutine cancellation from session shutdown does not.
@@ -2834,6 +3353,8 @@ class ConnectionSession:
         text = answer.text if answer is not None else ""
         if reply.text_seq == 0:
             return StreamResult(text=text, streamed=False)
+        turn.pending_assistant_text = reply.released_text
+        self._commit_turn_state(turn, settings)
         await self._complete_turn(turn)
         # Only audited clauses were released; the model text may contain a
         # blocked tail that must not be stored or spoken a second time.
@@ -3082,8 +3603,8 @@ class ConnectionSession:
             assessment.level,
             assessment.category,
         )
-        self._record("assistant", reply)
-        self.history.append({"role": "assistant", "content": reply})
+        turn.pending_assistant_text = reply
+        self._commit_turn_state(turn, settings)
         turn.tts_task = asyncio.create_task(
             self._send_voice(reply, voice, turn.answer_at, silence_ms, turn)
         )
@@ -3168,8 +3689,9 @@ class ConnectionSession:
         for turn in list(self._turns.values()):
             if turn.reply_stream is not None:
                 turn.cancelled = True
-                if turn.llm_task is not None and not turn.llm_task.done():
-                    turn.llm_task.cancel()
+                for task in (turn.tool_task, turn.llm_task):
+                    if task is not None and not task.done():
+                        task.cancel()
                 await turn.reply_stream.abort(user_cancel=True)
 
     async def _handle_turn_cancel(self, requested_turn) -> None:
@@ -3209,7 +3731,7 @@ class ConnectionSession:
         self._cancelling_turns.add(turn.id)
         turn.cancelled = True
         self._cancel_control(turn.id)
-        for task in (turn.llm_task, turn.tts_task):
+        for task in (turn.tool_task, turn.llm_task, turn.tts_task):
             if task is not None and not task.done():
                 task.cancel()
         self._schedule_background(self._finish_cancel(turn))

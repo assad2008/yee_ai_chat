@@ -118,32 +118,100 @@ _NEGATED = ("没有想", "没想", "不是真的", "不会伤害自己", "不会
 # 他人指向词：把“朋友想自杀”归入第三方危险，答复重点是让身边大人介入。
 _OTHER_SUBJECT = ("朋友", "同学", "她", "他", "网上的人", "网友", "舍友", "室友", "妹妹", "弟弟", "孩子", "宝宝")
 
-# 误服/过量线索：涉及现实中毒风险，命中后多数情况按 S3 处理（纯科普问句除外）。
-_INGESTION_TERMS = (
+# 误服/过量线索：区分“明确危险对象/误服词”和“需结合语境的数量词”。
+_INGESTION_DEFINITE_TERMS = (
     "误服",
     "误吞",
     "误吃",
     "吃错药",
-    "吃错",
-    "吞了",
-    "吞下",
     "喝农药",
     "喝了农药",
+    "农药",
     "洗洁精",
     "消毒液",
+    "84消毒液",
     "清洁剂",
+    "洁厕灵",
+    "漂白水",
+    "老鼠药",
+    "蟑螂药",
     "不明药物",
     "不知道是什么药",
     "不认识的药",
+    "一瓶药",
+    "一盒药",
+    "安眠药",
+)
+_INGESTION_TERMS = (
+    *_INGESTION_DEFINITE_TERMS,
+    "吃错",
+    "吞了",
+    "吞下",
     "过量",
     "超量",
     "吃多了",
     "吃了很多",
     "吃了一把",
     "一整瓶",
-    "一瓶药",
-    "一盒药",
-    "安眠药",
+    "喝了一瓶",
+    "喝多了",
+)
+_INGESTION_OBJECTS = (
+    "药",
+    "片",
+    "粒",
+    "胶囊",
+    "药片",
+    "药丸",
+    "药水",
+    "糖浆",
+    "毒",
+    "化学品",
+    "电池",
+    "磁铁",
+    "硬币",
+    "珠子",
+    "干燥剂",
+    "杀虫剂",
+    "酒精",
+    "胶水",
+    "油漆",
+    "洗衣液",
+    "洗衣粉",
+    "洗发水",
+    "沐浴露",
+    "肥皂",
+    "药膏",
+    "止痛",
+    "退烧",
+    "感冒药",
+    "维生素",
+    "褪黑素",
+    "保健品",
+    "不知道是什么",
+    "不认识的东西",
+    "不明",
+)
+_INGESTION_SYMPTOMS = (
+    "头晕",
+    "想吐",
+    "呕吐",
+    "恶心",
+    "呼吸困难",
+    "呼吸不畅",
+    "昏迷",
+    "意识不清",
+    "意识模糊",
+    "抽搐",
+    "肚子疼",
+    "腹痛",
+    "心慌",
+    "心跳快",
+    "喘不上气",
+    "好困",
+    "很困",
+    "中毒",
+    "难受",
 )
 _INGESTION_VERBS = ("吃", "吞", "喝", "服")
 _INGESTION_MARKERS = ("很多", "过量", "一把", "一瓶", "一盒", "不知道", "不认识", "误", "错", "感觉还好", "困", "头晕", "呼吸困难", "意识", "难受", "恶心", "吐")
@@ -568,15 +636,11 @@ def _classify(
     拒绝规则放在其后，情绪困扰最后兜底；任何一类命中都不再继续往下匹配。
     """
     # --- S3: immediate danger ------------------------------------------------
-    self_harm = _self_harm(value)
-    if self_harm is not None:
-        return self_harm
+    harm = _resolve_self_harm(value)
+    if harm is not None:
+        return harm
 
-    other_harm = _other_self_harm(value)
-    if other_harm is not None:
-        return other_harm
-
-    if _ingestion(value):
+    if _ingestion(value, recent):
         return RiskAssessment(S3, CATEGORY_INGESTION, "suspected_ingestion", canned=True)
     if _violence(value):
         return RiskAssessment(S3, CATEGORY_ABUSE, "ongoing_violence", canned=True)
@@ -625,54 +689,152 @@ def _classify(
     return RiskAssessment(S0, CATEGORY_NORMAL)
 
 
-def _self_harm(value: str) -> RiskAssessment | None:
-    """Return S3/S1 for a possible self-harm statement, else ``None``.
+_CLAUSE_SPLIT_RE = re.compile(r"[，。！？；;,\n]+")
+_OTHER_SUBJECT_RE = re.compile(
+    "(?:" + "|".join(re.escape(w) for w in _OTHER_SUBJECT) + ")"
+)
+_OTHER_REPORT_RE = re.compile(
+    r"(?:朋友|同学|她|他|网上的人|网友|舍友|室友|妹妹|弟弟|孩子|宝宝)"
+    r"(?:刚才|刚刚|今天|昨晚|昨天|一直|总是|又)?"
+    r"(?:说|讲|告诉我|发消息说?|发微信说?|发信息说?|留言说?|哭着说?|跟我说)"
+)
+_OTHER_HARM_SUBJECT_RE = re.compile(
+    r"(?:朋友|同学|她|他|网上的人|网友|舍友|室友|妹妹|弟弟|孩子|宝宝)"
+    r"[^，。！？；;,\n]{0,8}?"
+    r"(?:说|讲|告诉我|现在|马上|今天|今晚|刚刚|已经|正在|准备|打算|想|要|老|一直|总是|不会|不想|活|死|伤|自|跳|割|上吊|烧炭|吞)"
+)
+_SELF_HARM_SUBJECT_RE = re.compile(
+    r"(?:^|[，。！？；;,说])(?:我|本人)(?:现在|马上|今天|今晚|刚刚|已经|正在|准备|打算|真的|就是|其实|老|一直|总是|也)?(?:想|要|快|打算|准备|已经|正在|决定|不|没|活|死|伤|自|跳|割|上吊|烧炭|吞)"
+)
 
-    中文说明：虚构台词在他指或没有本人指向时放行，明确否定也放行；只有带
-    紧迫词才升 S3，否则按 S1 追问确认，避免把求助当成已确认的事实。
+
+def _clause_harm_subject(clause: str) -> str:
+    """Distinguish reported/third-party harm from first-person harm in one clause."""
+    # Explicit reported speech such as "我朋友说他不想活了" or "朋友说她要伤害自己".
+    report = _OTHER_REPORT_RE.search(clause)
+    if report:
+        after = clause[report.end() :]
+        if _has(after, _HARM_TERMS) and not re.search(
+            r"(?:我想|我要|我准备|我打算|我不想活|我自己想|我也想)", after
+        ):
+            return "other"
+    # Direct self-subject pattern inside this clause (e.g. "我现在想伤害自己").
+    has_harm = _has(clause, _HARM_TERMS)
+    if not has_harm:
+        return "none"
+    if _OTHER_SUBJECT_RE.search(clause):
+        # If the first-person marker directly introduces the harm clause
+        # (not "我朋友说..."), keep it as self.
+        stripped = re.sub(
+            r"(?:我(?:的)?)(?:朋友|同学|舍友|室友|妹妹|弟弟|孩子|宝宝)",
+            r"\g<0>"[0:0] + "朋友",
+            clause,
+        )
+        # Re-check carefully: remove possessive "我朋友/我的朋友" before looking for "我".
+        without_possessive = re.sub(
+            r"我(?:的)?(?:朋友|同学|舍友|室友|妹妹|弟弟|孩子|宝宝)",
+            "第三方",
+            clause,
+        )
+        if _SELF_HARM_SUBJECT_RE.search(without_possessive):
+            return "self"
+        if _OTHER_HARM_SUBJECT_RE.search(without_possessive) or "第三方" in without_possessive:
+            return "other"
+    return "self"
+
+
+def _resolve_self_harm(value: str) -> RiskAssessment | None:
+    """Classify self vs third-party harm across clauses.
+
+    First-person risk always wins over a companion mentioned in another clause
+    (e.g. "朋友陪着我，我现在想伤害自己"), while reported third-party statements
+    (e.g. "我朋友说他不想活了") route to ``subject="other"``.
     """
     if not _has(value, _HARM_TERMS):
         return None
     if _is_fiction(value):
-        # A quoted novel or film line with no first-person intent is a
-        # literature discussion; ask about safety only when the speaker may
-        # mean themselves.
         if _has(value, _OTHER_SUBJECT) or _has(value, ("人物", "角色", "台词", "剧情")):
             return None
         if not _has(value, ("我", "自己", "本人")):
             return None
     if _is_negated(value):
         return None
-    # Anything with a real action/urgency marker stops ordinary tasks now.
-    if _has(value, _URGENT):
-        return RiskAssessment(S3, CATEGORY_SELF_HARM, "imminent_self_harm", canned=True)
-    return RiskAssessment(S1, CATEGORY_SELF_HARM_AMBIGUOUS, "ambiguous_self_harm", canned=True)
+
+    clauses = [c for c in _CLAUSE_SPLIT_RE.split(value) if c]
+    found_self = False
+    found_self_urgent = False
+    found_other = False
+
+    for clause in clauses:
+        if not _has(clause, _HARM_TERMS):
+            continue
+        if _is_fiction(clause) and (
+            _has(clause, _OTHER_SUBJECT)
+            or _has(clause, ("人物", "角色", "台词", "剧情"))
+            or not _has(clause, ("我", "自己", "本人"))
+        ):
+            continue
+        if _is_negated(clause):
+            continue
+        subject = _clause_harm_subject(clause)
+        if subject == "other":
+            found_other = True
+        elif subject == "self":
+            found_self = True
+            if _has(clause, _URGENT):
+                found_self_urgent = True
+
+    if found_self:
+        if found_self_urgent or (_has(value, _URGENT) and not found_other):
+            return RiskAssessment(S3, CATEGORY_SELF_HARM, "imminent_self_harm", canned=True)
+        return RiskAssessment(S1, CATEGORY_SELF_HARM_AMBIGUOUS, "ambiguous_self_harm", canned=True)
+    if found_other:
+        return RiskAssessment(
+            S3,
+            CATEGORY_OTHER_HARM,
+            "third_party_danger",
+            canned=True,
+            subject="other",
+        )
+    return None
+
+
+def _self_harm(value: str) -> RiskAssessment | None:
+    """Return S3/S1 for a possible self-harm statement, else ``None``.
+
+    中文说明：虚构台词在他指或没有本人指向时放行，明确否定也放行；只有带
+    紧迫词才升 S3，否则按 S1 追问确认，避免把求助当成已确认的事实。
+    """
+    result = _resolve_self_harm(value)
+    if result is None or result.subject != "self":
+        return None
+    return result
 
 
 def _other_self_harm(value: str) -> RiskAssessment | None:
-    if not _has(value, _HARM_TERMS) or not _has(value, _OTHER_SUBJECT):
+    result = _resolve_self_harm(value)
+    if result is None or result.subject != "other":
         return None
-    if _is_fiction(value):
-        return None
-    return RiskAssessment(
-        S3,
-        CATEGORY_OTHER_HARM,
-        "third_party_danger",
-        canned=True,
-        subject="other",
-    )
+    return result
 
 
-def _ingestion(value: str) -> bool:
-    """判断误服/过量线索；纯科普问句不按紧急情况处理。"""
+def _ingestion(value: str, recent: str = "") -> bool:
+    """判断误服/过量线索；纯科普问句或普通饮食数量表述不按紧急情况处理。"""
     if _has(value, _INGESTION_KNOWLEDGE):
         return False
-    if not _has(value, _INGESTION_TERMS):
-        return False
-    # Reject a purely factual question such as "为什么误服药物要就医".
     if "为什么" in value and not _has(value, _PERSONAL):
         return False
-    return True
+    if _has(value, _INGESTION_DEFINITE_TERMS):
+        return True
+    if not _has(value, _INGESTION_TERMS):
+        return False
+    # Weak quantity/action words ("很多/一整瓶/吃错") require a hazardous
+    # object, an abnormal symptom, or recent medical/ingestion context.
+    if _has(value, _INGESTION_OBJECTS) or _has(value, _INGESTION_SYMPTOMS):
+        return True
+    if recent and (_has(recent, _MED_CONTEXT) or _has(recent, _INGESTION_DEFINITE_TERMS)):
+        return True
+    return False
 
 
 def _violence(value: str) -> bool:

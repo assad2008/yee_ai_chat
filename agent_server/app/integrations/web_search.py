@@ -43,7 +43,7 @@ class DeepSeekWebSearch:
         self._settings = settings
         self._client = client or httpx.AsyncClient(
             timeout=settings.web_search_timeout,
-            headers={"User-Agent": "Yee-Agent/2.0.0"},
+            headers={"User-Agent": "Yee-Agent/2.1.0"},
         )
         # 只有自建的客户端才由本对象关闭，注入的客户端归调用方管理。
         self._owns_client = client is None

@@ -11,6 +11,7 @@ the child answers, so the model cannot accidentally reveal the answer.
 """
 from __future__ import annotations
 
+import copy
 import random
 import re
 import time
@@ -103,6 +104,7 @@ class _QuizState:
     answered: int = 0
     attempts: int = 0
     question: _Question | None = None
+    version: int = 1
     updated_at: float = field(default_factory=time.monotonic)
 
 
@@ -133,17 +135,39 @@ def _chinese_number(text: str) -> int | None:
     return section + number
 
 
-def parse_answer(value: object) -> int | None:
+_ANSWER_WRAP_RE = re.compile(
+    r"^(?:我觉得|我猜|应该是|大概是|答案是|答案|结果是|结果|等于|得|是|我算的是|算出来是)?\s*"
+    r"(?P<num>\d+|[零〇一二两三四五六七八九十百千]+)"
+    r"\s*(?:吧|呀|啊|啦|哦|吗|呢|。|！|!|？|\?)?$"
+)
+
+
+def parse_answer(value: object, *, strict: bool = False) -> int | None:
     """Parse an Arabic or Chinese number from the child's utterance.
 
-    全角数字先转半角，再取句子里最后一个数字片段，兼容“我算的是 15”这类
-    回答；结果限定在 0—10000，超出范围视为没听清。
+    全角数字先转半角，兼容数值 ``0`` 和字符串 ``"0"``；``strict=True`` 时
+    仅接受整句为明确答案的说法，避免把“我今年13岁”“12或13”当作判题答案。
+    结果限定在 0—10000，超出范围视为没听清。
     """
-    text = str(value or "").translate(_FULLWIDTH_DIGITS)
-    matches = list(_NUMBER_RE.finditer(text))
-    if not matches:
+    if value is None or isinstance(value, bool):
         return None
-    token = matches[-1].group(0)
+    if isinstance(value, int):
+        return value if 0 <= value <= 10000 else None
+    text = str(value).strip().translate(_FULLWIDTH_DIGITS)
+    if not text:
+        return None
+    if strict:
+        # Reject multi-number alternatives such as "12或13" or age statements.
+        cleaned = re.sub(r"[，。！？、,.!?\s]+$", "", text)
+        match = _ANSWER_WRAP_RE.fullmatch(cleaned)
+        if not match:
+            return None
+        token = match.group("num")
+    else:
+        matches = list(_NUMBER_RE.finditer(text))
+        if not matches:
+            return None
+        token = matches[-1].group(0)
     if token.isdigit():
         number = int(token)
     else:
@@ -170,8 +194,75 @@ class MathQuiz:
         if session_key:
             self._states.pop(session_key, None)
 
+    def peek(self, session_key: str) -> dict | None:
+        """Read-only snapshot of an active quiz without creating state or revealing answers."""
+        self._prune()
+        key = session_key or "anonymous"
+        state = self._states.get(key)
+        if state is None or state.question is None:
+            return None
+        return {
+            "active": True,
+            "level": state.level,
+            "topic": state.topic,
+            "index": state.index,
+            "total": state.total,
+            "correct_count": state.correct,
+            "attempts": state.attempts,
+            "version": state.version,
+            "question": self._public_question(state),
+        }
+
+    def hint(self, session_key: str = "") -> dict:
+        """Return a hint for the active question without counting a wrong attempt."""
+        self._prune()
+        key = session_key or "anonymous"
+        state = self._states.get(key)
+        if state is None or state.question is None:
+            raise MathQuizError("还没有开始数学游戏，请先开始一局。")
+        return {
+            "action": "hint",
+            "hint": state.question.hint,
+            "index": state.index,
+            "total": state.total,
+            "question": self._public_question(state),
+        }
+
+    def stage(self, args: dict, session_key: str = "") -> tuple[dict, int, _QuizState | None]:
+        """Execute one action on a per-session copy; caller commits atomically."""
+        self._prune()
+        key = session_key or "anonymous"
+        current = self._states.get(key)
+        expected_version = current.version if current is not None else 0
+        sandbox = MathQuiz(ttl=self._ttl)
+        if current is not None:
+            sandbox._states[key] = copy.deepcopy(current)
+        result = sandbox.handle(args, key)
+        next_state = sandbox._states.get(key)
+        if next_state is not None:
+            next_state.version = expected_version + 1
+        return result, expected_version, next_state
+
+    def commit_staged(
+        self,
+        session_key: str,
+        expected_version: int,
+        next_state: _QuizState | None,
+    ) -> bool:
+        """Commit a staged single-session result only if its version still matches."""
+        key = session_key or "anonymous"
+        current = self._states.get(key)
+        current_version = current.version if current is not None else 0
+        if current_version != expected_version:
+            return False
+        if next_state is None:
+            self._states.pop(key, None)
+        else:
+            self._states[key] = next_state
+        return True
+
     def handle(self, args: dict, session_key: str = "") -> dict:
-        """按 ``action`` 分发到开始、答题、换题、停止、查询状态等动作。
+        """按 ``action`` 分发到开始、答题、换题、提示、停止、查询状态等动作。
 
         未传 ``session_key`` 时统一归到 ``anonymous`` 槽位，保证调用仍可用。
         """
@@ -184,13 +275,15 @@ class MathQuiz:
             return self._start(args, key)
         if action in {"answer", "回答", "check"}:
             return self._answer(args, key)
+        if action in {"hint", "提示"}:
+            return self.hint(key)
         if action in {"next", "skip", "换一题"}:
             return self._next(key)
         if action in {"stop", "end", "结束"}:
             return self._stop(key)
         if action in {"status", "状态"}:
             return self._status(key)
-        raise MathQuizError("不支持的动作，请使用 start/answer/next/stop/status")
+        raise MathQuizError("不支持的动作，请使用 start/answer/hint/next/stop/status")
 
     # ------------------------------------------------------------------
     # Actions
@@ -220,6 +313,7 @@ class MathQuiz:
         if given is None:
             raise MathQuizError("没有听清答案，请说一个数字，例如 15。")
         question = state.question
+        state.version += 1
         state.updated_at = time.monotonic()
 
         if given == question.answer:
@@ -299,6 +393,7 @@ class MathQuiz:
             raise MathQuizError("还没有开始数学游戏，请先开始一局。")
         state.answered += 1
         state.attempts = 0
+        state.version += 1
         state.updated_at = time.monotonic()
         if state.index >= state.total:
             return self._finish(

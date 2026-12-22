@@ -20,10 +20,14 @@ from app.agent.intent import INTENT_END, detect_intent
         ("声音调大一点", "adjust_volume", {"delta": 10}),
         ("音量调小一点", "adjust_volume", {"delta": -10}),
         ("小声一点", "adjust_volume", {"delta": -10}),
-        ("调高十", "adjust_volume", {"delta": 10}),
-        ("增加百分之十", "adjust_volume", {"delta": 10}),
-        ("加五个点", "adjust_volume", {"delta": 5}),
-        ("降二十", "adjust_volume", {"delta": -20}),
+        ("音量调高十", "adjust_volume", {"delta": 10}),
+        ("音量增加百分之十", "adjust_volume", {"delta": 10}),
+        ("音量加五个点", "adjust_volume", {"delta": 5}),
+        ("音量降二十", "adjust_volume", {"delta": -20}),
+        ("小艾，帮我把音量再加四", "adjust_volume", {"delta": 4}),
+        ("声音减2", "adjust_volume", {"delta": -2}),
+        ("喇叭提高10%", "adjust_volume", {"delta": 10}),
+        ("把屏幕亮度降低十个百分点", "adjust_brightness", {"delta": -10}),
         ("你能把音量调小一点吗", "adjust_volume", {"delta": -10}),
         ("静音", "set_mute", {"enabled": True}),
         ("把声音关掉", "set_mute", {"enabled": True}),
@@ -69,7 +73,7 @@ from app.agent.intent import INTENT_END, detect_intent
         ("打开日历", "show_page", {"page": "calendar"}),
         ("开灯", "set_led", {"mode": "solid"}),
         ("关掉小灯", "set_led", {"mode": "off"}),
-        ("换成蓝色", "set_led", {"color": "blue"}),
+        ("把灯换成蓝色", "set_led", {"color": "blue"}),
         ("把灯调暗", "set_led", {"delta": -10}),
         ("小灯亮度调到百分之三十", "set_led", {"brightness": 30}),
         ("开启呼吸灯", "set_led", {"mode": "breath"}),
@@ -77,7 +81,7 @@ from app.agent.intent import INTENT_END, detect_intent
         ("开启对话指示灯", "set_led", {"mode": "status"}),
         ("打开小夜灯", "set_led", {"mode": "night"}),
         ("我要开始学习了", "set_scene", {"name": "study"}),
-        ("讲个睡前故事", "set_scene", {"name": "story"}),
+        ("开启故事模式", "set_scene", {"name": "story"}),
         ("刚才没有听清，再说一遍", "repeat_last_reply", {}),
         ("退出故事模式", "set_scene", {"name": "normal"}),
     ],
@@ -121,6 +125,20 @@ def test_non_execute_decisions(text: str, decision: str) -> None:
     assert result.decision == decision, (text, result)
     if decision != "chat":
         assert result.reply
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "2+4", "二加四", "2 加 ４ 等于几？", "小艾，帮我算一下二加四是多少",
+        "四十七加十三", "三减二等于多少", "一百减半是多少", "二加四再减一",
+        "加四", "再减二", "今天气温升五度", "小明有两个苹果再加四个有几个",
+    ],
+)
+def test_arithmetic_never_adjusts_device(text: str) -> None:
+    result = detect_device_intent(text, last_target="volume", last_target_at=100, now=101)
+    assert result.decision == "chat"
+    assert not result.action
 
 
 def test_inheritance_only_within_window() -> None:

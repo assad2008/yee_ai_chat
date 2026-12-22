@@ -2,11 +2,13 @@ from __future__ import annotations
 
 import asyncio
 import json
+from unittest.mock import patch
 
 import pytest
 
 from app.core.control_policy import plan_control
 from app.agent.device_intent import IntentDecision, detect_device_intent
+from app.agent.tools import ToolRegistry
 from app.core.devices import DeviceStore
 from app.core.protocol import SERVER_CONTROL_FEATURES, parse_hello
 from app.core.runtime_settings import RuntimeSettingsStore
@@ -195,6 +197,42 @@ def test_pipeline_control_turn_sets_volume_and_continues() -> None:
         assert session.control_revision == 18
         assert session._last_control_target == "volume"
         await session.cancel_tasks()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    ("text", "expression", "expected"),
+    [
+        ("2+4", "2+4", 6),
+        ("小艾，帮我算一下二加四是多少？", "2+4", 6),
+        ("四十七加十三", "47+13", 60),
+        ("６ 加 ８ 等于几？", "6+8", 14),
+        ("一加二再加三", "1+2+3", 6),
+        ("2.5＋4.5", "2.5+4.5", 7),
+        ("八减三得多少", "8-3", 5),
+        ("8-4", "8-4", 4),
+    ],
+)
+def test_pipeline_arithmetic_reaches_calculator_without_control(text, expression, expected) -> None:
+    websocket = FakeWebSocket()
+    session = make_session(websocket, text)
+    tools = ToolRegistry(session.pipeline.settings)
+    session.pipeline.tools = tools
+
+    async def run() -> None:
+        try:
+            with patch.object(session.pipeline.llm, "chat", return_value=str(expected)) as chat:
+                await session.process_utterance(b"\x00\x00" * 16000)
+            assert not any(m["type"] == "agent.command" for m in websocket.texts)
+            chat.assert_awaited_once()
+            system = chat.await_args.args[0][0]["content"]
+            assert "calculate" in system
+            result = next(line for line in system.splitlines() if line.startswith('{"expression"'))
+            assert json.loads(result) == {"expression": expression, "result": expected}
+        finally:
+            await session.cancel_tasks()
+            await tools.aclose()
 
     asyncio.run(run())
 
@@ -624,7 +662,7 @@ def test_pipeline_led_action_reply_and_feature_gate() -> None:
 
 def test_pipeline_story_scene_applies_temporary_speech_rate() -> None:
     websocket = FakeWebSocket()
-    session = make_session(websocket, "讲个睡前故事")
+    session = make_session(websocket, "开启故事模式")
     session.settings.nls_tts_speed = 0
 
     async def hook(message: dict) -> None:

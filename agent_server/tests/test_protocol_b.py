@@ -133,6 +133,10 @@ def test_direct_tool_routing_maps_unambiguous_requests() -> None:
     assert route_tool("北京明天会下雨吗") == ("get_weather", {"city": "北京", "days": 2})
     assert route_tool("帮我查一下恐龙") == ("web_search", {"query": "恐龙"})
     assert route_tool("一加一等于几") == ("calculate", {"expression": "1+1"})
+    assert route_tool("三加五再加上七") == ("calculate", {"expression": "3+5+7"})
+    assert route_tool("2+4", available=set()) is None
+    for text in ("2026-12-22", "音量加四", "加五个点", "一加一等于三吗", "二零二六加一"):
+        assert route_tool(text) is None, text
     assert route_tool("现在几点") == ("get_current_datetime", {})
     assert route_tool("今天农历几号") == ("get_lunar_date", {"date": "今天"})
     assert route_tool("今年冬至是哪天") == ("get_solar_term", {"name": "冬至"})
@@ -145,6 +149,19 @@ def test_direct_tool_routing_maps_unambiguous_requests() -> None:
     assert route_tool("帮我打开客厅的灯") is None
     # A disabled tool is not called directly; the model path handles it.
     assert route_tool("今天天气怎么样", available={"get_current_datetime"}) is None
+
+
+def test_simple_additions_never_control_device() -> None:
+    from app.agent.device_intent import detect_device_intent
+    from app.agent.router import route_tool
+
+    for a in range(101):
+        for b in range(101):
+            expected = ("calculate", {"expression": f"{a}+{b}"})
+            for text in (f"{a}+{b}", f"{a}加{b}", f"{a}加{b}等于几？"):
+                decision = detect_device_intent(text)
+                assert decision.decision == "chat", (text, decision)
+                assert route_tool(text) == expected, text
 
 
 def test_new_client_gets_text_and_audio_before_full_answer() -> None:

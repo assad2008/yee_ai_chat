@@ -174,7 +174,9 @@ async def admin_settings_get(
         "prompt_policy_version": PROMPT_POLICY_VERSION,
         "prompt_editable": False,
         "tools": tools.catalog() if tools is not None else [],
-        "tools_available": tools is not None,
+        "tools_configured": bool(settings.tools_enabled),
+        "tools_available": tools is not None and bool(settings.tools_enabled),
+        "tools_registry_ready": tools is not None,
     }
 
 

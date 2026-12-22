@@ -260,6 +260,7 @@ class StreamingReply:
         self._audit_tail = ""
         self._released: list[str] = []
         self.refused = False
+        self.truncated = False
         self._splitter = SentenceSplitter()
 
         # 文本、TTS 与音频三级队列。音频队列按可播放毫秒数限长，统一成
@@ -336,17 +337,20 @@ class StreamingReply:
         ]
         self._producer_task = self._tasks[1]
 
-    async def finish(self) -> bool:
-        """Flush the tail, wait for the workers and report whether text was sent.
+    async def finish(self, *, flush_tail: bool = True) -> bool:
+        """Flush the tail (when model completed normally), wait for workers.
 
         Audio/text terminal frames are sent by the turn owner, not here, so an
         internal failure can be reported once with a single owner.
         """
         if self._closed:
             return self._text_seq > 0
-        tail = None if self.refused else self._splitter.flush()
+        tail = None if (self.refused or not flush_tail) else self._splitter.flush()
         if tail:
             self._enqueue(tail)
+        elif not flush_tail and self._splitter.buffer.strip():
+            self.truncated = True
+            self.turn.truncated = True
         self._no_more_text = True
         self._no_more_tts = True
         # The sentinels are only a wake-up hint. If a queue is full the
@@ -460,6 +464,8 @@ class StreamingReply:
                 self._text_seq,
             )
             self._accepting = False
+            self.truncated = True
+            self.turn.truncated = True
             self.turn.early_blocked = "clause_queue_full"
             return
         self._released.append(value)

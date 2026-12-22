@@ -83,8 +83,8 @@ STANDALONE_INCOMPLETE_WORDS = frozenset(
         "给",
     }
 )
-# 常见犹豫/填充词或否定前缀：先等待 460–600 ms（默认 520 ms），避免 220 ms 抢话。
-HESITATION_WORDS = frozenset({"嗯", "呃", "额", "啊", "哦", "噢", "唉", "不"})
+# 常见犹豫/填充词或否定前缀：先等待 460–600 ms（默认 520 ms），避免 220/300 ms 抢话。
+HESITATION_WORDS = frozenset({"嗯", "呃", "额", "啊", "哦", "噢", "唉", "不", "不用", "先别"})
 # 常见短应答词：这类话可以更早收尾，减少用户等待。
 SHORT_WORDS = frozenset(
     {
@@ -100,7 +100,6 @@ SHORT_WORDS = frozenset(
         "在吗",
         "喂",
         "稍等",
-        "不用",
         "没事",
         "呀",
     }
@@ -133,6 +132,11 @@ _INCOMPLETE_STRUCTURE = re.compile(
 # 动作后仅跟裸数字、缺少单位或明确完成词。
 _MISSING_UNIT_RE = re.compile(
     r"(?:调到|调至|调成|设为|设置为|设置成|改成|改为|定到|定在)[零一二三四五六七八九十百千万两\d.]+$"
+)
+# 数字后紧跟未完成的四则运算词或符号（如“二加”“100减去”“二乘以”“一百除以”）。
+# 避免把“参加”“增加”“除夕”误判为未完算式。
+_INCOMPLETE_MATH_RE = re.compile(
+    r"[零〇一二两三四五六七八九十百千\d.]+(?:加上|减去|乘以|乘上|除以|除上|加|减|乘|除|[+\-*/×÷])$"
 )
 
 
@@ -175,7 +179,7 @@ def is_incomplete(text: str) -> bool:
         return True
     if any(core.endswith(word) for word in INCOMPLETE_WORDS):
         return True
-    if _INCOMPLETE_STRUCTURE.search(core) or _MISSING_UNIT_RE.search(core):
+    if _INCOMPLETE_STRUCTURE.search(core) or _MISSING_UNIT_RE.search(core) or _INCOMPLETE_MATH_RE.search(core):
         return True
     if (
         core.startswith(_CONDITIONAL_PREFIX)

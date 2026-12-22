@@ -66,12 +66,13 @@ class FakeTools:
 
 
 class CapturingLLM:
-    def __init__(self) -> None:
+    def __init__(self, *, call_tool: bool = False) -> None:
         self.messages: list[dict] | None = None
         self.tools: list[dict] | None = None
         self.runner = None
         self.activity_callback = None
         self.chat_calls = 0
+        self._call_tool = call_tool
 
     async def chat_with_tools(
         self, messages, tools, runner, activity_callback=None, settings=None
@@ -82,6 +83,8 @@ class CapturingLLM:
         self.activity_callback = activity_callback
         if activity_callback is not None:
             await activity_callback()
+        if self._call_tool and runner is not None:
+            await runner("get_weather", "{}")
         return LLMAnswer(text="西安今天是晴天。", reasoning_content="需要查天气")
 
     async def chat(self, messages, settings=None) -> str:
@@ -148,11 +151,13 @@ def test_high_confidence_request_runs_the_tool_directly() -> None:
 
 
 def test_unmatched_request_keeps_tools_for_the_model() -> None:
-    session, llm, tools, websocket = make_session("你好小艾")
+    llm = CapturingLLM(call_tool=True)
+    session, llm, tools, websocket = make_session("你好小艾", llm=llm)
 
     asyncio.run(session.process_utterance(b"\x00\x00" * 16000))
 
-    assert tools.executed == []
+    assert tools.executed == [("get_weather", {})]
+    assert tools.last_context.session_key == session.session_key
     assert llm.tools and llm.tools[0]["function"]["name"] == "get_weather"
     assert llm.runner is not None
     assert llm.messages is not None
@@ -162,9 +167,6 @@ def test_unmatched_request_keeps_tools_for_the_model() -> None:
         "content": "西安今天是晴天。",
         "reasoning_content": "需要查天气",
     }
-
-    asyncio.run(llm.runner("get_weather", "{}"))
-    assert tools.last_context.session_key == session.session_key
 
     texts = [json.loads(text) for text in websocket.texts]
     assert any(item.get("type") == "reply_text" for item in texts)

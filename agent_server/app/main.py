@@ -221,18 +221,19 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 llm = OpenAICompatibleLLM(settings)
 
         tools = None
-        # 工具会引入外部网络请求与额外 token 消耗；mock 模式下必须关闭，
-        # 否则假 LLM 无法进行 function-calling 协商。
-        if (
-            settings.tools_enabled
-            and not settings.mock_pipeline
-            and settings.llm_provider != "mock"
-        ):
+        # 非模拟部署启动时创建一次工具注册表（构造过程不发外部请求），
+        # 运行期打开/关闭 tools_enabled 或 disabled_tools 可在下一轮立即生效。
+        if not settings.mock_pipeline and settings.llm_provider != "mock":
             tools = ToolRegistry(settings)
-            logger.info(
-                "agent tools enabled: %s",
-                ", ".join(spec["function"]["name"] for spec in tools.specs()),
-            )
+            if settings.tools_enabled:
+                logger.info(
+                    "agent tools enabled: %s",
+                    ", ".join(spec["function"]["name"] for spec in tools.specs()),
+                )
+            else:
+                logger.info(
+                    "agent tools registry ready (currently disabled via tools_enabled=False)"
+                )
 
         app.state.settings = settings
         app.state.store = store

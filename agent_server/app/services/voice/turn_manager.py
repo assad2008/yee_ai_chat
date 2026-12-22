@@ -105,6 +105,31 @@ class TurnState:
     tools_called: int = 0
     early_path: str = ""
     early_blocked: str = ""
+    # Per-turn ownership, budgets, routing and deferred commit state.
+    owner_key: str = ""
+    deadline_at: float = 0.0
+    tool_deadline_at: float = 0.0
+    route_kind: str = ""
+    route_reason: str = ""
+    context_source: str = ""
+    finish_reason: str = ""
+    truncated: bool = False
+    history_committed: bool = False
+    pending_user_text: str = ""
+    pending_assistant_text: str = ""
+    pending_reasoning: str = ""
+    pending_quiz_commit: tuple | None = None
+    pending_context_updates: dict | None = None
+    tool_task: asyncio.Task | None = None
+    tool_cache: dict = field(default_factory=dict)
+    tool_inflight: dict = field(default_factory=dict)
+    quiz_mutated: bool = False
+    quiz_mutation_key: str = ""
+    quiz_mutation_result: str = ""
+    last_tool_name: str = ""
+    last_tool_status: str = ""
+    tool_ms: int = 0
+    dedup_hits: int = 0
     # Per-turn playback/downlink accounting.
     frames_failed: bool = False
     error_kind: str = ""

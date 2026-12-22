@@ -10,8 +10,10 @@ kept in this client because every provider uses the same OpenAI-compatible
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
+import time
 from dataclasses import dataclass
 from typing import Any, Awaitable, Callable
 
@@ -39,11 +41,13 @@ class LLMError(RuntimeError):
 
 @dataclass(slots=True)
 class LLMAnswer:
-    """一次 LLM 答复：最终文本，以及可选的思考内容。"""
+    """一次 LLM 答复：最终文本、可选思考内容，以及结束/截断状态。"""
 
     text: str
     # 部分厂商（DeepSeek/Qwen）思考模式下返回的推理文本，不进入 TTS。
     reasoning_content: str | None = None
+    finish_reason: str = ""
+    truncated: bool = False
 
 
 def _request_body(
@@ -114,6 +118,7 @@ class OpenAICompatibleLLM:
         settings: Settings | None = None,
         on_prefix: PrefixCallback | None = None,
         on_text: TextCallback | None = None,
+        deadline_at: float | None = None,
     ) -> LLMAnswer:
         """完成一次（可能多轮的）对话，可按需执行工具调用。
 
@@ -137,6 +142,8 @@ class OpenAICompatibleLLM:
         max_rounds = max(1, min(int(current.tool_max_rounds or 1), 6))
 
         for round_index in range(max_rounds):
+            if deadline_at is not None and time.monotonic() >= deadline_at:
+                raise LLMError("LLM deadline exceeded")
             force_answer = active_tools is not None and round_index == max_rounds - 1
             body = _request_body(
                 current,
@@ -144,19 +151,31 @@ class OpenAICompatibleLLM:
                 active_tools,
                 "none" if force_answer else None,
             )
-            if (
+            use_stream = (
                 (on_prefix is not None or on_text is not None)
                 and (current.llm_base_url, current.llm_model) not in self._no_stream
-            ):
-                message = await self._stream_chat(
-                    headers, body, current, on_prefix, on_text
-                )
-            else:
-                message = await self._post_chat(headers, body, current)
+            )
+            remaining = (
+                max(0.05, deadline_at - time.monotonic())
+                if deadline_at is not None
+                else None
+            )
+            try:
+                async with asyncio.timeout(remaining):
+                    if use_stream:
+                        message = await self._stream_chat(
+                            headers, body, current, on_prefix, on_text
+                        )
+                    else:
+                        message = await self._post_chat(headers, body, current)
+            except TimeoutError as exc:
+                raise LLMError("LLM deadline exceeded") from exc
 
             content = message.get("content")
             reasoning = message.get("reasoning_content")
             tool_calls = message.get("tool_calls") or []
+            finish_reason = str(message.get("finish_reason") or "")
+            truncated = finish_reason == "length"
 
             if not tool_calls:
                 # 没有工具调用即最终答复；空内容按失败处理，避免下游播报空串。
@@ -164,16 +183,19 @@ class OpenAICompatibleLLM:
                 if not text:
                     raise LLMError("LLM returned empty content")
                 if reasoning:
-                    # 思考内容只记录长度，绝不交给 TTS，避免把思考内容念出来。
                     logger.info(
                         "LLM thinking enabled (%d chars of reasoning), "
                         "disable it in the admin page for lower latency",
                         len(str(reasoning)),
                     )
+                if truncated:
+                    logger.warning("LLM answer truncated (finish_reason=length)")
                 logger.info("LLM ok: %r", redact_for_log(text, 80))
                 return LLMAnswer(
                     text=text,
                     reasoning_content=str(reasoning) if reasoning else None,
+                    finish_reason=finish_reason,
+                    truncated=truncated,
                 )
 
             if active_tools is None:
@@ -183,27 +205,55 @@ class OpenAICompatibleLLM:
                 # 最后一轮已用 tool_choice=none，模型仍返回调用属于不守约束。
                 raise LLMError("LLM kept calling tools after tool_choice=none")
 
-            assistant_message: dict[str, Any] = {
-                "role": "assistant",
-                "content": content or "",
-                "tool_calls": tool_calls,
-            }
-            # DeepSeek/Qwen thinking mode requires the reasoning of tool-call
-            # steps to be passed back in subsequent requests.
-            # 中文：因此助手消息要带上 reasoning_content，否则下一轮可能报错。
-            if reasoning:
-                assistant_message["reasoning_content"] = reasoning
-            conversation.append(assistant_message)
-
+            # Filter out malformed tool calls (missing id/name or truncated JSON)
+            # before appending to history so every call in assistant.tool_calls
+            # has a paired role="tool" message.
+            valid_calls: list[dict[str, Any]] = []
             for call in tool_calls:
                 call_id = str(call.get("id") or "")
                 function = call.get("function") or {}
                 name = str(function.get("name") or "")
                 arguments = function.get("arguments")
                 if not call_id or not name:
-                    # 缺少 id 或函数名无法回填结果，只能跳过并告警。
                     logger.warning("ignoring malformed tool call: %r", call)
                     continue
+                if isinstance(arguments, str) and arguments.strip():
+                    try:
+                        parsed = json.loads(arguments)
+                        if not isinstance(parsed, dict):
+                            logger.warning("ignoring non-object tool args: %s", name)
+                            continue
+                    except json.JSONDecodeError:
+                        logger.warning("ignoring truncated tool call JSON: %s", name)
+                        continue
+                valid_calls.append(call)
+
+            if not valid_calls:
+                # No executable calls remained (e.g. truncated tool_calls JSON).
+                text = str(content or "").strip()
+                if text:
+                    return LLMAnswer(
+                        text=text,
+                        reasoning_content=str(reasoning) if reasoning else None,
+                        finish_reason=finish_reason or "length",
+                        truncated=True,
+                    )
+                raise LLMError("LLM returned only malformed or truncated tool calls")
+
+            assistant_message: dict[str, Any] = {
+                "role": "assistant",
+                "content": content or "",
+                "tool_calls": valid_calls,
+            }
+            if reasoning:
+                assistant_message["reasoning_content"] = reasoning
+            conversation.append(assistant_message)
+
+            for call in valid_calls:
+                call_id = str(call.get("id") or "")
+                function = call.get("function") or {}
+                name = str(function.get("name") or "")
+                arguments = function.get("arguments")
 
                 logger.info("LLM tool call %s(%s)", name, redact_for_log(str(arguments), 120))
                 if activity_callback is not None:
@@ -215,8 +265,7 @@ class OpenAICompatibleLLM:
                     result = await tool_runner(name, arguments)
                 except Exception:
                     logger.exception("tool runner failed for %s", name)
-                    # 工具异常转成 JSON 错误结果回给模型，保证对话可以继续。
-                    result = json.dumps({"error": "工具执行失败"}, ensure_ascii=False)
+                    result = json.dumps({"ok": False, "error": "工具执行失败", "code": "error"}, ensure_ascii=False)
                 logger.info("LLM tool result %s: %s", name, redact_for_log(str(result), 160))
                 conversation.append(
                     {
@@ -246,52 +295,48 @@ class OpenAICompatibleLLM:
         reasoning = []
         calls: dict[int, dict] = {}
         finished = False
+        finish_reason = ""
         try:
             async with self._client.stream(
                 "POST", settings.llm_base_url, json={**body, "stream": True}, headers=headers
             ) as response:
                 if response.status_code in (400, 405, 415, 422, 501):
-                    # Some compatible gateways only implement JSON responses.
-                    # 中文：405/415/501 说明该地址未实现 SSE，记住后不再尝试。
                     logger.info("Streaming unsupported, using non-streaming chat")
                     if response.status_code in (405, 415, 501):
                         self._no_stream.add((settings.llm_base_url, settings.llm_model))
                 elif response.status_code >= 500:
-                    # 5xx 属于网关临时故障，直接降级到非流式重试。
                     logger.warning("Streaming HTTP %d, retrying without SSE", response.status_code)
                 elif response.status_code != 200:
                     raise LLMError(f"LLM HTTP {response.status_code}")
                 elif "application/json" in response.headers.get("content-type", ""):
-                    # 网关忽略 stream=true 时直接返回完整 JSON，无需解析 SSE。
                     data = json.loads(await response.aread())
-                    return data["choices"][0]["message"]
+                    choice = data["choices"][0]
+                    msg = dict(choice["message"])
+                    msg["finish_reason"] = str(choice.get("finish_reason") or "")
+                    return msg
                 else:
-                    # SSE 每行形如 "data: {...}"，空行与注释行直接跳过。
                     async for line in response.aiter_lines():
                         if not line.startswith("data:"):
                             continue
                         raw = line[5:].strip()
                         if raw == "[DONE]":
-                            # [DONE] 是 OpenAI 约定的流结束标记。
                             finished = True
                             break
                         if not raw:
                             continue
                         event = json.loads(raw)
                         if event.get("error"):
-                            # 个别网关用 error 字段代替 HTTP 错误码。
                             raise LLMError("LLM stream returned an error")
                         if not event.get("choices"):
                             continue
                         choice = event["choices"][0]
                         delta = choice.get("delta") or {}
                         if choice.get("finish_reason"):
-                            # finish_reason 出现即可收尾，不必再等 [DONE]。
+                            finish_reason = str(choice["finish_reason"])
                             finished = True
                         if delta.get("reasoning_content"):
                             reasoning.append(delta["reasoning_content"])
                         for part in delta.get("tool_calls") or []:
-                            # 流式 tool_calls 按 index 分片，name/arguments 需逐片拼接。
                             index = int(part.get("index", 0))
                             call = calls.setdefault(index, {
                                 "id": "", "type": "function",
@@ -303,7 +348,6 @@ class OpenAICompatibleLLM:
                             for key in ("name", "arguments"):
                                 call["function"][key] += func.get(key) or ""
                         if delta.get("content"):
-                            # 只有 content 是播报文本，reasoning 与工具参数不回调。
                             piece = delta["content"]
                             content += piece
                             if on_text is not None:
@@ -317,9 +361,9 @@ class OpenAICompatibleLLM:
                             "content": content,
                             "reasoning_content": "".join(reasoning),
                             "tool_calls": [calls[i] for i in sorted(calls)],
+                            "finish_reason": finish_reason,
                         }
                     if content or calls:
-                        # 有内容却未正常结束，视为流被截断而不是降级。
                         raise LLMError("Incomplete LLM response")
         except (httpx.HTTPError, ValueError, KeyError, IndexError, TypeError) as exc:
             if content or calls:
@@ -363,7 +407,11 @@ class OpenAICompatibleLLM:
                 if isinstance(data, dict) and data.get("error"):
                     # 部分网关以 200 + error 字段返回业务失败。
                     raise LLMError(f"LLM error: {str(data.get('error'))[:300]}")
-                message = data["choices"][0]["message"]
+                choice = data["choices"][0]
+                message = choice["message"]
+                if isinstance(message, dict):
+                    message = dict(message)
+                    message["finish_reason"] = str(choice.get("finish_reason") or "")
             except (ValueError, KeyError, IndexError, TypeError) as exc:
                 raise LLMError(
                     f"LLM response format invalid: {response.text[:300]}"

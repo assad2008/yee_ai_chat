@@ -129,8 +129,39 @@ def _parse_date(value: Any, today: dt.date) -> dt.date:
     raise LunarError("日期格式不对，请使用 YYYY-MM-DD")
 
 
-def _error_json(message: str) -> str:
-    return json.dumps({"error": message}, ensure_ascii=False)
+def _error_json(
+    message: str,
+    *,
+    code: str = "error",
+    retryable: bool = False,
+    tool: str = "",
+) -> str:
+    payload: dict[str, Any] = {
+        "ok": False,
+        "error": message,
+        "code": code,
+        "retryable": retryable,
+    }
+    if tool:
+        payload["tool"] = tool
+    return json.dumps(payload, ensure_ascii=False)
+
+
+def _classify_tool_error(exc: Exception) -> tuple[str, bool]:
+    msg = str(exc or "").lower()
+    if any(k in msg for k in ("timeout", "超时", "timed out")):
+        return "timeout", True
+    if any(k in msg for k in ("429", "rate limit", "限流", "繁忙")):
+        return "rate_limited", True
+    if any(k in msg for k in ("401", "403", "鉴权", "密钥", "未配置", "凭证", "余额")):
+        return "auth_or_config", False
+    if any(k in msg for k in ("没有找到", "未找到", "无结果", "不存在")):
+        return "not_found", False
+    if any(k in msg for k in ("网络", "连接失败", "connect")):
+        return "network", True
+    if isinstance(exc, ValueError):
+        return "invalid_args", False
+    return "error", False
 
 
 class ToolRegistry:
@@ -213,14 +244,17 @@ class ToolRegistry:
         self._tz = _resolve_timezone(self.settings.timezone)
 
     def system_hint(self, settings: Settings | None = None) -> str:
-        """拼给模型的工具提示，包含今天的日期和当前禁用工具列表。"""
+        """拼给模型的工具提示，包含今天的日期和本轮实际可用/禁用工具。"""
         current = settings or self.settings
         now = self.now(current)
         disabled = self._disabled_tool_names(current)
+        available = [spec["function"]["name"] for spec in self.specs(current)]
         hint = (
             f"{TOOL_HINT} 今天是 {now.year}年{now.month}月{now.day}日，"
             f"{_weekday_text(now.date())}。"
         )
+        if available:
+            hint += " 当前可用工具：" + "、".join(available) + "。"
         if disabled:
             hint += " 当前禁用工具：" + "、".join(sorted(disabled)) + "，不要调用。"
         return hint
@@ -240,12 +274,16 @@ class ToolRegistry:
         context = context or ToolContext()
         if name in self._disabled_tool_names(context.settings):
             logger.info("LLM requested disabled tool %r", name)
-            return _error_json(f"工具已禁用：{name}")
+            return _error_json(
+                f"工具已禁用：{name}", code="disabled", retryable=False, tool=name
+            )
 
         handler = self._handlers.get(name)
         if handler is None:
             logger.warning("LLM requested unknown tool %r", name)
-            return _error_json(f"未知工具：{name}")
+            return _error_json(
+                f"未知工具：{name}", code="unknown_tool", retryable=False, tool=name
+            )
 
         # 模型偶尔把参数写成字符串，这里两种形态都接受；非法 JSON 直接报错。
         if isinstance(arguments, dict):
@@ -259,26 +297,54 @@ class ToolRegistry:
                     parsed = json.loads(raw)
                 except json.JSONDecodeError as exc:
                     logger.warning("tool %s got invalid JSON: %s", name, exc)
-                    return _error_json("工具参数不是有效的 JSON")
+                    return _error_json(
+                        "工具参数不是有效的 JSON",
+                        code="invalid_json",
+                        retryable=False,
+                        tool=name,
+                    )
                 if not isinstance(parsed, dict):
-                    return _error_json("工具参数必须是 JSON 对象")
+                    return _error_json(
+                        "工具参数必须是 JSON 对象",
+                        code="invalid_args",
+                        retryable=False,
+                        tool=name,
+                    )
                 args = parsed
 
         try:
             result = await handler(args, context)
         except (WeatherError, WebSearchError, LunarError, ValueError) as exc:
-            # 预期内的业务错误：把中文原因交给模型，让它换个方式回答。
+            # 预期内的业务错误：把中文原因和稳定错误码交给上层。
             logger.info("tool %s failed: %s", name, exc)
-            return _error_json(str(exc))
+            code, retryable = _classify_tool_error(exc)
+            return _error_json(str(exc), code=code, retryable=retryable, tool=name)
         except Exception:
             # 未知异常只记日志并返回通用提示，避免泄露堆栈。
             logger.exception("tool %s crashed", name)
-            return _error_json("工具执行失败，请稍后再试")
+            return _error_json(
+                "工具执行失败，请稍后再试",
+                code="internal_error",
+                retryable=False,
+                tool=name,
+            )
 
         # 紧凑 JSON 减少 token，且工具结果保持单行。
         text = json.dumps(result, ensure_ascii=False, separators=(",", ":"))
         logger.info("tool %s ok: %s", name, text[:200])
         return text
+
+    def peek_quiz(self, session_key: str) -> dict | None:
+        """Read-only active quiz snapshot without creating state or revealing answers."""
+        return self._quiz.peek(session_key)
+
+    def stage_quiz(self, args: dict, session_key: str) -> tuple[dict, int, Any]:
+        """Execute a math_quiz action on a single-session copy for atomic commit."""
+        return self._quiz.stage(args, session_key)
+
+    def commit_quiz(self, session_key: str, expected_version: int, next_state: Any) -> bool:
+        """Commit a staged single-session math_quiz state if its version still matches."""
+        return self._quiz.commit_staged(session_key, expected_version, next_state)
 
     def clear_session(self, session_key: str) -> None:
         """Drop per-session state (called when a WebSocket session ends).
@@ -369,7 +435,7 @@ class ToolRegistry:
                 "properties": {
                     "expression": {
                         "type": "string",
-                        "description": "数学表达式，例如 (12+8)*3、sqrt(16)、sin(pi/2)",
+                        "description": "数学表达式，例如 (12+8)*3、sqrt(16)、sin(pi/2)；百分数写成 (50/100)*80，增加10%写成 200*(1+10/100)，% 在 Python 表达式里仅表示取余",
                     },
                     "value": {
                         "type": "number",
@@ -473,7 +539,7 @@ class ToolRegistry:
                 "properties": {
                     "action": {
                         "type": "string",
-                        "enum": ["start", "answer", "next", "stop", "status"],
+                        "enum": ["start", "answer", "hint", "next", "stop", "status"],
                         "description": "要执行的动作",
                     },
                     "answer": {

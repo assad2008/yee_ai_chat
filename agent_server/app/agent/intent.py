@@ -110,48 +110,91 @@ _TOOL_HINTS = (
 )
 
 
-def is_plain_chat(text: str) -> bool:
+_QUOTES = ("“", "”", "‘", "’", '"', "'", "「", "」", "『", "』")
+_META_WORDS = (
+    "翻译",
+    "英语",
+    "英文",
+    "怎么",
+    "如何",
+    "为什么",
+    "啥意思",
+    "什么意思",
+    "解释",
+    "什么叫",
+    "什么是",
+    "如果",
+    "要是",
+    "假如",
+    "假设",
+    "会怎样",
+    "怎么办",
+)
+_NEG_WORDS = ("别", "不要", "不用", "不是", "不想结束", "先别", "暂时不")
+_END_COMMAND_RE = re.compile(
+    r"^(?:你好)?(?:小[艾爱])?(?:好了|好吧|行了|那|嗯)?"
+    r"(?:请|帮我|麻烦你?)?"
+    r"(?:(?:我)?(?:对话结束|结束对话|结束聊天|聊天结束|不想对话了?|不想聊了?|不想说了?|不聊了|别聊了|退出对话|关闭对话|结束吧|就这样吧|再见了?|拜拜了?|下次见))"
+    r"(?:吧|呀|啊|啦|了)?$"
+)
+_SHOW_COMMAND_RE = re.compile(
+    r"^(?:你好)?(?:小[艾爱])?(?:请|帮我|麻烦你?)?"
+    r"(?:屏幕显示|显示屏幕|显示天气|显示时间|显示日期|显示时钟|打开屏幕|亮屏|回家模式)"
+    r"(?:一下|吧|呀|啊)?$"
+)
+
+
+def is_plain_chat(
+    text: str,
+    *,
+    has_context: bool = False,
+    quiz_active: bool = False,
+    has_candidates: bool = False,
+) -> bool:
     """True only for S0 chat that cannot need a tool in this turn.
 
     中文说明：早播只对“明确无需工具”的普通闲聊/讲故事生效。命中任何可能
-    需要实时信息、计算、日期或联网搜索的词，就保留完整工具列表，避免为了
-    首音提前而改变答案；``那明天呢`` 这类上下文追问也因命中时间词而保留。
+    需要实时信息、计算、日期、联网搜索的词，或存在待延续上下文、活动口算
+    对局、候选工具时，都保留工具列表，避免为了首音提前而改变答案。
     """
+    if has_context or quiz_active or has_candidates:
+        return False
     normalized = normalize(text)
     if not normalized or len(normalized) > 80:
         return False
     return not any(word in normalized for word in _TOOL_HINTS)
 
 
+def _is_meta_or_quoted(raw: str, normalized: str) -> bool:
+    if any(q in (raw or "") for q in _QUOTES):
+        return True
+    if any(word in normalized for word in _META_WORDS):
+        return True
+    if any(neg in normalized for neg in _NEG_WORDS):
+        return True
+    # "我不想聊数学了" / "不想聊这个" is a topic switch, not session exit.
+    if re.search(r"不想聊(?!了?$).+", normalized):
+        return True
+    return False
+
+
 def detect_intent(text: str) -> str | None:
     """Return ``INTENT_END``, ``INTENT_SHOW_DISPLAY``, or ``None``.
 
-    中文说明：先比对完全相等的短语，再在长度上限内做包含匹配；超过上限的
-    句子更像普通聊天，返回 ``None`` 交给模型。16/24 是短指令的经验上限。
+    中文说明：只认独立口令及明确礼貌变体；解释、引用、翻译、条件句、否定
+    和指定话题结束均不退出或切页。
     """
-    normalized = normalize(text)
+    raw = (text or "").strip()
+    normalized = normalize(raw)
     if not normalized:
         return None
+    if _is_meta_or_quoted(raw, normalized):
+        return None
 
-    if normalized in _END_EXACT:
-        return INTENT_END
-    # 短句里出现关键词才算结束，长句可能只是顺带提到“再见”。否定句
-    # 例如“别结束对话”“不要退出对话”不能因为包含关键词而误退出。
-    if (
-        len(normalized) <= 16
-        and not any(neg in normalized for neg in ("别", "不要", "不用", "不是", "不想结束"))
-        and any(word in normalized for word in _END_KEYWORDS)
-    ):
+    if normalized in _END_EXACT or _END_COMMAND_RE.fullmatch(normalized):
         return INTENT_END
 
-    if normalized in _SHOW_EXACT:
-        return INTENT_SHOW_DISPLAY
-    # 显示指令同样限长，避免“为什么屏幕会显示天气”这类问句被切页。
-    if (
-        len(normalized) <= 24
-        and not any(neg in normalized for neg in ("别", "不要", "不用", "为什么"))
-        and any(word in normalized for word in _SHOW_KEYWORDS)
-    ):
+    if normalized in _SHOW_EXACT or _SHOW_COMMAND_RE.fullmatch(normalized):
         return INTENT_SHOW_DISPLAY
 
     return None
