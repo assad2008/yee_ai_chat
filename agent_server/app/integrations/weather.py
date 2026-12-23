@@ -176,7 +176,7 @@ class WeatherService:
         self._settings = settings
         self._client = client or httpx.AsyncClient(
             timeout=settings.tool_timeout,
-            headers={"User-Agent": "Yee-Agent/2.1.0"},
+            headers={"User-Agent": "Yee-Agent/2.2.0"},
         )
         self._owns_client = client is None
         # 主缓存只存完整天气结果，TTL 300 秒；辅助缓存放城市解析、空气质量等数据。

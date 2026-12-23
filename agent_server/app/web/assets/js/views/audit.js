@@ -1,7 +1,7 @@
 import { $ } from '../dom.js';
 import { actionLabel, formatDateTime } from '../format.js';
 
-const PAGE_SIZE = 50;
+const PAGE_SIZE = 15;
 
 export class AuditView {
   constructor(api, onError, onFilterChange, getTimeZone) {

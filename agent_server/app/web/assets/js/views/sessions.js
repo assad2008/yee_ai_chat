@@ -1,7 +1,7 @@
 import { $, setStatus } from '../dom.js';
 import { formatDateTime } from '../format.js';
 
-const PAGE_SIZE = 25;
+const PAGE_SIZE = 15;
 
 export class SessionsView {
   constructor(api, onError, onFilterChange, getTimeZone) {
