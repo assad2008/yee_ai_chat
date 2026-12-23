@@ -46,6 +46,7 @@ def run(greeting, v2=False):
                 (base / ("check." + path)).write_bytes(response.content)
             subprocess.run([args.bridge.resolve(), "probe", base / "check"], check=True)
             with client.websocket_connect("/ws", headers={"Authorization":"Bearer local-test"}) as ws:
+                states = []
                 def record():
                     message = ws.receive()
                     if "bytes" in message:
@@ -55,7 +56,12 @@ def run(greeting, v2=False):
                     else:
                         opcode, body = 1, message["text"].encode()
                     output.write(struct.pack("<BH", opcode, len(body)) + body)
-                    return json.loads(body)["type"] if opcode == 1 else "audio"
+                    if opcode == 2:
+                        return "audio"
+                    event = json.loads(body)
+                    if event["type"] == "turn.state":
+                        states.append(event["state"])
+                    return event["type"]
                 ws.send_text(hello.decode())
                 first = record()
                 assert first == "hello_response"
@@ -75,6 +81,7 @@ def run(greeting, v2=False):
                         assert record() == "audio"
                     assert record() == "response.audio.done"
                 for turn in range(10):
+                    states.clear()
                     for i in range(turn*85, (turn+1)*85):
                         ws.send_bytes(packets[i*656:(i+1)*656])
                     if v2:
@@ -84,19 +91,22 @@ def run(greeting, v2=False):
                             if events[-1] == "turn.done":
                                 break
                         assert events[-1] == "turn.done", events
-                        assert "agent.activity" in events
+                        # v2 signals the end of capture via finalizing.
+                        # agent.activity is a tool keepalive, absent in mock chat.
+                        assert states.count("finalizing") == 1, states
+                        assert "agent.activity" not in events
                         assert "request_text" in events
                         assert "reply_text" in events
                         assert "response.audio.done" in events
                         assert events.count("audio") == 35
-                        assert record() == "turn.state"
+                        assert record() == "turn.state" and states[-1] == "listening"
                     else:
                         events = []
                         for _ in range(64):
                             events.append(record())
                             if events[-1] == "response.audio.done":
                                 break
-                        assert events == ["agent.activity","request_text","reply_text"] + ["audio"]*35 + ["response.audio.done"], events
+                        assert events == ["request_text","reply_text"] + ["audio"]*35 + ["response.audio.done"], events
         subprocess.run([args.bridge.resolve(), "greeting" if greeting else "read", downlink], check=True)
         assert (base/"down.pcm").read_bytes() == expected
         print(f"PASS v2={v2} greeting={greeting}, 10 turns, {len(frames)} input frames, {len(expected)} decoded bytes match PCM exactly")

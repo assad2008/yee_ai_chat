@@ -8,7 +8,7 @@ YeeC3-Agent 是 YeeXiaozhi 的 ESP32-C3 语音助手固件，仅支持虾哥 **X
 
 ## 开发方案与当前进度
 
-设计依据为[《ESP32-C3 智能语音助手固件开发方案》v1.0](../docs/ESP32-C3智能语音助手固件开发方案.md)。方案描述目标体验，以下操作、路径和参数按本项目的[固件 0.3.2](CMakeLists.txt) 与 [AgentServer 2.1.0](../agent_server/app/core/version.py) 编写。设备直接连接自研服务，无需小智云激活、绑定或 MQTT。原版固件使用的 Opus 协议与本工程的 PCM 协议不同，单独修改服务地址无法切换协议。
+设计依据为[《ESP32-C3 智能语音助手固件开发方案》v1.0](../docs/ESP32-C3智能语音助手固件开发方案.md)。当前项目使用[固件 0.3.3](CMakeLists.txt) 与 [AgentServer 2.2.0](../agent_server/app/core/version.py)。设备直接连接自研服务，无需小智云激活、绑定或 MQTT。原版固件使用的 Opus 协议与本工程的 PCM 协议不同，单独修改服务地址无法切换协议。
 
 | 方案阶段 | 当前实现 | 下一项验收 |
 |---|---|---|
@@ -64,7 +64,7 @@ python -m pip install -r ..\agent_server\requirements.txt
 
 这些测试覆盖协议和模拟对话。真实 Wi-Fi、TLS、麦克风、扬声器及长时间会话仍需实机验收。
 
-当前仓库的主机测试共 9 项 CTest：`oled_test`、`oled_ascii_test`（无字库）、`oled_driver`、`core`（端点/CRC/分片）、`conversation`、`settings`（含 Wi-Fi 凭据列表）、`control`、`battery` 和 `bridge_sim`；`Test-Host.ps1` 在检测到 Node.js 时还会运行 `node tests/web_test.js` 管理页脚本。2026-12-22 复核时 9 项 CTest 与管理页脚本全部通过。
+当前仓库的 10 项 CTest 包括 `oled_test`、`oled_ascii_test`（无字库）、`oled_driver`、`core`（端点/CRC/分片）、`conversation`、`transport`（模拟 HTTPS 复用、语音优先及 TLS 会话失效）、`settings`（含 Wi-Fi 凭据列表）、`control`、`battery` 和 `bridge_sim`。`Test-Host.ps1` 在检测到 Node.js 时还会运行 `node tests/web_test.js` 管理页脚本。
 
 修改协议、断句或设备接口时，建议再运行[方案第 10 节](../docs/ESP32-C3智能语音助手固件开发方案.md#testing)列出的五组服务端回归测试。以下命令使用同级服务端目录，结束后回到固件目录。
 
@@ -256,9 +256,31 @@ AgentServer 2.1.0 支持实时识别、流式合成、首句开播、增量字�
 | 缓冲 | 上行 8 帧，过期帧丢弃。下行 40 帧，最多 800 ms，积累 2 帧即 40 ms 后起播。欠载时补静音并重新缓冲；瞬时突发超过 FIFO 时丢弃队首一帧并继续，计数见 `down_drops` |
 | 超时 | 握手 12 秒、欢迎语等待 3 秒、聆听空闲 35 秒、思考无活动 45 秒、音频阶段无进展 5 秒。服务端上报的 `idle_s` 目前仅用于诊断 |
 
+<a id="tls-latency"></a>
+
+### HTTPS 与 WSS 耗时诊断（0.3.3）
+
+在设备后台填写 HTTPS 根地址，固件保留端口和反代前缀，自动生成对应的 WSS 地址。完整检查使用同一个 HTTP 客户端先请求 `/healthz` 再请求 `/device`。代理允许持久连接时只需建连一次。两次请求都保留认证头，禁止跟随重定向。
+
+新建工程默认启用 `CONFIG_ESP_TLS_CLIENT_SESSION_TICKETS=y` 和 `CONFIG_ESP_HTTP_CLIENT_ENABLE_CUSTOM_TRANSPORT=y`。已有工程需核对本地 `sdkconfig` 的这两项，修改后运行 `idf.py reconfigure` 和 `idf.py build`。同一设备地址的检查、心跳和 WSS 通过 ESP-IDF 共享短期 TLS 会话，最多使用 10 分钟。仅缓存在内存中，切换端点或建连失败时清除。代理可以拒绝恢复并执行完整握手。证书链、主机名和设备令牌校验继续生效。网页配置读写独立建连。
+
+待机时不维持语音连接。正常会话结束后留出 5 秒再报到，给连续按键让路。收到按键后暂停发起新的后台检查，正在进行的同步网络调用仍可能等到返回。安全连接的检测和对话期间请求最高 CPU 频率，WSS 升级后对实时数据启用 `TCP_NODELAY`。待机恢复原来的动态调频和 Wi-Fi 省电策略。实机验收要一起观察续航、上行丢帧和播放欠载。
+
+在「设备状态 → 对话诊断」对比三组数据。第一组重启后按键，第二组结束会话后再次按键，第三组在同一会话内连续追问。使用相同的 Wi-Fi、音色、欢迎语和问题，每组重复几次。记录中位数和较慢的样本，不要把开机校时、欢迎语时长或网络重试计入每轮推理。
+
+| 观察值 | 含义和排查方向 |
+|---|---|
+| 完整检测 / 建连次数 | 最近一次完整检查的耗时与实际连通次数，不被定期心跳覆盖。成功时若为 2，检查代理是否在第一个响应后关闭连接。 |
+| 建连前等待 / WS 建连 | 前者从按键松开到网络任务开始处理，含音频恢复与可能的后台等待。后者包含 TCP、TLS、HTTP 升级及服务端握手鉴权，不单独代表 TLS。 |
+| 协议应答 / TLS 恢复尝试 | 从 WS 连通到收到 `hello_response`。显示“是”表示设备尝试使用缓存，不证明代理接受了恢复。 |
+| 按键至可说话 | 到麦克风完成初始清理为止，包含启用的欢迎语。自动重连后以本次重连开始为起点。 |
+| 识别收尾 / 首帧 / 首播 | 识别收尾从 `finalizing` 算到识别字幕。首帧、首播从识别字幕算起，无识别字幕时从回答字幕算起。持续追问复用已建立的 WSS，优先对照服务端 `VOICE_TRACE` 的 `vad_tail_ms`、`asr_final_ms`、`llm_first_content_ms`、`tts_first_audio_ms` 和 `write_wait_ms`。 |
+
+反代可对照 [Nginx 示例](../agent_server/deploy/nginx-voice.conf.example) 或 [Caddy 示例](../agent_server/deploy/Caddyfile.example)。Nginx 的 `$ssl_session_reused` 为 `r` 才表示该连接实际复用了 TLS 会话。WebSocket 访问日志通常在连接结束时写入，整条会话的 `$request_time` 不能当作建连耗时。
+
 ### 核心 C 调参（0.3.1）
 
-- 语音按键优先于后台健康检查；进行中的 `/healthz`、`/device` 请求会被主动中止，单次探测超时缩到 1.5 秒。固件状态页的 `tail_ms`、`stale`、`input_gain_db` 可直接核对。
+- 单次探测的网络超时参数为 1.5 秒。固件状态页的 `tail_ms`、`stale`、`input_gain_db` 可直接核对。
 - 尾音保护按播放峰值选择 `120` 或 `160` ms，DMA 残留默认清理 `4` 帧；0.3.2 起冷启动、播放后和取消场景的清理帧数可分别配置（0–8 帧）。相关 CMake 缓存变量为 `YEE_TAIL_QUIET_MS`、`YEE_TAIL_LOUD_MS`、`YEE_INPUT_GAIN_DB`、`YEE_STALE_FRAMES`、`YEE_STALE_COLD_FRAMES`、`YEE_STALE_PLAY_FRAMES` 和 `YEE_STALE_CANCEL_FRAMES`（后两项默认跟随 `YEE_STALE_FRAMES`，取消场景默认 `4`）。需要 A/B 时例如：
 
 ```powershell
@@ -315,7 +337,7 @@ idf.py -DYEE_INPUT_GAIN_DB=24 build
 | `components/network/`、`components/storage/` | Wi-Fi 重试、校时、热点、最多 8 组 NVS 网络凭据、控制偏好 `prefs_v1`、自动回退 |
 | `components/ui/` | 时钟、双页配网、对话与故障提示，按 8 像素页差分刷新，长字幕每 4 秒翻页 |
 | `components/admin/routes.cpp`、`web/index.html` | 手机管理页、板端鉴权、网络扫描、状态查询与控制、检测和配置保存 |
-| `tests/` | 9 项 CTest（657 种切分、CRC、序号回绕、问候超时、字幕分页、控制、电池曲线、设置等）与管理页脚本、服务端联调 |
+| `tests/` | 10 项 CTest（657 种切分、CRC、序号回绕、连接复用、问候超时、字幕分页、控制、电池曲线、设置等）与管理页脚本、服务端联调 |
 
 <a id="acceptance"></a>
 
@@ -325,7 +347,9 @@ idf.py -DYEE_INPUT_GAIN_DB=24 build
 
 2026-12-13，固件 0.3.1 的 6 项 CTest、管理页脚本和四组各 10 轮的模拟对话通过。使用本机 ESP-IDF 5.5.4 官方 GCC 工具链完整构建，应用镜像约 1.38 MB，已烧录到 `COM13`（ESP32-C3 rev v0.4），启动日志确认版本 0.3.1、Wi-Fi 连接和 ES8311 初始化正常。真机语音时序仍需按《优化方案》第 11.2 节验收。
 
-2026-12-22，当前 0.3.2 的 9 项主机 CTest 和管理页脚本重新通过；同级 AgentServer 2.1.0 全量 `pytest` 445 项通过。本轮未重新执行 ESP-IDF 固件构建与真机测量。
+2026-12-23，0.3.3 使用 ESP-IDF 5.5.4 和 ESP Clang 19.1.2 完成独立验证构建，镜像校验通过。10 项主机 CTest、管理页脚本以及同级 AgentServer 2.2.0 的 4 组模拟联调通过。联调覆盖两种协议和欢迎语开关，每组 10 轮，逐字节比对解码 PCM。主机模拟未经过实际 TLS 代理，仍需真机确认握手、语音延时及耗电。
+
+2026-12-22，0.3.2 的 9 项主机 CTest 和管理页脚本通过，同级 AgentServer 2.1.0 全量 `pytest` 445 项通过。
 
 ### 实机测试目标
 

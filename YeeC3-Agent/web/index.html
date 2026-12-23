@@ -74,7 +74,7 @@ dt{flex-shrink:0}dd{overflow-wrap:anywhere;text-align:right;font-size:14px;font-
 <div class="actions"><button type="button" id="muteToggle">静音 / 恢复</button><button type="button" id="screenToggle">关屏 / 打开屏幕</button></div>
 </div>
 <div class="card"><div class="row spread"><h2>硬件与系统</h2><button id="refresh">刷新状态</button></div><dl id="hardware"></dl></div>
-<div class="card"><h2>对话诊断</h2><dl id="metrics"></dl><p>首帧与首播均从收到识别字幕开始计时。</p></div>
+<div class="card"><h2>对话诊断</h2><dl id="metrics"></dl><p>建连耗时含网络连接和 WebSocket 升级。TLS 恢复尝试只表示设备提供了会话信息。首帧和首播从收到识别字幕算起，无识别字幕时从收到回答字幕算起。</p></div>
 <div class="card danger"><h2>恢复出厂设置</h2>
 <p>清除本机保存的 Wi-Fi、AgentServer 地址和设备令牌，重启后进入配网热点。AgentServer 上的设备记录不受影响。</p>
 <div class="actions"><button class="danger" id="factory">恢复出厂设置</button><small>此操作不可撤销</small></div>
@@ -196,6 +196,9 @@ function render(s,initial){
  ['运行时间',Math.floor(s.uptime_s/3600)+' 小时 '+Math.floor(s.uptime_s/60)%60+' 分钟'],['时间同步',s.clock?'已同步':'等待中'],
  ['可用 / 最低内存',kb(s.heap)+' / '+kb(s.heap_min)],['最大连续内存',kb(s.largest)],['显示屏','SSD1306 · 128 × 64'],['音频','ES8311 · 16 kHz']]);
  rows('metrics',[['最近错误',s.failure||'—'],['Wi-Fi 原因码',s.wifi_reason],['对话轮数 / 重试',s.turns+' / '+s.retries],['播放缓存 / 峰值',s.buffered+' / '+s.high_water+' 帧'],
+ ['完整检测 / 建连次数',ms(s.full_check_ms)+' / '+(s.full_connections??'—')],['按键至可说话',ms(s.mic_ready_ms)],
+ ['建连前等待 / WS 建连',ms(s.ws_wait_ms)+' / '+ms(s.ws_upgrade_ms)],['协议应答 / TLS 恢复尝试',ms(s.ws_hello_ms)+' / '+(s.ws_upgrade_ms?(s.tls_resume_attempted?'是':'否'):'—')],
+ ['上行排队均值 / 峰值',ms(s.up_lag_avg_ms)+' / '+ms(s.up_lag_max_ms)],['识别收尾',ms(s.recognize_ms)],
  ['下行 / 缺序 / CRC',s.frames+' / '+s.gaps+' / '+s.crc],['欠载 / 下行丢帧 / 上行丢帧',s.underruns+' / '+s.down_drops+' / '+s.drops],['首帧 / 首播',ms(s.first_audio_ms)+' / '+ms(s.first_play_ms)],['尾音 / DMA 清理 / 输入增益',s.tail_ms+' ms / '+s.stale+' 帧 / '+s.input_gain_db+' dB'],['Wi-Fi 重试',s.wifi_failures]]);
  $('tab2').disabled=!s.can_service;$('tab3').disabled=!s.can_service||!s.service;
  $('probe').disabled=s.busy||s.check==='running'||!s.service;$('scan').disabled=!s.can_net||s.busy;

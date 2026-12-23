@@ -8,6 +8,7 @@
 #include "control.hpp"
 #include "preferences.hpp"
 #include "esp_log.h"
+#include "esp_pm.h"
 #include "esp_app_desc.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -27,6 +28,7 @@ bool expect_greeting=true,worker_ready=false,portal_mode=false;
 Probe probe;
 bool maintaining=false, heartbeat_busy=false;
 uint32_t checked_at=0, next_check=0;
+uint32_t last_full_check_ms=0,last_full_connections=0;
 unsigned missed=0;
 uint8_t peak_level=0;
 
@@ -480,6 +482,7 @@ void voice_io(void*) {
             if (!ok) {
                 audio_fault=true;
                 press_after_resume=false;
+                if (!link.call.busy()) set_voice_priority(false);
                 ESP_LOGE("voice","codec resume failed");
             } else {
                 audio_open=true;
@@ -522,6 +525,7 @@ void voice_io(void*) {
             epoch=call.epoch();
             play=call.session.playback(pcm,now_ms());
             listen=call.session.listening();
+            if (listen && last_phase!=Phase::Listen) call.note_mic_ready(now_ms());
             tail=call.session.phase()==Phase::Tail;
             note_phase(call.session.phase());
             if (call.busy() || play || listen || tail) audio_active_at=now_ms();
@@ -556,19 +560,30 @@ void voice_io(void*) {
         if (epoch!=call.epoch()) continue;
         if (listen && call.session.listening() && level>peak_level) peak_level=uint8_t(level);
         if (!ok) call.fail(Failure::Codec,now_ms());
-        else if (listen && call.session.listening() && !call.mic.capture(pcm,now_ms()))
-            call.fail(Failure::Lag,now_ms());
+        else if (listen && call.session.listening()) {
+            const bool ready=call.mic_ready();
+            if (!call.mic.capture(pcm,now_ms())) call.fail(Failure::Lag,now_ms());
+            else if (!ready && call.mic_ready()) {
+                call.note_mic_ready(now_ms());
+                // Do not wait for the next 200 ms OLED refresh after DMA drain.
+                notify_screen();
+            }
+        }
     }
 }
 void network_worker(void*) {
     network_task=xTaskGetCurrentTaskHandle();
+    esp_pm_lock_handle_t fast=nullptr;
+    if (uri.rfind("wss://",0)==0 &&
+        esp_pm_lock_create(ESP_PM_CPU_FREQ_MAX,0,"voice_tls",&fast)!=ESP_OK)
+        fast=nullptr;
     for (;;) {
         bool check=false, start=false, pulse=false;
         {
             Lock lock(link.mutex);
             if (!portal_mode && !maintaining && worker_ready) {
                 const auto now=now_ms();
-                if (!link.call.busy()) set_voice_priority(false);
+                if (!link.call.busy() && !press_after_resume) set_voice_priority(false);
                 if (!online() && !link.call.busy()) {
                     probe.result=Check::Offline;
                     next_check=now;
@@ -576,7 +591,7 @@ void network_worker(void*) {
                 check=link.checking;
                 if (!check && link.call.busy())
                     start=link.call.begin(now,online(),clock_ready(),expect_greeting);
-                if (!check && !link.call.busy() && online() && int32_t(now-next_check)>=0) {
+                if (!check && !link.call.busy() && !press_after_resume && online() && int32_t(now-next_check)>=0) {
                     check=true;
                     pulse=probe.usable() && probe.heartbeat;
                     heartbeat_busy=true;
@@ -584,11 +599,15 @@ void network_worker(void*) {
                 }
             }
         }
+        // Keep idle DFS/light sleep. Only boost while checking or serving a
+        // secure call, including the handshake performed by the WS task.
+        const bool boosted=(check || start) && fast && esp_pm_lock_acquire(fast)==ESP_OK;
         if (check) {
             Probe result;
             if (!online()) result.result=Check::Offline;
             else if (!clock_ready()) result.result=Check::Clock;
             else {
+                if (uri.rfind("wss://",0)==0) apply_wifi_ps(WifiPs::None);
                 result=check_service(uri,token,pulse);
                 // Heartbeat requests skip /healthz; keep the last version if
                 // an older server does not include it in /device.
@@ -596,8 +615,21 @@ void network_worker(void*) {
                     std::memcpy(result.version,probe.version,sizeof(result.version));
             }
             Lock lock(link.mutex);
+            // An interrupted background probe must not invalidate the last
+            // good state or report a fresh heartbeat without a server reply.
+            if (voice_priority() && probe.usable() && !result.usable() &&
+                result.result!=Check::Auth && result.result!=Check::Unconfigured) {
+                next_check=now_ms()+3000;
+                link.checking=heartbeat_busy=false;
+                if (boosted) esp_pm_lock_release(fast);
+                continue;
+            }
             checked_at=now_ms();
             if (pulse) result.idle_s=probe.idle_s;
+            else {
+                last_full_check_ms=result.elapsed_ms;
+                last_full_connections=result.connections;
+            }
             const bool transient=result.result==Check::Network || result.http>=500;
             if (pulse && transient && missed==0) {
                 ++missed;
@@ -629,13 +661,18 @@ void network_worker(void*) {
             if (!link.call.busy() && (fault==Failure::Connect || fault==Failure::Lost)) {
                 probe.result=Check::Network;
                 next_check=now_ms()+10000;
-            } else next_check=now_ms();
+            } else {
+                // The server already refreshes presence during and at the
+                // end of a call. Leave a short window for the next press.
+                next_check=now_ms()+(probe.usable()?5000:0);
+            }
         }
+        if (boosted) esp_pm_lock_release(fast);
         if (online()) {
             bool idle;
             {
                 Lock lock(link.mutex);
-                idle=!link.call.busy() && !link.checking && !maintaining && !portal_mode;
+                idle=!link.call.busy() && !press_after_resume && !link.checking && !maintaining && !portal_mode;
             }
             apply_wifi_ps(idle?WifiPs::MinModem:WifiPs::None);
         }
@@ -644,14 +681,11 @@ void network_worker(void*) {
             Lock lock(link.mutex);
             if (!portal_mode && !maintaining && worker_ready) {
                 if (link.checking) wait=0;
+                else if (online() && link.call.pending()) wait=link.call.retry_in(now_ms());
                 else if (online()) {
                     const auto now=now_ms();
                     const int32_t left=int32_t(next_check)-int32_t(now);
                     wait=left<=0?0:uint32_t(left);
-                    // While a lost session waits for its 1 s / 4 s retry,
-                    // sleep until that deadline instead of recalculating 0.
-                    const auto retry=link.call.retry_in(now);
-                    if (retry>wait) wait=retry;
                     if (wait>20000) wait=20000;
                     // Never hot-spin the only idle task when nothing is due.
                     if (!wait) wait=20;
@@ -844,6 +878,7 @@ void toggle_voice() {
     if (!audio_open || audio_suspending) {
         press_after_resume=true;
         press_at=now;
+        set_voice_priority(true);
         notify_voice();
         return;
     }
@@ -870,14 +905,14 @@ void stop_voice() {
 }
 bool set_maintenance(bool enter) {
     Lock lock(link.mutex);
-    if (enter && (maintaining || link.checking || heartbeat_busy || link.call.busy())) return false;
+    if (enter && (maintaining || link.checking || heartbeat_busy || press_after_resume || link.call.busy())) return false;
     maintaining=enter;
     if (!enter) notify_network();
     return true;
 }
 bool request_check() {
     Lock lock(link.mutex);
-    if (!worker_ready || portal_mode || maintaining || heartbeat_busy || link.checking || link.call.busy()) return false;
+    if (!worker_ready || portal_mode || maintaining || heartbeat_busy || link.checking || press_after_resume || link.call.busy()) return false;
     probe={};
     probe.result=Check::Running;
     link.checking=true;
@@ -892,6 +927,8 @@ Diagnostics diagnostics() {
     d.audio_fault=audio_fault;
     d.maintenance=maintaining || heartbeat_busy || link.checking || link.call.busy();
     d.checked_ago=checked_at?(now_ms()-checked_at)/1000:0;
+    d.full_check_ms=last_full_check_ms;
+    d.full_connections=last_full_connections;
     return d;
 }
 void snapshot(VoiceDisplay& view) {

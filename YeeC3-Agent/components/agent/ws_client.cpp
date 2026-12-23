@@ -1,7 +1,10 @@
 #include "ws_client.hpp"
+#include "agent_tls.hpp"
 #include "esp_crt_bundle.h"
+#include "esp_log.h"
 #include "esp_websocket_client.h"
 #include "esp_timer.h"
+#include "lwip/sockets.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include <cstdio>
@@ -10,12 +13,52 @@
 namespace yee {
 uint32_t now_ms() { return uint32_t(esp_timer_get_time()/1000); }
 namespace {
+struct SocketContext {
+    Link& link;
+    esp_transport_handle_t ws=nullptr;
+    bool resume_attempted=false,connected=false;
+    // The external WebSocket transport owns only its own frame buffers.
+    // network_worker keeps the TLS parent exclusively until client_destroy.
+    ~SocketContext() {
+        if (ws) {
+            esp_transport_destroy(ws);
+            agent_tls().finish(connected);
+        }
+    }
+    bool setup(const std::string& uri,const std::string& headers) {
+        auto tls=agent_tls().prepare(uri);
+        if (!tls) return false;
+        resume_attempted=agent_tls().has_session();
+        ws=esp_transport_ws_init(tls);
+        if (!ws) { agent_tls().finish(false); return false; }
+        const auto path=uri.find('/',6); // normalized wss://host[:port][/prefix]/ws
+        if (path==std::string::npos) return false;
+        esp_transport_ws_config_t config{};
+        config.ws_path=uri.c_str()+path;
+        config.headers=headers.c_str();
+        config.propagate_control_frames=true;
+        return esp_transport_set_default_port(ws,443)==ESP_OK &&
+            esp_transport_ws_set_config(ws,&config)==ESP_OK;
+    }
+};
 void socket_event(void* arg,esp_event_base_t,int32_t id,void* data) {
-    auto& link=*static_cast<Link*>(arg);
+    auto& ctx=*static_cast<SocketContext*>(arg);
+    auto& link=ctx.link;
+    if (id==WEBSOCKET_EVENT_CONNECTED && ctx.ws) {
+        const int fd=esp_transport_get_socket(ctx.ws);
+        const int enabled=1;
+        if (fd<0 || setsockopt(fd,IPPROTO_TCP,TCP_NODELAY,&enabled,sizeof(enabled))!=0)
+            ESP_LOGW("voice","TCP_NODELAY unavailable");
+        agent_tls().connected();
+    }
     Lock lock(link.mutex);
     auto& call=link.call;
     if (!call.active()) return;
-    if (id==WEBSOCKET_EVENT_CONNECTED) { link.connected=true; return; }
+    if (id==WEBSOCKET_EVENT_CONNECTED) {
+        link.connected=ctx.connected=true;
+        call.upgraded(now_ms(),ctx.resume_attempted);
+        return;
+    }
     if (id==WEBSOCKET_EVENT_DISCONNECTED || id==WEBSOCKET_EVENT_CLOSED || id==WEBSOCKET_EVENT_ERROR) {
         // A drop after the WebSocket upgrade is a transient transport failure
         // and may retry; a failed upgrade (token/HTTP) never reached CONNECTED
@@ -67,10 +110,15 @@ void run_socket(Link& link,const std::string& uri,const std::string& headers,boo
     cfg.buffer_size=1536;
     cfg.task_stack=8192;
     cfg.task_prio=6;
-    if (uri.rfind("wss://",0)==0) cfg.crt_bundle_attach=esp_crt_bundle_attach;
+    SocketContext context{link};
+    if (uri.rfind("wss://",0)==0) {
+        cfg.crt_bundle_attach=esp_crt_bundle_attach;
+        if (context.setup(uri,headers)) cfg.ext_transport=context.ws;
+        else { fail(Failure::Connect); return; }
+    }
     auto client=esp_websocket_client_init(&cfg);
     if (!client) { fail(Failure::Connect); return; }
-    if (esp_websocket_register_events(client,WEBSOCKET_EVENT_ANY,socket_event,&link)!=ESP_OK ||
+    if (esp_websocket_register_events(client,WEBSOCKET_EVENT_ANY,socket_event,&context)!=ESP_OK ||
         esp_websocket_client_start(client)!=ESP_OK) {
         esp_websocket_client_destroy(client);
         fail(Failure::Connect);

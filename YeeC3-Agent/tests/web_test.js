@@ -52,6 +52,14 @@ async function login(){ids.user.value='admin';ids.password.value='correct';await
  assert.equal(ids.savedBox.hidden,false);assert.equal(ids.savedWifi.children.length,2);
  assert.equal(loc.hash,'#view-status');assert.equal(ids.socket.value,'wss://a.test/ws');
  assert.equal(ids.agentVersion.textContent,'服务端版本 1.10.0');
+ Object.assign(status,{full_check_ms:410,full_connections:1,ws_wait_ms:32,ws_upgrade_ms:168,
+    ws_hello_ms:60,mic_ready_ms:282,tls_resume_attempted:true});
+ await poll();
+ const metrics=Object.fromEntries(ids.metrics.children.map(cell=>cell.children.map(node=>node.textContent)));
+ assert.equal(metrics['完整检测 / 建连次数'],'410 ms / 1');
+ assert.equal(metrics['按键至可说话'],'282 ms');
+ assert.equal(metrics['建连前等待 / WS 建连'],'32 ms / 168 ms');
+ assert.equal(metrics['协议应答 / TLS 恢复尝试'],'60 ms / 是');
  ids.tab2.onclick();assert.equal(loc.hash,'#view-service');ids.root.value='https://draft.test';await poll();
  assert.equal(ids.root.value,'https://draft.test');
  const count=calls.length;await ids.connection.onsubmit(event);assert.equal(calls.length,count);

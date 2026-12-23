@@ -64,6 +64,10 @@ bool Conversation::begin(uint32_t now,bool online,bool clock_ready,bool greeting
     interrupted_=false;
     invalidate();
     mic.reset();
+    timing_={};
+    timing_.wait_ms=recovering_?0:now-since_;
+    started_at_=upgraded_at_=now;
+    waiting_mic_=true;
     session.start(now,greeting);
     failure_=Failure::None;
     if (!online || !clock_ready) {
@@ -71,6 +75,16 @@ bool Conversation::begin(uint32_t now,bool online,bool clock_ready,bool greeting
         return false;
     }
     return true;
+}
+void Conversation::upgraded(uint32_t now,bool resume_attempted) {
+    upgraded_at_=now;
+    timing_.upgrade_ms=now-started_at_;
+    timing_.resume_attempted=resume_attempted;
+}
+void Conversation::note_mic_ready(uint32_t now) {
+    if (!waiting_mic_ || !mic_ready()) return;
+    timing_.ready_ms=timing_.wait_ms+(now-started_at_);
+    waiting_mic_=false;
 }
 void Conversation::fail(Failure reason,uint32_t now) {
     if (!active()) return;
@@ -129,7 +143,10 @@ void Conversation::receive(uint8_t op,const uint8_t* data,size_t n,bool end,uint
         invalidate();
         return;
     }
-    if (before==Phase::Hello && session.phase()!=Phase::Hello) recovering_=false;
+    if (before==Phase::Hello && session.phase()!=Phase::Hello) {
+        timing_.hello_ms=now-upgraded_at_;
+        recovering_=false;
+    }
     if (before!=Phase::Listen && session.listening() && before!=Phase::Hello) {
         // Every non-cold recovery, including turn.error/control.complete,
         // starts a fresh DMA boundary. Old reads cannot enter the new queue.

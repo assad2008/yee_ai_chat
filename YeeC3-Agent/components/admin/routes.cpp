@@ -210,6 +210,13 @@ static esp_err_t status(httpd_req_t* r) {
     num("up_lag_ms",d.lag_ms);
     num("up_lag_max_ms",d.lag_max_ms);
     num("up_lag_avg_ms",d.lag_avg_ms);
+    num("full_check_ms",d.full_check_ms);
+    num("full_connections",d.full_connections);
+    num("ws_wait_ms",d.connection.wait_ms);
+    num("ws_upgrade_ms",d.connection.upgrade_ms);
+    num("ws_hello_ms",d.connection.hello_ms);
+    num("mic_ready_ms",d.connection.ready_ms);
+    flag("tls_resume_attempted",d.connection.resume_attempted);
     num("first_audio_ms",a.first_audio_ms);
     num("first_play_ms",a.first_play_ms);
     str("check",check_name(s.result));

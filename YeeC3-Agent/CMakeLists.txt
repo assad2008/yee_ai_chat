@@ -20,4 +20,4 @@ foreach(discard YEE_STALE_FRAMES YEE_STALE_COLD_FRAMES YEE_STALE_PLAY_FRAMES YEE
     endif()
 endforeach()
 include($ENV{IDF_PATH}/tools/cmake/project.cmake)
-project(yee_xmini_c3 VERSION 0.3.2)
+project(yee_xmini_c3 VERSION 0.3.3)

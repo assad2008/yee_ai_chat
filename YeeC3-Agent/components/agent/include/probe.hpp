@@ -12,6 +12,7 @@ struct Probe {
     bool mock=false, nls=false, llm=false, authenticated=false;
     uint32_t idle_s=0;
     bool heartbeat=false;
+    uint32_t elapsed_ms=0,connections=0;
     // Last valid AgentServer version reported by /healthz or /device.
     char version[32]{};
     bool usable() const { return result==Check::Ready || result==Check::Mock; }

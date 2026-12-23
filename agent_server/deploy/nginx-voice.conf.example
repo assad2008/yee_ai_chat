@@ -1,0 +1,29 @@
+# Merge into the existing HTTPS virtual host. Keep its certificate, device
+# access restrictions and existing routes. Adapt the port and path prefix.
+# Reference: https://nginx.org/en/docs/http/websocket.html
+#
+# Optional diagnostics, defined in http {}. Avoid query strings and tokens.
+# log_format yee_voice '$time_iso8601 $uri status=$status conn=$connection '
+#                      'requests=$connection_requests tls_reused=$ssl_session_reused '
+#                      'upstream_connect=$upstream_connect_time upstream_header=$upstream_header_time';
+#
+# Inside the existing server {}. Reuse existing cache settings if present.
+# ssl_session_cache shared:YeeVoice:1m;
+# ssl_session_timeout 10m;
+# keepalive_timeout 30s;
+# access_log /var/log/nginx/yee-voice.log yee_voice;
+#
+# Keep /healthz, /device, /device/agent-config and the management app on
+# their existing routes. Do not send Connection: upgrade on ordinary HTTP.
+location = /ws {
+    proxy_pass http://127.0.0.1:8000;
+    proxy_http_version 1.1;
+    proxy_set_header Host $http_host;
+    proxy_set_header Upgrade $http_upgrade;
+    proxy_set_header Connection "upgrade";
+    proxy_set_header Authorization $http_authorization;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_read_timeout 90s;
+    proxy_send_timeout 90s;
+}

@@ -8,6 +8,11 @@ enum class Failure {
 };
 const char* label(Failure failure);
 
+struct ConnectionTiming {
+    uint32_t wait_ms=0,upgrade_ms=0,hello_ms=0,ready_ms=0;
+    bool resume_attempted=false;
+};
+
 // Serialize with a single short lock. Only the network worker may call begin()
 // and only after the previous client (including its callbacks) was destroyed.
 class Conversation {
@@ -29,6 +34,9 @@ public:
     Failure failure() const { return failure_; }
     uint32_t epoch() const { return epoch_; }
     uint32_t retries() const { return retries_; }
+    const ConnectionTiming& timing() const { return timing_; }
+    void upgraded(uint32_t now,bool resume_attempted);
+    void note_mic_ready(uint32_t now);
     // Milliseconds until this conversation may retry, or 0 when it can start
     // now. The network task sleeps until this deadline instead of spinning.
     uint32_t retry_in(uint32_t now) const;
@@ -37,6 +45,9 @@ private:
     bool pending_=false, interrupted_=false, repeat_=false;
     bool recovering_=false, pressed_=false;
     uint32_t epoch_=0, retries_=0, since_=0, last_press_=0;
+    ConnectionTiming timing_{};
+    uint32_t started_at_=0, upgraded_at_=0;
+    bool waiting_mic_=false;
     Failure failure_=Failure::None;
 };
 } // namespace yee

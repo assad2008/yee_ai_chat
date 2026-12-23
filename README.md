@@ -4,8 +4,8 @@ YeeXiaozhi 是一套运行在 **Xmini-C3 原版 Wi-Fi 板**上的桌面语音助
 
 | 模块 | 职责 | 开发入口 |
 | --- | --- | --- |
-| [YeeC3-Agent](YeeC3-Agent/README.md) · [0.3.2](YeeC3-Agent/CMakeLists.txt) | 设备配网、录音与播放、OLED 显示、按键控制、本地 Web 管理、硬件语音控制与场景联动 | [固件主程序](YeeC3-Agent/main/)、[板级驱动](YeeC3-Agent/boards/xmini_c3/)、[控制模块](YeeC3-Agent/components/control/) |
-| [AgentServer](agent_server/README.md) · [2.1.0](agent_server/app/core/version.py) | 语音断句、识别、模型对话、工具调用、设备语音控制、语音合成，以及设备与会话管理 | [FastAPI 入口](agent_server/app/main.py)、[语音处理](agent_server/app/services/)、[配置模板](agent_server/.env.example) |
+| [YeeC3-Agent](YeeC3-Agent/README.md) · [0.3.3](YeeC3-Agent/CMakeLists.txt) | 设备配网、录音与播放、OLED 显示、按键控制、本地 Web 管理、硬件语音控制与场景联动 | [固件主程序](YeeC3-Agent/main/)、[板级驱动](YeeC3-Agent/boards/xmini_c3/)、[控制模块](YeeC3-Agent/components/control/)、[HTTPS 与 WSS 耗时诊断](YeeC3-Agent/README.md#tls-latency) |
+| [AgentServer](agent_server/README.md) · [2.2.0](agent_server/app/core/version.py) | 语音断句、识别、模型对话、工具调用、设备语音控制、语音合成，以及设备与会话管理 | [FastAPI 入口](agent_server/app/main.py)、[语音处理](agent_server/app/services/)、[配置模板](agent_server/.env.example) |
 
 设备通过 WebSocket 与自建 AgentServer 双向传输 16 kHz、16 位、单声道 PCM。每帧 20 ms，包含 640 字节音频和 16 字节[协议头](agent_server/app/core/protocol.py)。设备无需小智云激活。原厂固件使用的 Opus 协议与本项目不同，仅修改原厂服务地址无法接入。
 
@@ -120,7 +120,7 @@ idf.py --version
 | 健康检查正常，按键后连接失败 | 检查反向代理是否转发 `/ws` 的 WebSocket 升级和鉴权头，同时放行 `/device` 和 `/device/agent-config` |
 | 多台设备只显示一台在线 | 检查是否共用令牌。待机设备依靠周期报到维持在线，活跃会话数与在线设备数含义不同 |
 | 对话能收发，但回答不随问题变化 | 检查服务端 `MOCK_PIPELINE` 和 `LLM_PROVIDER`，修改 `.env` 后重启服务 |
-| 语音调音量或屏幕没生效 | 确认固件为 0.3.2、服务端为 2.1.0，且握手已协商 `control_v1`。一次只说一个操作、数值要明确；含糊句、复合句或设备不支持时会先追问或说明原因 |
+| 语音调音量或屏幕没生效 | 确认固件至少为 0.3.2、服务端至少为 2.1.0，且握手已协商 `control_v1`。一次只说一个操作，数值要明确。 |
 
 ## 设计与参考资料
 

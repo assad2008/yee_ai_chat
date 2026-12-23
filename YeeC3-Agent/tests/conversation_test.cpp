@@ -548,10 +548,33 @@ static void reviewed_turn_boundaries_test() {
     call.tick(103311);
     CHECK(!call.active()); // rejected candidate cannot extend idle timeout
 }
+static void connection_timing_test() {
+    Conversation c;
+    // Include codec/probe wait, even when the millisecond counter wraps.
+    c.press(0xfffffff0u);
+    CHECK(c.begin(4,true,true,false));
+    c.upgraded(134,true);
+    constexpr char ack[]=R"({"type":"hello_response","code":200})";
+    c.receive(1,reinterpret_cast<const uint8_t*>(ack),sizeof(ack)-1,true,184);
+    c.note_mic_ready(185);
+    CHECK(c.timing().ready_ms==0);
+    Pcm frame{};
+    for (int i=0;i<4;++i) CHECK(c.mic.capture(frame,200));
+    c.note_mic_ready(200);
+    c.note_mic_ready(900);
+    const auto t=inspect(c,{},true).connection;
+    CHECK(t.wait_ms==20 && t.upgrade_ms==130 && t.hello_ms==50 && t.ready_ms==216);
+    CHECK(t.resume_attempted);
+    c.fail(Failure::Lost,1200);
+    CHECK(c.begin(2200,true,true,false));
+    CHECK(!c.timing().resume_attempted && !c.timing().ready_ms && !c.timing().wait_ms);
+}
 static void probe_test() {
     std::string url;
     CHECK(endpoint("wss://host:8080/a/ws/",false,url) && url=="wss://host:8080/a/ws");
     CHECK(service_root(url)=="https://host:8080/a");
+    CHECK(endpoint("https://192.0.2.2:808/",false,url) && url=="wss://192.0.2.2:808/ws");
+    CHECK(service_root(url)=="https://192.0.2.2:808");
     CHECK(endpoint("ws://localhost/ws/ws",true,url) && url=="ws://localhost/ws");
     CHECK(service_root(url)=="http://localhost");
     CHECK(!endpoint("ws://host",false,url));
@@ -591,6 +614,7 @@ int main() {
     reviewed_turn_boundaries_test();
     idle_negotiation_test();
     sequence_wrap_test();
+    connection_timing_test();
     probe_test();
     std::puts("PASS capture age, stale DMA, cancellation, bounded recovery, timing, "
               "per-turn peak, playback gaps, fragment cancel, finalizing, idle, checks");

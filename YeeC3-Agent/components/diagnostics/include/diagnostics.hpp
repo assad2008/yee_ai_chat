@@ -4,6 +4,8 @@
 namespace yee {
 struct Diagnostics {
     Probe service;
+    ConnectionTiming connection;
+    uint32_t full_check_ms=0,full_connections=0;
     Stats audio;
     Phase phase=Phase::Idle;
     Failure error=Failure::None;

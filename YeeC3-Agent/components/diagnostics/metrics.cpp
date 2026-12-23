@@ -3,6 +3,7 @@ namespace yee {
 Diagnostics inspect(const Conversation& call,const Probe& service,bool ready) {
     Diagnostics d;
     d.service=service;
+    d.connection=call.timing();
     d.audio=call.session.stats();
     d.phase=call.session.phase();
     d.error=call.failure();

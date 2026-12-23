@@ -116,5 +116,13 @@ int main(int argc, char** argv) {
             ++turns;
         }
     }
-    return turns==(greeting?11:10) && s.stats().turns==10 && played==(greeting?385:350) && !s.stats().gaps && audio.good()?0:7;
+    // A greeting has its own reply_text timing origin and completed playback.
+    const int expected_turns=greeting?11:10;
+    if (turns!=expected_turns || s.stats().turns!=unsigned(expected_turns) ||
+        played!=expected_turns*35 || s.stats().gaps || !audio.good()) {
+        std::fprintf(stderr,"turns=%d timed=%u played=%d gaps=%u\n",
+            turns,unsigned(s.stats().turns),played,unsigned(s.stats().gaps));
+        return 7;
+    }
+    return 0;
 }
