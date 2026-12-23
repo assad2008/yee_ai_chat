@@ -95,6 +95,7 @@ const ACTION_LABELS = {
   device_token_revealed: '查看设备 Token',
   device_deleted: '删除设备',
   prompt_preset_rejected: '拒绝修改模板',
+  dialogue_preview: '对话隔离预演',
 };
 
 export function actionLabel(action) {

@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>YeeAI 管理后台</title>
+<title>Yee Agent Server 管理后台</title>
 <link rel="icon" href="data:,">
 <link rel="stylesheet" href="/admin/assets/css/tokens.css">
 <link rel="stylesheet" href="/admin/assets/css/base.css">
@@ -35,7 +35,7 @@
   <section class="login-card">
     <div class="login-brand">
       <svg class="mark" viewBox="0 0 44 40" aria-hidden="true"><path d="M3 10v7M12 5v20M21 12v23M30 9v13M39 5v12" stroke="currentColor" fill="none" stroke-width="6" stroke-linecap="round"/></svg>
-      <span>AgentServer</span>
+      <span>Yee Agent Server</span>
     </div>
     <h2>管理员登录</h2>
     <p class="hint">使用服务端账号登录。首次使用请先初始化管理员。</p>
@@ -62,7 +62,7 @@
   <section class="login-card">
     <div class="login-brand">
       <svg class="mark" viewBox="0 0 44 40" aria-hidden="true"><path d="M3 10v7M12 5v20M21 12v23M30 9v13M39 5v12" stroke="currentColor" fill="none" stroke-width="6" stroke-linecap="round"/></svg>
-      <span>AgentServer</span>
+      <span>Yee Agent Server</span>
     </div>
     <h2>初始化管理员</h2>
     <p class="hint">第一次使用，请创建超级管理员账号。创建后此页面自动关闭。</p>
@@ -100,10 +100,10 @@
   <aside id="sidebar" class="sidebar" aria-label="主侧栏">
     <div class="sidebar-logo">
       <svg class="mark" viewBox="0 0 44 40" aria-hidden="true"><path d="M3 10v7M12 5v20M21 12v23M30 9v13M39 5v12" stroke="currentColor" fill="none" stroke-width="6" stroke-linecap="round"/></svg>
-      <span>AgentServer</span>
+      <span>Yee Agent Server</span>
     </div>
 
-    <nav class="nav-scroll" id="tabs" aria-label="YeeAI 管理后台导航">
+    <nav class="nav-scroll" id="tabs" aria-label="Yee Agent Server 管理后台导航">
       <p class="nav-group">工作台</p>
       <a class="tab active" data-nav="overview" href="/admin/overview" title="运行总览">
         <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg>
@@ -137,6 +137,10 @@
       </a>
 
       <p class="nav-group">运维</p>
+      <a class="tab" id="navDialogue" data-nav="dialogue" href="/admin/dialogue" title="对话调试" hidden>
+        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 6l-6 6 6 6M17 6l6 6-6 6M14 3l-4 18"/></svg>
+        <span>对话调试</span>
+      </a>
       <a class="tab" data-nav="audit" href="/admin/audit" title="审计日志">
         <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 2h11l4 4v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2z"/><path d="M8 10h8M8 15h5"/></svg>
         <span>审计日志</span>
@@ -200,6 +204,7 @@
             <p id="dashSubtitle">今天 · 正在读取运行状态</p>
           </div>
           <div class="panel-head-actions">
+            <a id="dashDebugBtn" class="table-link" href="/admin/dialogue" hidden>对话调试</a>
             <button id="dashRefreshBtn" class="ghost small" type="button">刷新</button>
           </div>
         </header>
@@ -212,7 +217,33 @@
 
           <div class="metrics" id="statGrid"></div>
 
-          <div class="split">
+          <!-- 第二期目标首页：最近轮次 + 单轮详情（仅在 capabilities.turns 开启时显示） -->
+          <div id="dashTurnsSplit" class="split" hidden>
+            <section class="card" style="display:flex;flex-direction:column">
+              <div class="card-head-row" style="margin-bottom:12px">
+                <div>
+                  <h2>最近对话</h2>
+                  <p class="card-desc">实时轮次摘要，筛选仅影响此处与右侧详情。</p>
+                </div>
+                <div class="actions">
+                  <select id="dashDeviceFilter" aria-label="按设备筛选" style="width:auto;min-height:32px;font-size:13px">
+                    <option value="">全部设备</option>
+                  </select>
+                </div>
+              </div>
+              <button id="dashNewTurnsBtn" type="button" class="ghost small" hidden style="margin-bottom:10px;align-self:flex-start"></button>
+              <div id="recentTurnsWrap" style="flex:1"></div>
+              <div class="card-foot">
+                <a id="dashAllSessionsLink" class="table-link" href="/admin/sessions">查看全部对话 →</a>
+                <span class="hint" id="dashTurnsUpdated">—</span>
+              </div>
+            </section>
+
+            <section class="card" id="dashTurnDetailCard"></section>
+          </div>
+
+          <!-- 第一期默认首页：最近会话 + 当前 AI 参数 -->
+          <div id="dashLegacySplit" class="split">
             <section class="card" style="display:flex;flex-direction:column">
               <div class="card-head-row">
                 <div>
@@ -788,6 +819,55 @@
             <div id="sessionDetailStatus" class="status" role="status" aria-live="polite" style="margin-top:12px"></div>
             <p class="hint" style="margin-top:12px">提示：单轮工具调用时序与首响分解将在服务端轮次采集上线后提供。</p>
           </section>
+        </div>
+      </section>
+
+      <!-- 对话调试（第二期隔离预演） -->
+      <section id="panel-dialogue" class="panel" hidden>
+        <header class="panel-head">
+          <div class="panel-head-title">
+            <h1>对话调试</h1>
+            <p>仅做规则与路由隔离预演（<code>dry_run=true</code>），不访问真实设备或外部接口。</p>
+          </div>
+          <span class="tag on">零副作用</span>
+        </header>
+
+        <div class="stack">
+          <div class="notice">
+            测试上下文与正式对话完全隔离，不会写入会话记录、学习进度、运行配置或向真实设备下发指令。
+          </div>
+
+          <div class="two">
+            <section class="card">
+              <h2>输入测试文本</h2>
+              <div class="form" style="margin-top:14px">
+                <div class="field">
+                  <label for="dialogueRole">测试角色</label>
+                  <select id="dialogueRole"></select>
+                </div>
+                <div class="field">
+                  <label for="dialogueInput">模拟识别文本（最多 200 字）</label>
+                  <textarea id="dialogueInput" rows="4" maxlength="200" placeholder="例如：二加四等于几？"></textarea>
+                </div>
+                <div class="field">
+                  <span class="field-title">快速示例</span>
+                  <div class="actions" id="dialogueExamples"></div>
+                </div>
+              </div>
+              <div id="dialogueStatus" class="status" role="status" aria-live="polite" style="margin-top:12px"></div>
+              <div class="form-actions">
+                <span class="hint">Ctrl+Enter 快速预演</span>
+                <button id="dialogueRunBtn" type="button">执行预演</button>
+              </div>
+            </section>
+
+            <section class="card">
+              <h2>预演结果</h2>
+              <div id="dialogueResult" style="margin-top:12px">
+                <p class="hint">输入一句话并点击“执行预演”查看意图、工具候选、阻断原因和副作用计数。</p>
+              </div>
+            </section>
+          </div>
         </div>
       </section>
 

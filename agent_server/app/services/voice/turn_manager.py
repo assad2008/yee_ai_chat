@@ -130,6 +130,10 @@ class TurnState:
     last_tool_status: str = ""
     tool_ms: int = 0
     dedup_hits: int = 0
+    # Logical tool calls and device command counts for Phase 2 diagnostics.
+    tool_calls: list[dict] = field(default_factory=list)
+    device_commands_sent: int = 0
+    device_ack_status: str = ""
     # Per-turn playback/downlink accounting.
     frames_failed: bool = False
     error_kind: str = ""

@@ -20,6 +20,7 @@ from .api.routes import health as health_routes
 from .api.routes import websocket as websocket_routes
 from .core.admin_auth import AdminAuthError, AdminStore
 from .core.devices import DeviceStore
+from .core.diagnostics import TurnDiagnosticsStore
 from .core.paths import WEB_DIR
 from .core.preflight import run_preflight
 from .core.prompt_presets import PromptPresetStore
@@ -237,6 +238,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
         app.state.settings = settings
         app.state.store = store
+        diagnostics = None
+        if settings.turn_diagnostics_enabled:
+            diagnostics = TurnDiagnosticsStore(settings.data_dir / "diagnostics.db")
+            diagnostics.init()
+            diagnostics.start()
+        app.state.diagnostics = diagnostics
         app.state.pipeline = AgentPipeline(
             settings,
             asr,
@@ -247,6 +254,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             runtime_defaults=app.state.runtime_defaults,
             tools=tools,
             devices=devices,
+            diagnostics=diagnostics,
         )
         app.state.active_sessions = 0
         app.state.started_at = time.time()
@@ -280,6 +288,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         try:
             yield
         finally:
+            if diagnostics is not None:
+                diagnostics.stop()
             if tools is not None:
                 await tools.aclose()
             await asr.aclose()
@@ -287,9 +297,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             await llm.aclose()
 
     app = FastAPI(
-        title="YeeAI Agent Server",
+        title="Yee Agent Server",
         version=SERVICE_VERSION,
-        description="YeeAI 设备 WebSocket PCM -> Alibaba ASR -> LLM -> Alibaba TTS.",
+        description="Yee Agent Server 设备 WebSocket PCM -> Alibaba ASR -> LLM -> Alibaba TTS.",
         lifespan=lifespan,
     )
 

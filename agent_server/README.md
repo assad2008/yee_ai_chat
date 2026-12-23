@@ -1,8 +1,8 @@
-# AgentServer · 自研实时语音 Agent（WebSocket + 阿里云 ASR/TTS）
+# Yee Agent Server · 自研实时语音 Agent（WebSocket + 阿里云 ASR/TTS）
 
 ## 1. 这是什么
 
-AgentServer 是本项目的自研语音服务（当前 **2.1.0**），对接 [YeeC3-Agent](../YeeC3-Agent/README.md) 固件（0.3.2，Xmini-C3 原版 Wi-Fi 板）。设备通过同一条 WebSocket `/ws` 上传 16 kHz / 16-bit / 单声道 PCM（20 ms 一帧），服务端完成端点检测、语音识别、模型对话、工具调用、设备语音控制和语音合成，再以 PCM 下行播放。运行时不需要 Agora / ConvoAI，也无需小智云激活。
+Yee Agent Server 是本项目的自研语音服务（当前 **2.1.0**），对接 [YeeC3-Agent](../YeeC3-Agent/README.md) 固件（0.3.2，Xmini-C3 原版 Wi-Fi 板）。设备通过同一条 WebSocket `/ws` 上传 16 kHz / 16-bit / 单声道 PCM（20 ms 一帧），服务端完成端点检测、语音识别、模型对话、工具调用、设备语音控制和语音合成，再以 PCM 下行播放。运行时不需要 Agora / ConvoAI，也无需小智云激活。
 
 > 本文档保留了早期 BK7258 / Beken 板的协议与部署示例（`bk_wss`、`beken_genie` 等）。这些内容描述兼容路径，**不适用于** Xmini-C3 的引脚、配网、唤醒词或按键操作；Xmini-C3 的实际行为以 [YeeC3-Agent README](../YeeC3-Agent/README.md) 为准。
 
@@ -321,14 +321,14 @@ TTS ok: ...
 > mock 大模型**，适合先验证整机语音链路；填好 `LLM_API_KEY` 后再把
 > `LLM_PROVIDER` 改回 `dashscope`。
 
-### 6.1 YeeAI 管理后台（板子后台为主，`/admin`）
+### 6.1 Yee Agent Server 管理后台（板子后台为主，`/admin`）
 
 日常设置请在板子后台 `http://<板子IP>/` 的“AI / 大模型配置”里改：音色、语速、
 音量、角色模板、模型、思考模式。保存后存在板子 `d_ai_agent_params`，每次唤醒连上
 WebSocket 会作为 `agent.config` 发给服务端，并写入 `data/agent_settings.json`。
 角色模板正文由服务端受控发布，板子回传的旧“人设”正文一律不采用。
 
-YeeAI 管理后台使用**账号密码登录**：
+Yee Agent Server 管理后台使用**账号密码登录**：
 
 ```text
 http://<服务器IP>:<端口>/admin

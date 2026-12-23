@@ -113,7 +113,7 @@ def _cmd_preflight() -> int:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="python -m app.cli",
-        description="管理 YeeAI 管理后台的管理员账号",
+        description="管理 Yee Agent Server 管理后台的管理员账号",
     )
     sub = parser.add_subparsers(dest="command", required=True)
 

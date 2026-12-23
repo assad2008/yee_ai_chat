@@ -6,6 +6,48 @@ import {
   formatTodayDate,
   roleLabel,
 } from '../format.js';
+import { routeShortLabel } from './turn-detail.js';
+
+function sparkSvg(points, valueKey, color = 'var(--pulse)') {
+  if (!Array.isArray(points) || points.length < 2) return null;
+  const values = points.map((p) => Number(p[valueKey] ?? 0));
+  const min = Math.min(...values);
+  const max = Math.max(...values);
+  const span = Math.max(1, max - min);
+  const w = 122;
+  const h = 36;
+  const padY = 5;
+  const coords = values.map((v, i) => {
+    const x = (i / (values.length - 1)) * (w - 6) + 2;
+    const y = h - padY - ((v - min) / span) * (h - padY * 2);
+    return [x, y];
+  });
+  const d = coords
+    .map(([x, y], i) => `${i === 0 ? 'M' : 'L'}${x.toFixed(1)} ${y.toFixed(1)}`)
+    .join(' ');
+  const ns = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(ns, 'svg');
+  svg.setAttribute('class', 'metric-spark');
+  svg.setAttribute('viewBox', `0 0 ${w} ${h}`);
+  svg.setAttribute('aria-hidden', 'true');
+  const area = document.createElementNS(ns, 'path');
+  area.setAttribute('d', `${d} L${coords[coords.length - 1][0].toFixed(1)} ${h} L${coords[0][0].toFixed(1)} ${h} Z`);
+  area.setAttribute('fill', color);
+  area.setAttribute('opacity', '0.12');
+  const line = document.createElementNS(ns, 'path');
+  line.setAttribute('d', d);
+  line.setAttribute('fill', 'none');
+  line.setAttribute('stroke', color);
+  line.setAttribute('stroke-width', '2');
+  const last = coords[coords.length - 1];
+  const dot = document.createElementNS(ns, 'circle');
+  dot.setAttribute('cx', last[0].toFixed(1));
+  dot.setAttribute('cy', last[1].toFixed(1));
+  dot.setAttribute('r', '2.8');
+  dot.setAttribute('fill', color);
+  svg.append(area, line, dot);
+  return svg;
+}
 
 function onlineBarSvg(online, total) {
   if (!total || total <= 0) return null;
@@ -148,33 +190,92 @@ export function renderDashboard(data, updatedAt = new Date()) {
   }
 
   const grid = $('statGrid');
+  const quality = data.quality || null;
+  const turnsMode = Boolean(data.capabilities?.turns && quality);
+
   if (grid) {
-    grid.replaceChildren(
-      metricCell({
-        label: '在线设备',
-        value: String(deviceStats.online),
-        unit: `/ ${deviceStats.total}`,
-        valueId: 'onlineTotal',
-        extra: onlineBarSvg(deviceStats.online, deviceStats.total),
-        sub: deviceStats.total === 0 ? '尚未注册设备' : `启用 ${deviceStats.enabled ?? deviceStats.total} 台`,
-      }),
-      metricCell({
-        label: '活跃会话',
-        value: String(data.sessions.active),
-        valueId: 'liveTotal',
-        sub: '当前实时连接会话',
-      }),
-      metricCell({
-        label: '今日会话',
-        value: String(data.sessions.today_sessions),
-        sub: `累计总会话 ${data.sessions.total}`,
-      }),
-      metricCell({
-        label: '今日轮次',
-        value: String(data.sessions.today_turns),
-        sub: '今日零点后开始的会话轮次',
-      }),
-    );
+    if (turnsMode) {
+      const avgMs = quality.avg_first_audio_ms;
+      const samples = Number(quality.first_audio_samples || 0);
+      const rate = quality.tool_success_rate;
+      const succ = Number(quality.tool_success_count || 0);
+      const fail = Number(quality.tool_failed_count || 0);
+      const tout = Number(quality.tool_timeout_count || 0);
+      const denom = succ + fail + tout;
+      const dropped = Number(quality.dropped_count || 0);
+
+      grid.replaceChildren(
+        metricCell({
+          label: '在线设备',
+          value: String(deviceStats.online),
+          unit: `/ ${deviceStats.total}`,
+          valueId: 'onlineTotal',
+          extra: onlineBarSvg(deviceStats.online, deviceStats.total),
+          sub: deviceStats.total === 0 ? '尚未注册设备' : `启用 ${deviceStats.enabled ?? deviceStats.total} 台`,
+        }),
+        metricCell({
+          label: '今日轮次',
+          value: String(data.sessions.today_turns),
+          extra: sparkSvg(quality.trend_turns, 'count', 'var(--pulse)'),
+          sub: `今日会话 ${data.sessions.today_sessions}` + (dropped ? ` · 诊断丢弃 ${dropped}` : ''),
+        }),
+        metricCell({
+          label: '平均首响',
+          value: avgMs !== null && avgMs !== undefined ? String(avgMs) : '—',
+          unit: avgMs !== null && avgMs !== undefined ? 'ms' : '',
+          extra: sparkSvg(quality.trend_latency, 'avg_ms', '#4184d7'),
+          sub: samples > 0
+            ? `样本 ${samples} · P50 ${quality.p50_first_audio_ms ?? '—'} / P95 ${quality.p95_first_audio_ms ?? '—'} ms`
+            : '暂无有效首响样本',
+        }),
+        metricCell({
+          label: '工具调用成功率',
+          value: rate !== null && rate !== undefined ? String(rate) : '—',
+          unit: rate !== null && rate !== undefined ? '%' : '',
+          sub: denom > 0
+            ? `成功 ${succ} · 失败 ${fail} · 超时 ${tout}`
+            : '暂无已终结工具调用',
+        }),
+      );
+    } else {
+      grid.replaceChildren(
+        metricCell({
+          label: '在线设备',
+          value: String(deviceStats.online),
+          unit: `/ ${deviceStats.total}`,
+          valueId: 'onlineTotal',
+          extra: onlineBarSvg(deviceStats.online, deviceStats.total),
+          sub: deviceStats.total === 0 ? '尚未注册设备' : `启用 ${deviceStats.enabled ?? deviceStats.total} 台`,
+        }),
+        metricCell({
+          label: '活跃会话',
+          value: String(data.sessions.active),
+          valueId: 'liveTotal',
+          sub: '当前实时连接会话',
+        }),
+        metricCell({
+          label: '今日会话',
+          value: String(data.sessions.today_sessions),
+          sub: `累计总会话 ${data.sessions.total}`,
+        }),
+        metricCell({
+          label: '今日轮次',
+          value: String(data.sessions.today_turns),
+          sub: '今日零点后开始的会话轮次',
+        }),
+      );
+    }
+  }
+
+  const turnsSplit = $('dashTurnsSplit');
+  const legacySplit = $('dashLegacySplit');
+  if (turnsSplit && legacySplit) {
+    turnsSplit.hidden = !turnsMode;
+    legacySplit.hidden = turnsMode;
+  }
+  const dbgBtn = $('dashDebugBtn');
+  if (dbgBtn) {
+    dbgBtn.hidden = !data.capabilities?.dialogue_preview;
   }
 
   const disabledTools = runtime.disabled_tools || [];
@@ -203,7 +304,7 @@ export function renderDashboard(data, updatedAt = new Date()) {
   const foot = $('dashFootMeta');
   if (foot) {
     foot.textContent =
-      `AgentServer v${data.service.version} · 运行时长 ${formatDuration(data.service.uptime_s)} · ` +
+      `${data.service.name || 'Yee Agent Server'} v${data.service.version} · 运行时长 ${formatDuration(data.service.uptime_s)} · ` +
       `统计窗口：${tz} 今日零点起`;
   }
 }
@@ -289,4 +390,71 @@ export function renderRecentSessions(data, tz) {
   table.append(thead, tbody);
   tableWrap.appendChild(table);
   wrap.appendChild(tableWrap);
+}
+
+export function renderTurnsFeed(turns, { selectedTurnId, tz, onSelect }) {
+  const wrap = $('recentTurnsWrap');
+  if (!wrap) return;
+  wrap.replaceChildren();
+
+  if (!turns || !turns.length) {
+    const empty = document.createElement('div');
+    empty.className = 'empty-state';
+    const title = document.createElement('h3');
+    title.textContent = '暂无对话轮次';
+    const desc = document.createElement('p');
+    desc.className = 'hint';
+    desc.textContent = '设备完成第一轮真实语音交互后，记录与首响分解会显示在这里。';
+    empty.append(title, desc);
+    wrap.appendChild(empty);
+    return;
+  }
+
+  const header = document.createElement('div');
+  header.className = 'lineup labels';
+  for (const col of ['时间', '用户输入', '处理方式', '首响', '']) {
+    const span = document.createElement('span');
+    span.textContent = col;
+    header.appendChild(span);
+  }
+  wrap.appendChild(header);
+
+  for (const turn of turns) {
+    const picked = turn.turn_id === selectedTurnId;
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'lineup' + (picked ? ' picked' : '');
+    btn.setAttribute('aria-pressed', String(picked));
+
+    const time = document.createElement('small');
+    time.className = 'mono';
+    time.textContent = formatTime(turn.committed_at, tz);
+
+    const ask = document.createElement('b');
+    ask.className = 'ell';
+    ask.textContent = turn.user_summary || '（无摘要）';
+
+    const route = document.createElement('span');
+    route.className = 'ell';
+    route.textContent = routeShortLabel(turn.route, turn.tool_name);
+    if (turn.outcome === 'fallback') {
+      route.style.color = 'var(--warn)';
+    } else if (turn.outcome === 'error') {
+      route.style.color = 'var(--err)';
+    }
+
+    const ms = document.createElement('span');
+    ms.className = 'mono';
+    ms.textContent = turn.first_audio_ms !== null && turn.first_audio_ms !== undefined
+      ? `${turn.first_audio_ms} ms`
+      : '—';
+
+    const arrow = document.createElement('span');
+    arrow.className = 'hint';
+    arrow.textContent = '›';
+
+    btn.append(time, ask, route, ms, arrow);
+    btn.addEventListener('click', () => onSelect(turn.turn_id));
+    wrap.appendChild(btn);
+  }
 }

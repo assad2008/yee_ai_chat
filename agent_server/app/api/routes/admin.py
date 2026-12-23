@@ -15,6 +15,7 @@ from zoneinfo import ZoneInfo
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import HTMLResponse, Response
 
+from ...agent.dialogue_preview import run_dialogue_preview
 from ...core.admin_auth import AdminStore
 from ...core.audio import pcm_to_wav
 from ...core.paths import WEB_DIR
@@ -495,6 +496,7 @@ ADMIN_PAGE_VIEWS = frozenset(
         "voice",
         "prompt",
         "sessions",
+        "dialogue",
         "audit",
         "account",
     }
@@ -572,6 +574,12 @@ async def admin_dashboard(
     online_devices = devices.presence(live)
     stage_name = get_stage(settings.stage_id).name
 
+    diagnostics = getattr(request.app.state, "diagnostics", None)
+    turns_enabled = bool(
+        getattr(settings, "turn_diagnostics_enabled", True) and diagnostics is not None
+    )
+    quality = diagnostics.stats_since(today_start, tz=tz) if turns_enabled else None
+
     return {
         "ok": True,
         "service": {
@@ -631,11 +639,108 @@ async def admin_dashboard(
             "user_count": admin_store.user_count(),
         },
         "capabilities": {
-            "turns": False,
-            "dialogue_preview": False,
+            "turns": turns_enabled,
+            "dialogue_preview": bool(getattr(settings, "dialogue_preview_enabled", True)),
             "device_token_reveal": admin.get("role") in {"superadmin", "operator"},
         },
+        "quality": quality,
     }
+
+
+@router.get("/admin/api/turns")
+async def admin_turns(
+    request: Request,
+    limit: int = Query(default=7, ge=1, le=50),
+    device_id: str = Query(default="", max_length=80),
+    before: str = Query(default="", max_length=160),
+    settings: Settings = Depends(get_settings),
+    _: dict = Depends(require_admin),
+):
+    """分页返回最近真实语音轮次摘要（受 ``turn_diagnostics_enabled`` 控制）。"""
+    diagnostics = getattr(request.app.state, "diagnostics", None)
+    if diagnostics is None or not getattr(settings, "turn_diagnostics_enabled", True):
+        raise HTTPException(status_code=404, detail="轮次诊断采集未启用")
+    turns, next_cursor = diagnostics.list_turns(
+        limit=limit,
+        device_id=device_id.strip(),
+        before=before.strip(),
+    )
+    return {
+        "ok": True,
+        "count": len(turns),
+        "turns": turns,
+        "next_cursor": next_cursor,
+        "devices_seen": diagnostics.list_devices_seen(),
+        "dropped_count": diagnostics.dropped_count,
+    }
+
+
+@router.get("/admin/api/turns/{turn_id}")
+async def admin_turn_detail(
+    turn_id: str,
+    request: Request,
+    settings: Settings = Depends(get_settings),
+    _: dict = Depends(require_admin),
+):
+    """返回单轮详情，含时间区间、逻辑工具终态和设备回执状态。"""
+    diagnostics = getattr(request.app.state, "diagnostics", None)
+    if diagnostics is None or not getattr(settings, "turn_diagnostics_enabled", True):
+        raise HTTPException(status_code=404, detail="轮次诊断采集未启用")
+    turn = diagnostics.get_turn(turn_id)
+    if turn is None:
+        raise HTTPException(status_code=404, detail="轮次记录不存在")
+    return {"ok": True, "turn": turn}
+
+
+@router.post("/admin/api/dialogue/preview")
+async def admin_dialogue_preview(
+    request: Request,
+    settings: Settings = Depends(get_settings),
+    admin: dict = Depends(require_settings_writer),
+    admin_store: AdminStore = Depends(get_admin_store),
+):
+    """隔离对话预演接口：仅接受 ``dry_run=true``，零真实副作用。"""
+    if not getattr(settings, "dialogue_preview_enabled", True):
+        raise HTTPException(status_code=403, detail="对话调试预演功能已关闭")
+    try:
+        payload = await request.json()
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail="请求体不是有效的 JSON") from exc
+    if not isinstance(payload, dict):
+        raise HTTPException(status_code=400, detail="请求体必须是 JSON 对象")
+
+    dry_run = payload.get("dry_run", True)
+    if dry_run is not True:
+        raise HTTPException(status_code=400, detail="当前版本只支持 dry_run=true 隔离预演")
+    for forbidden in ("device_id", "target_url", "execute", "callback"):
+        if payload.get(forbidden):
+            raise HTTPException(status_code=400, detail=f"隔离预演不允许指定 {forbidden}")
+
+    text = str(payload.get("text") or "").strip()
+    stage_id = str(payload.get("stage_id") or "").strip() or None
+    tools = getattr(getattr(request.app.state, "pipeline", None), "tools", None)
+    catalog_names = [item["name"] for item in tools.catalog()] if tools is not None else None
+
+    try:
+        result = run_dialogue_preview(
+            text,
+            settings,
+            stage_id=stage_id,
+            catalog_names=catalog_names,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    # 审计仅记录操作者、测试 ID 与结果代码，不保存原始测试文本。
+    admin_store.audit(
+        "dialogue_preview",
+        username=admin.get("username", ""),
+        role=admin.get("role", ""),
+        target=result["preview_id"],
+        detail=f"{result['decision']} / {result['reason_code']}",
+        ip=request.client.host if request.client else "",
+    )
+    return {"ok": True, **result}
 
 
 @router.get("/admin/api/sessions")

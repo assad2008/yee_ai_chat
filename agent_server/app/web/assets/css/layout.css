@@ -67,18 +67,18 @@
 .sidebar-logo {
   display: flex;
   align-items: center;
-  gap: 10px;
-  padding: 18px 18px 16px;
-  font-size: clamp(19px, 1.4vw, 22px);
+  gap: 9px;
+  padding: 18px 16px 16px;
+  font-size: clamp(15px, 1.15vw, 17.5px);
   font-weight: 730;
-  letter-spacing: -0.03em;
+  letter-spacing: -0.02em;
   color: var(--ink);
   white-space: nowrap;
   overflow: hidden;
 }
 .sidebar-logo .mark {
-  width: 34px;
-  height: 30px;
+  width: 28px;
+  height: 24px;
   flex: none;
   color: var(--pulse);
 }
@@ -483,10 +483,125 @@
   height: 24px;
   flex: 0 1 auto;
 }
+.metric-spark {
+  width: 42%;
+  max-width: 122px;
+  height: 36px;
+  flex: 0 1 auto;
+}
 .metric-sub {
   margin-top: 4px;
   font-size: 12px;
   color: var(--muted);
+}
+
+/* ---------- Phase 2 Turn Feed, Timeline & Dialogue Preview ---------- */
+
+.lineup {
+  display: grid;
+  grid-template-columns: 74px minmax(0, 1.3fr) minmax(76px, 0.75fr) 68px 14px;
+  gap: 8px;
+  align-items: center;
+  width: 100%;
+  min-height: 48px;
+  padding: 8px 10px;
+  border: 0;
+  border-bottom: 1px solid var(--line);
+  border-radius: 0;
+  background: transparent;
+  color: var(--ink);
+  text-align: left;
+  font-size: 13px;
+  font-weight: 400;
+}
+.lineup:hover:not(:disabled) { background: var(--tint); color: var(--ink); }
+.lineup.labels {
+  min-height: 36px;
+  border-radius: var(--radius-xs);
+  border-bottom: 0;
+  background: var(--soft);
+  color: var(--sub);
+  font-weight: 550;
+  margin-bottom: 4px;
+}
+.lineup.picked {
+  background: var(--mint);
+  color: var(--strong);
+  border-bottom-color: transparent;
+  border-radius: var(--radius-xs);
+  box-shadow: inset 3px 0 var(--pulse);
+}
+.lineup small { color: var(--sub); font-size: 12px; }
+.lineup .ell { max-width: 100%; }
+
+.turn-trace .trace-amount { font-size: 20px; }
+.turn-stages {
+  display: flex;
+  gap: 3px;
+  height: 11px;
+  border-radius: 6px;
+  overflow: hidden;
+  margin: 10px 0 12px;
+  background: var(--soft);
+}
+.turn-stages > i { display: block; min-width: 4px; }
+.turn-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  font-size: 13px;
+  color: var(--sub);
+}
+.turn-legend i {
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  border-radius: 2px;
+  margin-right: 6px;
+  vertical-align: middle;
+}
+
+.gantt-list { display: grid; gap: 10px; }
+.gantt-row {
+  display: grid;
+  grid-template-columns: 74px minmax(0, 1fr) 88px;
+  gap: 10px;
+  align-items: center;
+  font-size: 12px;
+}
+.gantt-label { color: var(--sub); }
+.gantt-track {
+  position: relative;
+  height: 10px;
+  border-radius: 5px;
+  background: var(--soft);
+  overflow: hidden;
+}
+.gantt-track > i {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  border-radius: 5px;
+}
+.gantt-val { color: var(--sub); text-align: right; }
+
+.side-effect-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+  margin-top: 16px;
+}
+.side-effect-grid > .slab {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 12px 10px;
+  min-width: 0;
+}
+.side-effect-grid > .slab > .hint {
+  white-space: nowrap;
+  font-size: 12px;
 }
 
 .dash-foot {
@@ -1163,6 +1278,10 @@ body:has(dialog[open]) { overflow: hidden; }
   .metric:nth-child(n+3) { border-top: 1px solid var(--line); }
   .metric-kpi { font-size: 23px; margin-top: 4px; }
   .field-row, .tool-grid { grid-template-columns: minmax(0, 1fr); }
+  .side-effect-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .metric-spark { display: none; }
+  .lineup { grid-template-columns: 64px minmax(0, 1fr) 76px 12px; }
+  .lineup > :nth-child(4) { display: none; }
   .tools-bar > * { flex: 1 1 auto; }
   .tools-bar input[type="search"],
   .tools-bar label input { width: 100%; }

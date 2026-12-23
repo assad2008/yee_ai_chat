@@ -187,6 +187,29 @@ export class AdminApi {
     ).json();
   }
 
+  async turns(params = {}, signal) {
+    return (
+      await this.request('/admin/api/turns?' + _query(params), { signal })
+    ).json();
+  }
+
+  async turn(turnId, signal) {
+    return (
+      await this.request('/admin/api/turns/' + encodeURIComponent(turnId), {
+        signal,
+      })
+    ).json();
+  }
+
+  async dialoguePreview(payload) {
+    return (
+      await this.request('/admin/api/dialogue/preview', {
+        method: 'POST',
+        body: payload,
+      })
+    ).json();
+  }
+
   async _toError(response) {
     let detail = '';
     try {

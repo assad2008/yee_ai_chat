@@ -15,13 +15,16 @@ import {
   renderDashboard,
   renderRecentSessions,
   renderRuntimeConfig,
+  renderTurnsFeed,
   updateTopStatus,
 } from './views/dashboard.js';
 import { DeviceView } from './views/devices.js';
+import { DialogueView } from './views/dialogue.js';
 import { LlmForm } from './views/llm-form.js';
 import { PromptForm } from './views/prompt-form.js';
 import { SessionDetailView } from './views/session-detail.js';
 import { SessionsView } from './views/sessions.js';
+import { renderTurnDetail } from './views/turn-detail.js';
 import { VoiceForm } from './views/voice-form.js';
 import { VoicePreview } from './views/voice-preview.js';
 
@@ -41,6 +44,7 @@ const VIEWS = new Set([
   'voice',
   'prompt',
   'sessions',
+  'dialogue',
   'audit',
   'account',
 ]);
@@ -59,10 +63,21 @@ let activeRouteKey = '';
 let presenceTimer = null;
 let presenceFailures = 0;
 let dashboardTimer = null;
+let turnsTimer = null;
 let readingPresence = false;
 let readingDashboard = false;
+let readingTurns = false;
+
+let capabilities = { turns: false, dialogue_preview: false };
+let currentTurns = [];
+let pendingTurns = null;
+let selectedTurnId = '';
+let turnDetailSeq = 0;
+let turnDeviceFilter = '';
 
 const BACKOFF_MS = [5000, 10000, 20000, 30000];
+
+const dialogueView = new DialogueView(api, handleError, () => currentUser);
 
 const devicesView = new DeviceView(api, handleError, () => currentUser);
 const sessionsView = new SessionsView(
@@ -101,6 +116,8 @@ function stopTimers() {
   presenceTimer = null;
   clearInterval(dashboardTimer);
   dashboardTimer = null;
+  clearInterval(turnsTimer);
+  turnsTimer = null;
   presenceFailures = 0;
 }
 
@@ -131,6 +148,11 @@ function showLogin(message = '请输入管理员账号和密码。', kind = '') 
   currentUser = null;
   currentSettings = null;
   lastDashboard = null;
+  currentTurns = [];
+  pendingTurns = null;
+  selectedTurnId = '';
+  turnDeviceFilter = '';
+  capabilities = { turns: false, dialogue_preview: false };
   justLoggedIn = false;
   document.body.classList.remove('rail-open');
   $('appView').hidden = true;
@@ -268,6 +290,9 @@ function routeMeta(route) {
   }
   if (route.view === 'audit') {
     return { nav: 'audit', panel: 'panel-audit', group: '运维', page: '审计日志' };
+  }
+  if (route.view === 'dialogue') {
+    return { nav: 'dialogue', panel: 'panel-dialogue', group: '运维', page: '对话调试' };
   }
   if (route.view === 'account') {
     if (route.section === 'runtime') {
@@ -434,6 +459,18 @@ async function renderRoute() {
     await sessionDetail.load(route.sessionId);
   } else if (route.view === 'audit') {
     await auditView.syncFromQuery(route.params);
+  } else if (route.view === 'dialogue') {
+    if (!lastDashboard) await loadDashboard({ onlyRuntime: true });
+    if (!capabilities.dialogue_preview) {
+      dialogueView.renderDisabled();
+    } else {
+      if (!currentSettings) await loadSettings('');
+      dialogueView.syncRoles(
+        promptForm.stages,
+        promptForm.activeStageId || currentSettings?.settings?.stage_id,
+      );
+      dialogueView.renderIdle();
+    }
   } else if (route.view === 'account') {
     renderAccount();
     if (meta.syspanel === 'runtime') await loadDashboard({ onlyRuntime: true });
@@ -464,6 +501,11 @@ async function loadDashboard({ onlyRuntime = false, silent = false } = {}) {
     lastDashboard = data;
     lastDashboardAt = new Date();
     currentTz = data.runtime?.timezone || 'Asia/Shanghai';
+    if (data.capabilities) {
+      capabilities = { ...capabilities, ...data.capabilities };
+      const navDlg = $('navDialogue');
+      if (navDlg) navDlg.hidden = !capabilities.dialogue_preview;
+    }
     justLoggedIn = false;
 
     if (onlyRuntime) {
@@ -471,17 +513,21 @@ async function loadDashboard({ onlyRuntime = false, silent = false } = {}) {
     } else {
       renderDashboard(data, lastDashboardAt);
       $('dashStaleNotice').hidden = true;
-      try {
-        const recent = await api.sessions({ limit: 7, offset: 0 });
-        renderRecentSessions(recent, currentTz);
-      } catch (err) {
-        if (err.status === 401) throw err;
-        const wrap = $('recentSessionsWrap');
-        if (wrap) {
-          const p = document.createElement('p');
-          p.className = 'hint';
-          p.textContent = '最近会话读取失败：' + err.message;
-          wrap.replaceChildren(p);
+      if (capabilities.turns) {
+        await loadRecentTurns({ keepSelection: Boolean(selectedTurnId) });
+      } else {
+        try {
+          const recent = await api.sessions({ limit: 7, offset: 0 });
+          renderRecentSessions(recent, currentTz);
+        } catch (err) {
+          if (err.status === 401) throw err;
+          const wrap = $('recentSessionsWrap');
+          if (wrap) {
+            const p = document.createElement('p');
+            p.className = 'hint';
+            p.textContent = '最近会话读取失败：' + err.message;
+            wrap.replaceChildren(p);
+          }
         }
       }
     }
@@ -514,14 +560,15 @@ function renderAllSettings(data) {
 }
 
 async function loadSettings(statusId = 'llmStatus') {
-  panelStatus(statusId, '正在读取设置...', 'busy');
+  if (statusId) panelStatus(statusId, '正在读取设置...', 'busy');
   try {
     const data = await api.fetchSettings();
     renderAllSettings(data);
-    panelStatus(statusId, '已加载当前设置。', 'ok');
+    if (statusId) panelStatus(statusId, '已加载当前设置。', 'ok');
   } catch (error) {
     if (error.status === 401) handleError(error);
-    else panelStatus(statusId, error.message, 'err');
+    else if (statusId) panelStatus(statusId, error.message, 'err');
+    else handleError(error);
   }
 }
 
@@ -611,6 +658,102 @@ async function pollPresence() {
   }
 }
 
+async function loadRecentTurns({ keepSelection = true, background = false } = {}) {
+  if (!capabilities.turns || readingTurns) return;
+  readingTurns = true;
+  try {
+    const data = await api.turns({ limit: 7, device_id: turnDeviceFilter });
+    const nextTurns = data.turns || [];
+
+    // Update device filter options without resetting current selection.
+    const filterEl = $('dashDeviceFilter');
+    if (filterEl) {
+      const seen = data.devices_seen || [];
+      const cur = filterEl.value;
+      filterEl.replaceChildren();
+      const allOpt = document.createElement('option');
+      allOpt.value = '';
+      allOpt.textContent = '全部设备';
+      filterEl.appendChild(allOpt);
+      for (const devId of seen) {
+        const opt = document.createElement('option');
+        opt.value = devId;
+        opt.textContent = devId;
+        filterEl.appendChild(opt);
+      }
+      filterEl.value = cur;
+    }
+
+    const allLink = $('dashAllSessionsLink');
+    if (allLink) {
+      allLink.href = turnDeviceFilter
+        ? `/admin/sessions?device_id=${encodeURIComponent(turnDeviceFilter)}`
+        : '/admin/sessions';
+    }
+
+    const updatedEl = $('dashTurnsUpdated');
+    if (updatedEl) updatedEl.textContent = `${formatTime(new Date(), currentTz)} 更新`;
+
+    const newBtn = $('dashNewTurnsBtn');
+    if (background && keepSelection && selectedTurnId && currentTurns.length && nextTurns.length) {
+      const known = new Set(currentTurns.map((t) => t.turn_id));
+      const newCount = nextTurns.filter((t) => !known.has(t.turn_id)).length;
+      if (newCount > 0) {
+        pendingTurns = nextTurns;
+        if (newBtn) {
+          newBtn.hidden = false;
+          newBtn.textContent = `有 ${newCount} 条新记录，点击查看`;
+        }
+        return;
+      }
+    }
+
+    pendingTurns = null;
+    if (newBtn) newBtn.hidden = true;
+    currentTurns = nextTurns;
+
+    if (!keepSelection || !selectedTurnId || !currentTurns.some((t) => t.turn_id === selectedTurnId)) {
+      selectedTurnId = currentTurns[0]?.turn_id || '';
+    }
+    renderTurnsFeed(currentTurns, {
+      selectedTurnId,
+      tz: currentTz,
+      onSelect: selectTurn,
+    });
+    if (selectedTurnId) {
+      await loadTurnDetail(selectedTurnId);
+    } else {
+      renderTurnDetail($('dashTurnDetailCard'), null, currentTz);
+    }
+  } catch (error) {
+    if (error.status === 401) handleError(error);
+  } finally {
+    readingTurns = false;
+  }
+}
+
+async function selectTurn(turnId) {
+  selectedTurnId = turnId;
+  renderTurnsFeed(currentTurns, {
+    selectedTurnId,
+    tz: currentTz,
+    onSelect: selectTurn,
+  });
+  await loadTurnDetail(turnId);
+}
+
+async function loadTurnDetail(turnId) {
+  const seq = ++turnDetailSeq;
+  try {
+    const data = await api.turn(turnId);
+    if (seq !== turnDetailSeq) return;
+    renderTurnDetail($('dashTurnDetailCard'), data.turn, currentTz);
+  } catch (error) {
+    if (seq !== turnDetailSeq) return;
+    if (error.status === 401) handleError(error);
+  }
+}
+
 function startPolling() {
   stopTimers();
   scheduleNextPresence();
@@ -620,6 +763,12 @@ function startPolling() {
       loadDashboard({ silent: true });
     }
   }, 30000);
+  turnsTimer = setInterval(() => {
+    if (!currentUser || document.hidden || !capabilities.turns) return;
+    if (parseLocation().view === 'overview') {
+      loadRecentTurns({ keepSelection: true, background: true });
+    }
+  }, 10000);
 }
 
 /* ---------- Auth Actions ---------- */
@@ -785,6 +934,24 @@ $('newPassword2').addEventListener('keydown', (e) => { if (e.key === 'Enter') do
 $('dashRefreshBtn').addEventListener('click', () => loadDashboard());
 $('dashRetryBtn').addEventListener('click', () => loadDashboard());
 $('runtimeRefreshBtn').addEventListener('click', () => loadDashboard({ onlyRuntime: true }));
+$('dashDeviceFilter').addEventListener('change', (e) => {
+  turnDeviceFilter = e.target.value;
+  selectedTurnId = '';
+  loadRecentTurns({ keepSelection: false });
+});
+$('dashNewTurnsBtn').addEventListener('click', async () => {
+  if (!pendingTurns) return;
+  currentTurns = pendingTurns;
+  pendingTurns = null;
+  $('dashNewTurnsBtn').hidden = true;
+  selectedTurnId = currentTurns[0]?.turn_id || '';
+  renderTurnsFeed(currentTurns, {
+    selectedTurnId,
+    tz: currentTz,
+    onSelect: selectTurn,
+  });
+  if (selectedTurnId) await loadTurnDetail(selectedTurnId);
+});
 
 // SPA link delegation for all /admin links
 document.addEventListener('click', (event) => {

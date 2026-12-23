@@ -388,6 +388,7 @@ class AgentPipeline:
         runtime_defaults=None,
         tools=None,
         devices=None,
+        diagnostics=None,
     ):
         self.settings = settings
         self.asr = asr
@@ -398,6 +399,7 @@ class AgentPipeline:
         self.runtime_defaults = runtime_defaults
         self.tools = tools
         self.devices = devices
+        self.diagnostics = diagnostics
         self.weather = getattr(tools, "_weather", None) if tools is not None else None
 
     def new_vad(self, settings: Settings | None = None):
@@ -2519,6 +2521,7 @@ class ConnectionSession:
         finally:
             # 统一收尾：先移除回合并恢复输入闸门，再把旧语音流/预热回收放到后台。
             self._log_turn_trace(turn, voice, settings)
+            self._enqueue_turn_diagnostic(turn, voice, settings)
             self._turns.pop(turn.id, None)
             self._active_turns = max(0, self._active_turns - 1)
             self._processing = self._active_turns > 0
@@ -2637,6 +2640,14 @@ class ConnectionSession:
             logger.info("tool %s blocked: %s", name, why)
             turn.last_tool_name = name
             turn.last_tool_status = "blocked"
+            turn.tool_calls.append(
+                {
+                    "call_id": f"blocked:{name}:{len(turn.tool_calls)}",
+                    "tool_name": name,
+                    "status": "denied",
+                    "duration_ms": 0,
+                }
+            )
             return reset_tool_decision(name, parsed_args, why), False, "blocked"
 
         canonical = _canonical_tool_args(name, parsed_args, settings)
@@ -2683,6 +2694,14 @@ class ConnectionSession:
             )
             turn.last_tool_name = name
             turn.last_tool_status = "timeout"
+            turn.tool_calls.append(
+                {
+                    "call_id": key,
+                    "tool_name": name,
+                    "status": "timeout",
+                    "duration_ms": 0,
+                }
+            )
             turn.tool_cache[key] = (err, False, "timeout")
             return err, False, "timeout"
 
@@ -2736,6 +2755,7 @@ class ConnectionSession:
                 turn.quiz_mutation_result = result_json
             return result_json, True, "ok"
 
+        call_started = time.monotonic()
         task = asyncio.create_task(_invoke())
         turn.tool_task = task
         turn.tool_inflight[key] = task
@@ -2748,8 +2768,17 @@ class ConnectionSession:
             if turn.tool_task is task:
                 turn.tool_task = None
 
+        call_ms = max(0, round((time.monotonic() - call_started) * 1000))
         turn.last_tool_name = name
         turn.last_tool_status = status
+        turn.tool_calls.append(
+            {
+                "call_id": key,
+                "tool_name": name,
+                "status": "success" if ok else status,
+                "duration_ms": call_ms,
+            }
+        )
         turn.tool_cache[key] = (result_json, ok, status)
         return result_json, ok, status
 
@@ -3069,7 +3098,15 @@ class ConnectionSession:
 
         try:
             result = await self.control_channel.execute(turn, plan)
+            turn.device_commands_sent += 1
+            if result.get("success"):
+                turn.device_ack_status = "confirmed"
+            elif result.get("code") == "timeout":
+                turn.device_ack_status = "unconfirmed"
+            else:
+                turn.device_ack_status = "failed"
         except asyncio.CancelledError:
+            turn.device_ack_status = "unconfirmed"
             return
         self.control_revision = self.control_channel.revision
         self.control_muted = self.control_channel.muted
@@ -3566,6 +3603,104 @@ class ConnectionSession:
             delta(first_frame),
             delta(done),
         )
+
+    def _enqueue_turn_diagnostic(
+        self,
+        turn: TurnState,
+        voice: VoiceStream,
+        settings: Settings,
+    ) -> None:
+        """Non-blocking diagnostic summary push for the admin overview."""
+        diagnostics = self.pipeline.diagnostics
+        if diagnostics is None or not getattr(settings, "turn_diagnostics_enabled", True):
+            return
+        try:
+            base = turn.committed_at or turn.created_at
+            first_frame = turn.first_frame_at or 0.0
+            first_audio_ms: int | None = None
+            if (
+                first_frame
+                and base
+                and first_frame >= base
+                and not turn.cancelled
+                and turn.frames_sent > 0
+                and turn.outcome not in {"cancelled"}
+            ):
+                first_audio_ms = round((first_frame - base) * 1000)
+
+            def span(name: str, start: float, end: float) -> dict | None:
+                if not start or not end or not base:
+                    return None
+                s_ms = max(0, round((start - base) * 1000))
+                e_ms = round((end - base) * 1000)
+                if e_ms < s_ms:
+                    return None
+                return {"name": name, "start_ms": s_ms, "end_ms": e_ms}
+
+            spans: list[dict] = []
+            for item in (
+                span("asr_tail", base, turn.asr_at),
+                span("routing", turn.asr_at, turn.llm_at),
+                span("tool", turn.llm_at, turn.llm_at + turn.tool_ms / 1000.0)
+                if turn.llm_at and turn.tool_ms > 0
+                else None,
+                span("llm", turn.llm_at, turn.answer_at),
+                span("tts_first_frame", voice.tts_request_at or turn.tts_request_at or turn.answer_at, first_frame),
+            ):
+                if item is not None:
+                    spans.append(item)
+
+            if turn.device_commands_sent > 0:
+                route = "device"
+            elif turn.tool_calls or turn.route_kind == "direct":
+                route = "tool"
+            elif turn.risk_level in {"S1", "S2", "S3"}:
+                route = "safety"
+            elif turn.route_kind == "clarify":
+                route = "clarify"
+            elif turn.answer_at:
+                route = "llm"
+            else:
+                route = "chat"
+
+            if turn.cancelled or turn.outcome == "cancelled":
+                outcome = "cancelled"
+            elif turn.error_kind or turn.frames_failed:
+                outcome = "error"
+            elif any(c.get("status") == "timeout" for c in turn.tool_calls) or turn.outcome == "fallback":
+                outcome = "fallback"
+            elif any(c.get("status") == "denied" for c in turn.tool_calls) and not turn.answer_at:
+                outcome = "denied"
+            else:
+                outcome = "success"
+
+            session_part = str(self._session_row) if self._session_row is not None else self.session_key[:8]
+            turn_id = f"{session_part}-{turn.id}"
+            diagnostics.enqueue(
+                {
+                    "turn_id": turn_id,
+                    "session_id": self._session_row,
+                    "turn_seq": turn.id,
+                    "device_id": self.device_id,
+                    "stage_id": turn.stage_id or settings.stage_id,
+                    "committed_at": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"),
+                    "route": route,
+                    "route_reason": turn.route_reason or "",
+                    "tool_name": turn.last_tool_name or "",
+                    "outcome": outcome,
+                    "user_summary": (turn.user_text or turn.pending_user_text or "")[:120],
+                    "reply_summary": (turn.pending_assistant_text or "")[:200],
+                    "first_audio_ms": first_audio_ms,
+                    "spans": spans,
+                    "tool_calls": list(turn.tool_calls),
+                    "device_commands_sent": turn.device_commands_sent,
+                    "device_ack_status": turn.device_ack_status,
+                    "error_kind": turn.error_kind or "",
+                    "energy_envelope": None,
+                }
+            )
+        except Exception:
+            logger.debug("failed to enqueue turn diagnostic", exc_info=True)
 
     async def _warm_tts(self, turn: TurnState, tts_session) -> None:
         """Open the TTS session early and record the handshake timing.

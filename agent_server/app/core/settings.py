@@ -69,7 +69,7 @@ class Settings:
     本类只保存最终值，不做 I/O。
     """
 
-    service_name: str = "Yee-Agent"
+    service_name: str = "Yee Agent Server"
     host: str = "0.0.0.0"
     port: int = 8000
     log_level: str = "INFO"
@@ -153,6 +153,9 @@ class Settings:
     tool_routing: bool = True
     # One structured VOICE_TRACE summary and timeline per turn at INFO.
     voice_trace: bool = True
+    # Phase 2 observability and isolated dry-run debug toggles (independently controllable).
+    turn_diagnostics_enabled: bool = True
+    dialogue_preview_enabled: bool = True
     # One of the six reviewed role templates.  ``system_prompt`` is derived
     # from this id and cannot be overridden by free text.
     stage_id: str = DEFAULT_STAGE_ID
@@ -351,7 +354,7 @@ class Settings:
             )
 
         return cls(
-            service_name=_env("SERVICE_NAME", "Yee-Agent"),
+            service_name=_env("SERVICE_NAME", "Yee Agent Server"),
             host=_env("HOST", "0.0.0.0"),
             port=_env_int("PORT", 8000),
             log_level=_env("LOG_LEVEL", "INFO").upper(),
@@ -424,6 +427,8 @@ class Settings:
             voice_stream_reply=_env_bool("VOICE_STREAM_REPLY", True),
             tool_routing=_env_bool("AGENT_TOOL_ROUTING", True),
             voice_trace=_env_bool("VOICE_TRACE", True),
+            turn_diagnostics_enabled=_env_bool("TURN_DIAGNOSTICS_ENABLED", True),
+            dialogue_preview_enabled=_env_bool("DIALOGUE_PREVIEW_ENABLED", True),
             stage_id=stage_id,
             max_history=_env_int("AGENT_MAX_HISTORY", 12),
             greeting_text=_env("AGENT_GREETING", "你好呀，我是小艾，很高兴见到你。"),

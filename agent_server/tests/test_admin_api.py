@@ -473,10 +473,10 @@ def test_admin_page_and_assets(tmp_path) -> None:
         ):
             response = client.get(f"/admin/{view}")
             assert response.status_code == 200
-            assert "YeeAI 管理后台" in response.text
+            assert "Yee Agent Server 管理后台" in response.text
         detail = client.get("/admin/sessions/42")
         assert detail.status_code == 200
-        assert "YeeAI 管理后台" in detail.text
+        assert "Yee Agent Server 管理后台" in detail.text
 
         # The prompt panel only offers the reviewed templates.
         page = client.get("/admin/prompt").text
