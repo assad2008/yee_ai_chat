@@ -21,7 +21,7 @@ DOCUMENT = Path(__file__).resolve().parents[2] / "docs" / "角色模板提示词
 # 生成物：运行时 `get_stage()` 读取的本地 JSON，不依赖启动时访问文档。
 TARGET = Path(__file__).resolve().parents[1] / "app" / "core" / "prompt_stages.json"
 # 版本号随提示词策略变化，写入 JSON 供运行时校验与审计。
-VERSION = "1.2"
+VERSION = "1.3"
 
 STAGES = (
     {

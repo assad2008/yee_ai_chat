@@ -88,13 +88,13 @@ def test_legacy_custom_file_is_never_loaded(tmp_path) -> None:
 def test_prompt_lengths_match_the_review_table() -> None:
     # Section 11.1 of docs/角色模板提示词方案.md fixes these totals.
     expected = {
-        "stage-general": 3255,
-        "stage-preschool": 3367,
-        "stage-primary": 3503,
-        "stage-junior": 3465,
-        "stage-senior": 3485,
-        "stage-university": 3520,
+        "stage-general": 3591,
+        "stage-preschool": 3684,
+        "stage-primary": 3851,
+        "stage-junior": 3804,
+        "stage-senior": 3795,
+        "stage-university": 3807,
     }
     for stage_id, total in expected.items():
         assert len(compose_stage_prompt(stage_id)) == total
-    assert len(COMMON_PROMPT) == 2363
+    assert len(COMMON_PROMPT) == 2621

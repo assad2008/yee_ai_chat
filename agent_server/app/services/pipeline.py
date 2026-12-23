@@ -79,6 +79,38 @@ logger = logging.getLogger(__name__)
 # 中文说明：提示模型先给一句短回应，TTS 因此能在生成继续时先合成首包；该提
 # 示只由 _compose_system 拼进 S0 级别回合的 system 消息，不写入对话历史。
 FAST_REPLY_HINT = "\n请先用一句不超过15个字的话直接回应，再补充细节。"
+_WEEKDAYS = ("星期一", "星期二", "星期三", "星期四", "星期五", "星期六", "星期日")
+
+
+def _time_context(settings: Settings) -> str:
+    """Date, weekday and time of day for natural, seasonal small talk.
+
+    中文说明：每轮追加在模板之后（不进历史），让模型能结合节日、早晚自然
+    开启话题；模板前缀保持不变，不影响前缀缓存。
+    """
+    try:
+        now = dt.datetime.now(ZoneInfo(settings.timezone))
+    except Exception:
+        now = dt.datetime.now()
+    hour = now.hour
+    if hour < 5:
+        period = "凌晨"
+    elif hour < 9:
+        period = "早上"
+    elif hour < 12:
+        period = "上午"
+    elif hour < 14:
+        period = "中午"
+    elif hour < 18:
+        period = "下午"
+    elif hour < 22:
+        period = "晚上"
+    else:
+        period = "深夜"
+    return (
+        f"\n\n【当前时间】{now.month}月{now.day}日，{_WEEKDAYS[now.weekday()]}{period}。"
+        "用于自然开启话题，不必主动报时。"
+    )
 
 
 def _tool_result_failed(result: str) -> bool:
@@ -739,7 +771,7 @@ class ConnectionSession:
         中文说明：S0 级别额外追加 ``FAST_REPLY_HINT``，让模型先用一句话回应以
         缩短首包延迟；``note`` 是安全评估生成的本回合备注，两者都不进入历史。
         """
-        system = settings.system_prompt
+        system = settings.system_prompt + _time_context(settings)
         if level == "S0":
             system += FAST_REPLY_HINT
         system += note
