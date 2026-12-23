@@ -573,3 +573,79 @@ def test_password_change_revokes_other_sessions(tmp_path) -> None:
             json={"username": "owner", "password": "newpass123"},
         )
         assert new.status_code == 200
+
+
+def test_role_based_permissions_and_token_redaction(tmp_path) -> None:
+    app = create_app(
+        make_settings(
+            tmp_path,
+            admin_username="owner",
+            admin_password="secret123",
+        )
+    )
+    with TestClient(app) as client:
+        store = app.state.admin
+        store.create_user("opsuser", "secret123", role="operator")
+        store.create_user("viewuser", "secret123", role="viewer")
+
+        # Superadmin creates a device; token is returned once on create.
+        assert client.post(
+            "/admin/auth/login",
+            json={"username": "owner", "password": "secret123"},
+        ).status_code == 200
+        created = client.post(
+            "/admin/api/devices", json={"name": "权限测试机", "device_id": "perm-dev"}
+        )
+        assert created.status_code == 200
+        device = created.json()["device"]
+        assert device["token"].startswith("yxz_")
+
+        # Viewer can read redacted views, cannot write, test, reveal or delete.
+        client.post("/admin/auth/logout")
+        assert client.post(
+            "/admin/auth/login",
+            json={"username": "viewuser", "password": "secret123"},
+        ).status_code == 200
+        assert client.get("/admin/api/dashboard").status_code == 200
+        devices = client.get("/admin/api/devices").json()["devices"]
+        assert "token" not in devices[0]
+        detail = client.get(f"/admin/api/devices/{device['id']}").json()["device"]
+        assert "token" not in detail
+        assert client.post(
+            f"/admin/api/devices/{device['id']}/token/reveal"
+        ).status_code == 403
+        assert client.post(
+            "/admin/api/settings", json={"greeting_text": "nope"}
+        ).status_code == 403
+        assert client.post(
+            "/admin/api/llm/test", json={"llm_model": "qwen-plus"}
+        ).status_code == 403
+        assert client.post(
+            "/admin/api/tts/preview", json={"text": "hi"}
+        ).status_code == 403
+        assert client.post(
+            "/admin/api/devices", json={"name": "越权"}
+        ).status_code == 403
+
+        # Operator can edit business settings & reveal token, cannot reset or change global secrets.
+        client.post("/admin/auth/logout")
+        assert client.post(
+            "/admin/auth/login",
+            json={"username": "opsuser", "password": "secret123"},
+        ).status_code == 200
+        assert client.post(
+            "/admin/api/settings", json={"greeting_text": "运营问候"}
+        ).status_code == 200
+        assert client.post(
+            "/admin/api/settings", json={"reset": True}
+        ).status_code == 403
+        assert client.post(
+            "/admin/api/settings", json={"llm_api_key": "sk-new-secret"}
+        ).status_code == 403
+        assert client.post(
+            "/admin/api/settings", json={"llm_api_key": ""}
+        ).status_code == 200
+        revealed = client.post(f"/admin/api/devices/{device['id']}/token/reveal")
+        assert revealed.status_code == 200
+        assert revealed.json()["token"] == device["token"]
+

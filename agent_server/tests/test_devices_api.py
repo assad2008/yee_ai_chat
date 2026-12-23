@@ -54,7 +54,16 @@ def test_device_crud_and_token_auth(tmp_path) -> None:
 
         listed = client.get("/admin/api/devices").json()
         assert listed["count"] == 1
-        assert listed["devices"][0]["token"] == device["token"]
+        assert "token" not in listed["devices"][0]
+        assert listed["devices"][0]["token_masked"] == device["token_masked"]
+
+        detail = client.get(f"/admin/api/devices/{device['id']}").json()
+        assert "token" not in detail["device"]
+        assert detail["device"]["token_masked"] == device["token_masked"]
+
+        revealed = client.post(f"/admin/api/devices/{device['id']}/token/reveal")
+        assert revealed.status_code == 200
+        assert revealed.json()["token"] == device["token"]
 
         token = device["token"]
         config = client.get(
@@ -229,7 +238,8 @@ def test_legacy_env_token_is_imported_as_device(tmp_path) -> None:
         assert len(listed) == 1
         assert listed[0]["device_id"].startswith("legacy-")
         assert listed[0]["name"] == "旧版设备 1"
-        assert listed[0]["token"] == "legacy-secret"
+        assert "token" not in listed[0]
+        assert listed[0]["token_masked"].endswith("cret")
 
         response = client.get(
             "/device/agent-config",

@@ -1,33 +1,72 @@
-import { $ } from '../dom.js';
+import { $, setStatus } from '../dom.js';
 import { formatDateTime } from '../format.js';
 
 const PAGE_SIZE = 25;
 
 export class SessionsView {
-  constructor(api, onError) {
+  constructor(api, onError, onFilterChange, getTimeZone) {
     this.api = api;
     this.onError = onError;
+    this.onFilterChange = onFilterChange;
+    this.getTimeZone = getTimeZone;
     this.offset = 0;
     this.total = 0;
+    this.requestSeq = 0;
 
-    $('sessionFilterBtn').addEventListener('click', () => this.load(0));
+    $('sessionFilterBtn').addEventListener('click', () => this.applyFilters(0));
     $('sessionResetBtn').addEventListener('click', () => {
       $('sessionDevice').value = '';
       $('sessionSince').value = '';
       $('sessionUntil').value = '';
-      this.load(0);
+      setStatus('', '', 'sessionFilterStatus');
+      this.applyFilters(0);
     });
     $('sessionPrev').addEventListener('click', () =>
-      this.load(Math.max(0, this.offset - PAGE_SIZE)),
+      this.applyFilters(Math.max(0, this.offset - PAGE_SIZE)),
     );
     $('sessionNext').addEventListener('click', () => {
       if (this.offset + PAGE_SIZE < this.total) {
-        this.load(this.offset + PAGE_SIZE);
+        this.applyFilters(this.offset + PAGE_SIZE);
       }
     });
   }
 
+  syncFromQuery(params) {
+    $('sessionDevice').value = params.get('device_id') || '';
+    $('sessionSince').value = params.get('since') || '';
+    $('sessionUntil').value = params.get('until') || '';
+    const offset = Math.max(0, Number.parseInt(params.get('offset') || '0', 10) || 0);
+    return this.load(offset);
+  }
+
+  _currentFilters(offset) {
+    return {
+      device_id: $('sessionDevice').value.trim(),
+      since: $('sessionSince').value,
+      until: $('sessionUntil').value,
+      offset,
+    };
+  }
+
+  applyFilters(offset = 0) {
+    const since = $('sessionSince').value;
+    const until = $('sessionUntil').value;
+    if (since && until && since > until) {
+      setStatus('开始日期不能晚于结束日期。', 'err', 'sessionFilterStatus');
+      return;
+    }
+    setStatus('', '', 'sessionFilterStatus');
+    const filters = this._currentFilters(offset);
+    if (this.onFilterChange) this.onFilterChange(filters);
+    this.load(offset);
+  }
+
   async load(offset = 0) {
+    const tz = this.getTimeZone ? this.getTimeZone() : '';
+    const tzTag = $('sessionTzTag');
+    if (tzTag) tzTag.textContent = tz ? `时区 ${tz}` : '按会话分组';
+
+    const seq = ++this.requestSeq;
     try {
       const data = await this.api.sessions({
         limit: PAGE_SIZE,
@@ -36,51 +75,72 @@ export class SessionsView {
         since: $('sessionSince').value,
         until: $('sessionUntil').value,
       });
+      if (seq !== this.requestSeq) return;
       this.offset = data.offset;
       this.total = data.total;
-      this.render(data);
+      this.render(data, tz);
     } catch (error) {
+      if (seq !== this.requestSeq) return;
       this.onError(error);
     }
   }
 
-  render(data) {
+  render(data, tz) {
     const tbody = $('sessionRows');
-    tbody.innerHTML = '';
+    tbody.replaceChildren();
 
     if (!data.sessions.length) {
       const row = document.createElement('tr');
       const cell = document.createElement('td');
       cell.colSpan = 8;
       cell.className = 'empty';
-      cell.textContent = '暂无会话记录';
+      cell.textContent = '暂无匹配的会话记录。';
       row.appendChild(cell);
       tbody.appendChild(row);
     } else {
       for (const session of data.sessions) {
-        const row = document.createElement('tr');
-        this._cell(row, session.id);
-        this._cell(row, session.device_id);
-        this._cell(row, session.firmware_version || '—');
-        this._cell(row, formatDateTime(session.started_at));
-        this._cell(row, session.ended_at ? formatDateTime(session.ended_at) : '进行中');
-        this._cell(row, session.turns);
-        this._cell(row, session.last_text || '—');
+        const tr = document.createElement('tr');
+        tr.className = 'clickable';
 
-        const cell = document.createElement('td');
+        this._cell(tr, '#' + session.id, '会话', 'mono');
+        this._cell(tr, session.device_id || '未知设备', '设备 ID', 'mono cell-primary');
+        this._cell(tr, session.firmware_version || '—', '固件版本');
+        this._cell(tr, formatDateTime(session.started_at, tz), '开始时间');
+        this._cell(
+          tr,
+          session.ended_at ? formatDateTime(session.ended_at, tz) : '进行中',
+          '结束时间',
+        );
+        this._cell(tr, session.turns ?? 0, '轮次');
+
+        const lastTd = document.createElement('td');
+        lastTd.dataset.label = '最后一句';
+        const ell = document.createElement('span');
+        ell.className = 'ell';
+        ell.textContent = session.last_text || '—';
+        lastTd.appendChild(ell);
+        tr.appendChild(lastTd);
+
+        const actTd = document.createElement('td');
+        actTd.dataset.label = '对话';
         const link = document.createElement('a');
         link.className = 'table-link';
         link.href = '/admin/sessions/' + encodeURIComponent(session.id);
         const count = Number(session.message_count || 0);
         link.textContent = count ? `查看 ${count} 条` : '查看';
-        cell.appendChild(link);
-        row.appendChild(cell);
-        tbody.appendChild(row);
+        actTd.appendChild(link);
+        tr.appendChild(actTd);
+
+        tr.addEventListener('click', (event) => {
+          if (event.target.closest('a')) return;
+          link.click();
+        });
+        tbody.appendChild(tr);
       }
     }
 
     const shown = data.sessions.length;
-    $('sessionTotal').textContent = `共 ${data.total} 条`;
+    $('sessionTotal').textContent = `共 ${data.total} 条会话`;
     $('sessionPage').textContent = shown
       ? `${data.offset + 1}–${data.offset + shown}`
       : '0';
@@ -88,9 +148,11 @@ export class SessionsView {
     $('sessionNext').disabled = this.offset + PAGE_SIZE >= this.total;
   }
 
-  _cell(row, value) {
-    const cell = document.createElement('td');
-    cell.textContent = value === undefined || value === null ? '—' : String(value);
-    row.appendChild(cell);
+  _cell(row, value, label, cls = '') {
+    const td = document.createElement('td');
+    td.dataset.label = label;
+    if (cls) td.className = cls;
+    td.textContent = value === undefined || value === null ? '—' : String(value);
+    row.appendChild(td);
   }
 }

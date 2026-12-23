@@ -42,11 +42,28 @@ from ..dependencies import (
     get_settings,
     get_store,
     require_admin,
+    require_roles,
 )
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter()
+
+# 敏感写操作与付费测试仅限超级管理员与运营账号；全局凭据与恢复默认仅限超级管理员。
+require_settings_writer = require_roles("superadmin", "operator")
+_GLOBAL_SECRET_KEYS = frozenset(
+    {
+        "aliyun_access_key_id",
+        "aliyun_access_key_secret",
+        "nls_app_key",
+        "llm_api_key",
+    }
+)
+
+
+def _is_masked_secret(value: object) -> bool:
+    text = str(value or "").strip()
+    return not text or "*" in text or "..." in text
 
 
 def _mask(value: str) -> str:
@@ -184,7 +201,7 @@ async def admin_settings_get(
 async def admin_settings_post(
     request: Request,
     settings: Settings = Depends(get_settings),
-    admin: dict = Depends(require_admin),
+    admin: dict = Depends(require_settings_writer),
     admin_store: AdminStore = Depends(get_admin_store),
 ):
     """更新运行时设置并写入审计日志；``reset=true`` 时恢复默认值。"""
@@ -199,6 +216,16 @@ async def admin_settings_post(
     if reset is not None and not isinstance(reset, bool):
         # 只接受真正的布尔值，避免字符串 "false" 被当成真值触发恢复默认。
         raise HTTPException(status_code=400, detail="reset must be a boolean")
+
+    touches_secrets = any(
+        key in payload and not _is_masked_secret(payload.get(key))
+        for key in _GLOBAL_SECRET_KEYS
+    )
+    if (reset or touches_secrets) and admin.get("role") != "superadmin":
+        raise HTTPException(
+            status_code=403,
+            detail="只有超级管理员可以修改全局凭据或恢复全部默认设置",
+        )
 
     runtime: RuntimeSettingsStore = request.app.state.runtime
     try:
@@ -253,7 +280,7 @@ async def admin_settings_post(
 async def admin_llm_test(
     request: Request,
     settings: Settings = Depends(get_settings),
-    _: None = Depends(require_admin),
+    _: dict = Depends(require_settings_writer),
 ):
     """用请求中的参数临时构造客户端，测试大模型接口是否连通。"""
     try:
@@ -352,7 +379,7 @@ async def admin_presets(
 @router.post("/admin/api/presets")
 async def admin_preset_create(
     request: Request,
-    admin: dict = Depends(require_admin),
+    admin: dict = Depends(require_settings_writer),
     admin_store: AdminStore = Depends(get_admin_store),
 ):
     """已下线的自定义提示词创建入口，明确拒绝并记录审计。"""
@@ -377,7 +404,7 @@ async def admin_preset_create(
 async def admin_preset_delete(
     preset_id: str,
     request: Request,
-    admin: dict = Depends(require_admin),
+    admin: dict = Depends(require_settings_writer),
     admin_store: AdminStore = Depends(get_admin_store),
 ):
     """已下线的模板删除入口，统一返回 403 并记录审计。"""
@@ -396,7 +423,7 @@ async def admin_preset_delete(
 async def admin_tts_preview(
     request: Request,
     settings: Settings = Depends(get_settings),
-    _: None = Depends(require_admin),
+    _: dict = Depends(require_settings_writer),
 ):
     """合成一段短语音供后台试听，成功时返回 WAV 音频流。"""
     try:
@@ -602,6 +629,11 @@ async def admin_dashboard(
             "current": admin.get("username", ""),
             "role": admin.get("role", ""),
             "user_count": admin_store.user_count(),
+        },
+        "capabilities": {
+            "turns": False,
+            "dialogue_preview": False,
+            "device_token_reveal": admin.get("role") in {"superadmin", "operator"},
         },
     }
 

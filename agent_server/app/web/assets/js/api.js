@@ -6,7 +6,7 @@
  * `credentials: "same-origin"` to send the cookie.
  */
 export class AdminApi {
-  async request(path, { method = 'GET', body } = {}) {
+  async request(path, { method = 'GET', body, signal } = {}) {
     const headers = new Headers();
     if (body !== undefined) {
       headers.set('Content-Type', 'application/json');
@@ -20,8 +20,10 @@ export class AdminApi {
         body: body === undefined ? undefined : JSON.stringify(body),
         credentials: 'same-origin',
         cache: 'no-store',
+        signal,
       });
     } catch (error) {
+      if (error && error.name === 'AbortError') throw error;
       const wrapped = new Error('无法连接服务，请检查网络或服务是否启动');
       wrapped.cause = error;
       throw wrapped;
@@ -68,12 +70,16 @@ export class AdminApi {
     ).json();
   }
 
-  async dashboard() {
-    return (await this.request('/admin/api/dashboard')).json();
+  async dashboard(signal) {
+    return (await this.request('/admin/api/dashboard', { signal })).json();
   }
 
-  async fetchSettings() {
-    return (await this.request('/admin/api/settings')).json();
+  async presence(signal) {
+    return (await this.request('/admin/api/devices/presence', { signal })).json();
+  }
+
+  async fetchSettings(signal) {
+    return (await this.request('/admin/api/settings', { signal })).json();
   }
 
   async updateSettings(payload) {
@@ -99,13 +105,15 @@ export class AdminApi {
     ).json();
   }
 
-  async devices() {
-    return (await this.request('/admin/api/devices')).json();
+  async devices(signal) {
+    return (await this.request('/admin/api/devices', { signal })).json();
   }
 
-  async device(deviceId) {
+  async device(devicePk, signal) {
     return (
-      await this.request('/admin/api/devices/' + encodeURIComponent(deviceId))
+      await this.request('/admin/api/devices/' + encodeURIComponent(devicePk), {
+        signal,
+      })
     ).json();
   }
 
@@ -115,60 +123,86 @@ export class AdminApi {
     ).json();
   }
 
-  async updateDevice(deviceId, payload) {
+  async updateDevice(devicePk, payload) {
     return (
-      await this.request('/admin/api/devices/' + encodeURIComponent(deviceId), {
+      await this.request('/admin/api/devices/' + encodeURIComponent(devicePk), {
         method: 'POST',
         body: payload,
       })
     ).json();
   }
 
-  async updateDeviceConfig(deviceId, payload) {
+  async updateDeviceConfig(devicePk, payload) {
     return (
       await this.request(
-        `/admin/api/devices/${encodeURIComponent(deviceId)}/config`,
+        `/admin/api/devices/${encodeURIComponent(devicePk)}/config`,
         { method: 'POST', body: payload },
       )
     ).json();
   }
 
-  async regenerateDeviceToken(deviceId) {
+  async revealDeviceToken(devicePk) {
     return (
       await this.request(
-        `/admin/api/devices/${encodeURIComponent(deviceId)}/token`,
+        `/admin/api/devices/${encodeURIComponent(devicePk)}/token/reveal`,
         { method: 'POST' },
       )
     ).json();
   }
 
-  async deleteDevice(deviceId) {
+  async regenerateDeviceToken(devicePk) {
     return (
-      await this.request('/admin/api/devices/' + encodeURIComponent(deviceId), {
+      await this.request(
+        `/admin/api/devices/${encodeURIComponent(devicePk)}/token`,
+        { method: 'POST' },
+      )
+    ).json();
+  }
+
+  async deleteDevice(devicePk) {
+    return (
+      await this.request('/admin/api/devices/' + encodeURIComponent(devicePk), {
         method: 'DELETE',
       })
     ).json();
   }
 
-  async sessions(params = {}) {
-    return (await this.request('/admin/api/sessions?' + _query(params))).json();
-  }
-
-  async session(sessionId) {
+  async sessions(params = {}, signal) {
     return (
-      await this.request('/admin/api/sessions/' + encodeURIComponent(sessionId))
+      await this.request('/admin/api/sessions?' + _query(params), { signal })
     ).json();
   }
 
-  async audit(params = {}) {
-    return (await this.request('/admin/api/audit?' + _query(params))).json();
+  async session(sessionId, signal) {
+    return (
+      await this.request('/admin/api/sessions/' + encodeURIComponent(sessionId), {
+        signal,
+      })
+    ).json();
+  }
+
+  async audit(params = {}, signal) {
+    return (
+      await this.request('/admin/api/audit?' + _query(params), { signal })
+    ).json();
   }
 
   async _toError(response) {
     let detail = '';
     try {
       const body = await response.json();
-      detail = body.detail || body.message || '';
+      if (typeof body.detail === 'string') {
+        detail = body.detail;
+      } else if (Array.isArray(body.detail)) {
+        detail = body.detail
+          .map((item) => {
+            const loc = Array.isArray(item.loc) ? item.loc.slice(1).join('.') : '';
+            return loc ? `${loc}: ${item.msg || '参数无效'}` : item.msg || '参数无效';
+          })
+          .join('；');
+      } else if (body.message) {
+        detail = String(body.message);
+      }
     } catch (_) {
       /* Response body is not JSON. */
     }
@@ -176,8 +210,11 @@ export class AdminApi {
     let message = detail;
     if (!message) {
       if (response.status === 401) message = '请先登录';
-      else if (response.status === 403) message = '没有权限或后台未初始化';
+      else if (response.status === 403) message = '当前账号无权执行此操作，或请求来源不被允许';
+      else if (response.status === 404) message = '目标资源不存在';
+      else if (response.status === 422) message = '参数校验未通过，请检查输入';
       else if (response.status === 429) message = '尝试次数过多，请稍后再试';
+      else if (response.status >= 500) message = '服务内部错误，请稍后重试';
       else message = 'HTTP ' + response.status;
     }
 

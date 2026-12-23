@@ -12,6 +12,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 
 from ...core.admin_auth import AdminStore
 from ...core.devices import (
+    DEVICE_CONFIG_FIELDS,
     PRESENCE_TTL_S,
     DeviceConflict,
     DeviceError,
@@ -60,17 +61,41 @@ async def device_presence(request: Request, _: None = Depends(require_admin)):
     }
 
 
+# 对外设备响应字段白名单：默认不返回明文 token，仅在新增、轮换或授权查看时显式附带。
+_PUBLIC_DEVICE_FIELDS: tuple[str, ...] = (
+    "id",
+    "device_id",
+    "name",
+    "enabled",
+    "config",
+    "legacy_prompt_ignored",
+    "created_at",
+    "updated_at",
+    "last_seen_at",
+    "last_connected_at",
+    "last_ip",
+    "connect_count",
+    "firmware_version",
+)
+
+
 def _public_device(
     request: Request,
     device: dict[str, Any],
     settings: Settings,
     seen: dict[int, str] | None = None,
+    *,
+    include_token: bool = False,
 ) -> dict[str, Any]:
-    """构造对外设备视图：脱敏令牌、在线状态与最终生效配置。"""
+    """构造对外设备视图：白名单字段、脱敏令牌、在线状态与最终生效配置。"""
     effective = build_device_settings(settings, device.get("config") or {})
-    data = dict(device)
-    # 额外提供令牌掩码，页面在无需完整令牌时用它展示，避免误复制。
+    data = {key: device.get(key) for key in _PUBLIC_DEVICE_FIELDS}
+    # 确保 config 为独立副本，避免调用方修改影响原始字典。
+    data["config"] = dict(device.get("config") or {})
+    # 额外提供令牌掩码，常规列表与详情绝不携带明文令牌。
     data["token_masked"] = mask_token(device["token"])
+    if include_token:
+        data["token"] = device["token"]
     data["online"] = int(device["id"]) in (_presence(request) if seen is None else seen)
     data["overrides"] = dict(device.get("config") or {})
     data["override_count"] = len(device.get("config") or {})
@@ -174,7 +199,10 @@ async def create_device(
         device["device_id"],
         f"新增设备：{device['name']}",
     )
-    return {"ok": True, "device": _public_device(request, device, settings)}
+    return {
+        "ok": True,
+        "device": _public_device(request, device, settings, include_token=True),
+    }
 
 
 @router.get("/{device_pk}")
@@ -263,6 +291,9 @@ async def update_device_config(
     if isinstance(config, dict):
         # 兼容两种提交格式：嵌套 config 对象与直接平铺字段。
         payload = {**payload, **config}
+    reset_raw = payload.get("reset")
+    if reset_raw is not None and not isinstance(reset_raw, bool):
+        raise HTTPException(status_code=400, detail="reset 必须是布尔值")
     try:
         device = devices.update_config(device_pk, payload, base=settings)
     except DeviceNotFound as exc:
@@ -270,7 +301,8 @@ async def update_device_config(
     except DeviceError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
-    reset = bool(payload.get("reset"))
+    reset = bool(reset_raw)
+    changed_fields = sorted(key for key in payload if key in DEVICE_CONFIG_FIELDS)
     _audit(
         admin_store,
         admin,
@@ -278,10 +310,36 @@ async def update_device_config(
         "device_config_reset" if reset else "device_config_updated",
         device["device_id"],
         "恢复继承全局" if reset else (
-            "修改：" + ", ".join(sorted(device["config"]))
+            "修改：" + ", ".join(changed_fields) if changed_fields else "无变更"
         ),
     )
     return {"ok": True, "device": _public_device(request, device, settings)}
+
+
+@router.post("/{device_pk}/token/reveal")
+async def reveal_device_token(
+    device_pk: int,
+    request: Request,
+    devices: DeviceStore = Depends(get_device_store),
+    admin: dict = Depends(require_device_writer),
+    admin_store: AdminStore = Depends(get_admin_store),
+):
+    """受控查看单台设备完整令牌，写入审计日志，仅限有写权限的管理角色。"""
+    device = _get_or_404(devices, device_pk)
+    _audit(
+        admin_store,
+        admin,
+        request,
+        "device_token_revealed",
+        device["device_id"],
+        "受控查看设备 Token",
+    )
+    return {
+        "ok": True,
+        "device_id": device["device_id"],
+        "token": device["token"],
+        "token_masked": mask_token(device["token"]),
+    }
 
 
 @router.post("/{device_pk}/token")
@@ -307,7 +365,10 @@ async def regenerate_device_token(
         device["device_id"],
         "重新生成设备 Token，旧 Token 已失效",
     )
-    return {"ok": True, "device": _public_device(request, device, settings)}
+    return {
+        "ok": True,
+        "device": _public_device(request, device, settings, include_token=True),
+    }
 
 
 @router.delete("/{device_pk}")

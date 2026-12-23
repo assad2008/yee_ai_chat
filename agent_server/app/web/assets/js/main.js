@@ -1,8 +1,22 @@
 import { AdminApi } from './api.js';
-import { $, setStatus } from './dom.js';
-import { formatDateTime, roleLabel } from './format.js';
+import {
+  $,
+  canWrite,
+  fillKv,
+  isSuperadmin,
+  openConfirmModal,
+  setStatus,
+  toast,
+} from './dom.js';
+import { formatDateTime, formatTime, roleLabel } from './format.js';
+import { initTheme } from './theme.js';
 import { AuditView } from './views/audit.js';
-import { renderDashboard } from './views/dashboard.js';
+import {
+  renderDashboard,
+  renderRecentSessions,
+  renderRuntimeConfig,
+  updateTopStatus,
+} from './views/dashboard.js';
 import { DeviceView } from './views/devices.js';
 import { LlmForm } from './views/llm-form.js';
 import { PromptForm } from './views/prompt-form.js';
@@ -10,21 +24,16 @@ import { SessionDetailView } from './views/session-detail.js';
 import { SessionsView } from './views/sessions.js';
 import { VoiceForm } from './views/voice-form.js';
 import { VoicePreview } from './views/voice-preview.js';
-import { initTheme } from './theme.js';
 
 initTheme();
 
 const api = new AdminApi();
-const llmForm = new LlmForm();
-const voiceForm = new VoiceForm();
-const promptForm = new PromptForm();
 const preview = new VoicePreview();
-const devicesView = new DeviceView(api, handleError);
-const sessionsView = new SessionsView(api, handleError);
-const sessionDetail = new SessionDetailView(api, handleError);
-const auditView = new AuditView(api, handleError);
+const llmForm = new LlmForm();
+const voiceForm = new VoiceForm(() => preview.stop());
+const promptForm = new PromptForm();
 
-/** Views served under /admin/<view>. Keep in sync with the server routes. */
+/** Views served under /admin/<view>. Keep in sync with server ADMIN_PAGE_VIEWS. */
 const VIEWS = new Set([
   'overview',
   'devices',
@@ -35,31 +44,69 @@ const VIEWS = new Set([
   'audit',
   'account',
 ]);
+const PROMPT_SECTIONS = new Set(['roles', 'tools', 'safety', 'behavior', 'vad']);
+const ACCOUNT_SECTIONS = new Set(['account', 'runtime', 'reset']);
 const DEFAULT_VIEW = 'overview';
 
-/** Last payload returned by GET /admin/api/settings. */
-let current = null;
+let currentSettings = null;
+let lastDashboard = null;
+let lastDashboardAt = null;
 let currentUser = null;
 let justLoggedIn = false;
+let currentTz = 'Asia/Shanghai';
+let activeRouteKey = '';
+
+let presenceTimer = null;
+let presenceFailures = 0;
+let dashboardTimer = null;
+let readingPresence = false;
+let readingDashboard = false;
+
+const BACKOFF_MS = [5000, 10000, 20000, 30000];
+
+const devicesView = new DeviceView(api, handleError, () => currentUser);
+const sessionsView = new SessionsView(
+  api,
+  handleError,
+  (filters) => updateQueryParams(filters),
+  () => currentTz,
+);
+const sessionDetail = new SessionDetailView(
+  api,
+  handleError,
+  () => currentTz,
+);
+const auditView = new AuditView(
+  api,
+  handleError,
+  (filters) => updateQueryParams(filters),
+  () => currentTz,
+);
 
 function appStatus(text, kind = '') {
   setStatus(text, kind);
 }
-
 function loginStatus(text, kind = '') {
   setStatus(text, kind, 'loginStatus');
 }
-
 function setupStatus(text, kind = '') {
   setStatus(text, kind, 'setupStatus');
 }
-
 function panelStatus(id, text, kind = '') {
   setStatus(text, kind, id);
 }
 
+function stopTimers() {
+  clearTimeout(presenceTimer);
+  presenceTimer = null;
+  clearInterval(dashboardTimer);
+  dashboardTimer = null;
+  presenceFailures = 0;
+}
+
 function handleError(error) {
-  if (error.status === 401) {
+  if (error && error.name === 'AbortError') return;
+  if (error && error.status === 401) {
     if (justLoggedIn) {
       justLoggedIn = false;
       showLogin(
@@ -73,16 +120,23 @@ function handleError(error) {
     showLogin('登录已过期，请重新登录。');
     return;
   }
-  appStatus(error.message, 'err');
+  appStatus((error && error.message) || '操作失败，请稍后重试。', 'err');
 }
 
 function showLogin(message = '请输入管理员账号和密码。', kind = '') {
+  stopTimers();
+  preview.stop();
+  devicesView.clearSensitiveMemory();
+  sessionDetail.clear();
   currentUser = null;
-  current = null;
+  currentSettings = null;
+  lastDashboard = null;
   justLoggedIn = false;
+  document.body.classList.remove('rail-open');
   $('appView').hidden = true;
   $('setupView').hidden = true;
   $('userBar').hidden = true;
+  $('authTopbar').hidden = false;
   $('loginView').hidden = false;
   $('loginPass').value = '';
   $('loginBtn').disabled = false;
@@ -90,64 +144,208 @@ function showLogin(message = '请输入管理员账号和密码。', kind = '') 
 }
 
 function showSetup(status) {
+  stopTimers();
+  preview.stop();
+  devicesView.clearSensitiveMemory();
   currentUser = null;
   $('appView').hidden = true;
   $('loginView').hidden = true;
   $('userBar').hidden = true;
+  $('authTopbar').hidden = false;
   $('setupView').hidden = false;
   $('setupTokenRow').hidden = !status.setup_requires_token;
   $('setupBtn').disabled = false;
   setupStatus('请创建第一个管理员账号。');
 }
 
+function applyRoleControls() {
+  const writer = canWrite(currentUser);
+  const superAdmin = isSuperadmin(currentUser);
+
+  $('llmSave').disabled = !writer;
+  $('llmTestBtn').disabled = !writer;
+  $('voiceSave').disabled = !writer;
+  $('preview').disabled = !writer;
+  $('behaviorSave').disabled = !writer;
+  $('vadSave').disabled = !writer;
+  $('toolsSaveBtn').disabled = !writer;
+  $('toolsAllBtn').disabled = !writer;
+  $('toolsNoneBtn').disabled = !writer;
+  $('stageApplyBtn').disabled = !writer;
+  $('deviceAddBtn').hidden = !writer;
+
+  const resetInput = $('resetConfirmInput');
+  const resetBtn = $('globalResetBtn');
+  if (resetInput && resetBtn) {
+    resetInput.disabled = !superAdmin;
+    resetBtn.disabled = !superAdmin || resetInput.value.trim() !== '恢复默认';
+  }
+}
+
 function showApp(user) {
   currentUser = user;
   $('loginView').hidden = true;
   $('setupView').hidden = true;
+  $('authTopbar').hidden = true;
   $('appView').hidden = false;
   $('userBar').hidden = false;
-  $('currentUser').textContent =
-    (user.display_name || user.username) + ' · ' + roleLabel(user.role);
-  $('headerSub').textContent = user.legacy_token
-    ? '旧版 Token 登录 · 建议创建正式账号'
-    : '设备 · AI 配置 · 会话 · 审计';
+
+  const label = user.display_name || user.username || '管理员';
+  $('currentUser').textContent = label + ' · ' + roleLabel(user.role);
+  $('userAvatar').textContent = (label[0] || 'A').toUpperCase();
+
+  applyRoleControls();
 
   if (user.must_change_password) {
     navigate('/admin/account', { replace: true });
-    return;
+  } else {
+    renderRoute();
   }
-  renderRoute();
+  startPolling();
 }
 
 /* ---------- Routing ---------- */
 
-function routePath(view, sessionId) {
-  if (view === 'sessions' && sessionId) return `/admin/sessions/${sessionId}`;
-  return `/admin/${view}`;
-}
-
-/** Parse the current location into { view, sessionId, valid }. */
 function parseLocation() {
   const path = location.pathname.replace(/\/+$/, '') || '/admin';
+  const params = new URLSearchParams(location.search);
   const match = path.match(/^\/admin(?:\/([^/]+))?(?:\/([^/]+))?$/);
-  if (!match) return { view: DEFAULT_VIEW, sessionId: null, valid: false };
+  if (!match) return { view: DEFAULT_VIEW, section: '', sessionId: null, params, valid: false };
 
   const [, first, second] = match;
   if (!first) {
-    return { view: DEFAULT_VIEW, sessionId: null, valid: true, canonical: true };
+    return { view: DEFAULT_VIEW, section: '', sessionId: null, params, valid: true, canonical: true };
   }
   if (first === 'sessions' && second) {
-    if (!/^\d+$/.test(second)) return { view: 'sessions', sessionId: null, valid: false };
-    return { view: 'session', sessionId: Number(second), valid: true };
+    if (!/^\d+$/.test(second)) {
+      return { view: 'sessions', section: '', sessionId: null, params, valid: false };
+    }
+    return { view: 'session', section: '', sessionId: Number(second), params, valid: true };
   }
-  if (second) return { view: DEFAULT_VIEW, sessionId: null, valid: false };
-  if (!VIEWS.has(first)) return { view: DEFAULT_VIEW, sessionId: null, valid: false };
-  return { view: first, sessionId: null, valid: true };
+  if (second || !VIEWS.has(first)) {
+    return { view: DEFAULT_VIEW, section: '', sessionId: null, params, valid: false };
+  }
+
+  let section = params.get('section') || '';
+  if (first === 'prompt' && !PROMPT_SECTIONS.has(section)) section = 'roles';
+  if (first === 'account' && !ACCOUNT_SECTIONS.has(section)) section = 'account';
+  return { view: first, section, sessionId: null, params, valid: true };
 }
 
-/** Navigate without a full page load (used by links, login and 401 redirects). */
-function navigate(path, { replace = false } = {}) {
-  const target = path || routePath(DEFAULT_VIEW);
+function routeMeta(route) {
+  if (route.view === 'overview') {
+    return { nav: 'overview', panel: 'panel-overview', group: '工作台', page: '运行总览' };
+  }
+  if (route.view === 'devices') {
+    return { nav: 'devices', panel: 'panel-devices', group: '工作台', page: '设备管理' };
+  }
+  if (route.view === 'sessions') {
+    return { nav: 'sessions', panel: 'panel-sessions', group: '工作台', page: '对话记录' };
+  }
+  if (route.view === 'session') {
+    return { nav: 'sessions', panel: 'panel-session', group: '工作台', page: '对话详情' };
+  }
+  if (route.view === 'llm') {
+    return { nav: 'models', panel: 'panel-models', subpanel: 'llm', group: '智能体', page: '模型与语音 · 大模型' };
+  }
+  if (route.view === 'voice') {
+    return { nav: 'models', panel: 'panel-models', subpanel: 'voice', group: '智能体', page: '模型与语音 · 音色与语音' };
+  }
+  if (route.view === 'prompt') {
+    if (route.section === 'behavior') {
+      return { nav: 'models', panel: 'panel-models', subpanel: 'behavior', group: '智能体', page: '模型与语音 · 对话行为' };
+    }
+    if (route.section === 'vad') {
+      return { nav: 'models', panel: 'panel-models', subpanel: 'vad', group: '智能体', page: '模型与语音 · 断句与播放' };
+    }
+    if (route.section === 'tools') {
+      return { nav: 'tools', panel: 'panel-tools', group: '智能体', page: '工具管理' };
+    }
+    if (route.section === 'safety') {
+      return { nav: 'safety', panel: 'panel-safety', group: '智能体', page: '安全策略' };
+    }
+    return { nav: 'roles', panel: 'panel-roles', group: '智能体', page: '角色模板' };
+  }
+  if (route.view === 'audit') {
+    return { nav: 'audit', panel: 'panel-audit', group: '运维', page: '审计日志' };
+  }
+  if (route.view === 'account') {
+    if (route.section === 'runtime') {
+      return { nav: 'settings', panel: 'panel-account', syspanel: 'runtime', group: '运维', page: '系统设置 · 运行配置' };
+    }
+    if (route.section === 'reset') {
+      return { nav: 'settings', panel: 'panel-account', syspanel: 'reset', group: '运维', page: '系统设置 · 恢复默认' };
+    }
+    return { nav: 'settings', panel: 'panel-account', syspanel: 'account', group: '运维', page: '系统设置 · 账号与偏好' };
+  }
+  return { nav: 'overview', panel: 'panel-overview', group: '工作台', page: '运行总览' };
+}
+
+function updateQueryParams(values) {
+  const params = new URLSearchParams(location.search);
+  for (const [k, v] of Object.entries(values)) {
+    if (v === undefined || v === null || v === '' || (k === 'offset' && Number(v) === 0)) {
+      params.delete(k);
+    } else {
+      params.set(k, String(v));
+    }
+  }
+  const qs = params.toString();
+  const next = location.pathname + (qs ? '?' + qs : '');
+  if (next !== location.pathname + location.search) {
+    history.replaceState({ path: next }, '', next);
+  }
+}
+
+function hasDirtyDraft(routeKey) {
+  if (routeKey === 'llm') return llmForm.dirty;
+  if (routeKey === 'voice') return voiceForm.dirty;
+  if (routeKey === 'prompt:behavior') return promptForm.dirtyBehavior;
+  if (routeKey === 'prompt:vad') return promptForm.dirtyVad;
+  if (routeKey === 'prompt:tools') return promptForm.dirtyTools;
+  return false;
+}
+
+async function confirmLeaveIfDirty(targetPath) {
+  if (!currentUser) return true;
+  if (currentUser.must_change_password) {
+    toast('请先修改初始密码。');
+    return false;
+  }
+  if (devicesView.dirty) {
+    const ok = await devicesView.closeDrawer(false);
+    if (!ok) return false;
+  }
+  const nextRoute = targetPath.split('?')[0];
+  const curRoute = location.pathname;
+  if (targetPath !== location.pathname + location.search && hasDirtyDraft(activeRouteKey)) {
+    if (nextRoute === curRoute && targetPath.includes('section=')) {
+      // switching section
+    }
+    const ok = await openConfirmModal({
+      title: '放弃未保存的修改？',
+      message: '当前配置标签有未保存的更改，离开后草稿将丢失。',
+      confirmText: '放弃并离开',
+      danger: true,
+    });
+    if (!ok) return false;
+    llmForm.dirty = false;
+    voiceForm.dirty = false;
+    promptForm.dirtyBehavior = false;
+    promptForm.dirtyVad = false;
+    promptForm.dirtyTools = false;
+  }
+  return true;
+}
+
+async function navigate(path, { replace = false, skipGuard = false } = {}) {
+  const target = path || '/admin/overview';
+  if (!skipGuard && !(await confirmLeaveIfDirty(target))) return;
+
+  preview.stop();
+  document.body.classList.remove('rail-open');
+  $('menuBtn').setAttribute('aria-expanded', 'false');
+
   if (target !== location.pathname + location.search) {
     const method = replace ? 'replaceState' : 'pushState';
     history[method]({ path: target }, '', target);
@@ -157,61 +355,169 @@ function navigate(path, { replace = false } = {}) {
 
 async function renderRoute() {
   if (!currentUser) return;
-
   const route = parseLocation();
-  if (!route.valid) {
-    navigate(routePath(DEFAULT_VIEW), { replace: true });
-    return;
-  }
-  if (route.canonical) {
-    // /admin has no view segment; give the overview a stable address.
-    navigate(routePath(DEFAULT_VIEW), { replace: true });
+  if (!route.valid || route.canonical) {
+    navigate('/admin/overview', { replace: true, skipGuard: true });
     return;
   }
 
-  const active = route.view === 'session' ? 'sessions' : route.view;
-  for (const tab of document.querySelectorAll('.tab')) {
-    const isActive = tab.dataset.tab === active;
-    tab.classList.toggle('active', isActive);
-    if (isActive) tab.setAttribute('aria-current', 'page');
-    else tab.removeAttribute('aria-current');
-  }
-  const panelId = 'panel-' + route.view;
-  for (const panel of document.querySelectorAll('.panel')) {
-    panel.hidden = panel.id !== panelId;
+  // Enforce must_change_password lock to account view
+  if (currentUser.must_change_password && route.view !== 'account') {
+    navigate('/admin/account', { replace: true, skipGuard: true });
+    return;
   }
 
-  if (route.view === DEFAULT_VIEW) await loadDashboard();
-  else if (route.view === 'devices') await devicesView.load();
-  else if (route.view === 'llm' || route.view === 'voice' || route.view === 'prompt') {
-    if (!current) await loadSettings(route.view + 'Status');
-  } else if (route.view === 'sessions') await sessionsView.load(0);
-  else if (route.view === 'session') {
+  // Close drawer cleanly when leaving devices page
+  if (route.view !== 'devices') {
+    devicesView.clearSensitiveMemory();
+  }
+
+  const meta = routeMeta(route);
+  activeRouteKey = route.section ? `${route.view}:${route.section}` : route.view;
+
+  // Sidebar active highlight
+  for (const link of document.querySelectorAll('#tabs .tab')) {
+    const isActive = link.dataset.nav === meta.nav;
+    link.classList.toggle('active', isActive);
+    if (isActive) link.setAttribute('aria-current', 'page');
+    else link.removeAttribute('aria-current');
+  }
+
+  // Topbar breadcrumbs
+  $('crumbGroup').textContent = meta.group;
+  $('crumbPage').textContent = meta.page;
+
+  // Show target panel
+  for (const panel of document.querySelectorAll('main .panel')) {
+    panel.hidden = panel.id !== meta.panel;
+  }
+
+  // Model & Voice subtabs
+  if (meta.subpanel) {
+    for (const key of ['llm', 'voice', 'behavior', 'vad']) {
+      $('subpanel-' + key).hidden = key !== meta.subpanel;
+    }
+    for (const tab of document.querySelectorAll('[data-model-tab]')) {
+      const on = tab.dataset.modelTab === meta.subpanel;
+      tab.classList.toggle('active', on);
+      if (on) tab.setAttribute('aria-selected', 'true');
+      else tab.setAttribute('aria-selected', 'false');
+    }
+  }
+
+  // System settings subtabs
+  if (meta.syspanel) {
+    for (const key of ['account', 'runtime', 'reset']) {
+      $('subpanel-' + key).hidden = key !== meta.syspanel;
+    }
+    for (const tab of document.querySelectorAll('[data-sys-tab]')) {
+      const on = tab.dataset.sysTab === meta.syspanel;
+      tab.classList.toggle('active', on);
+      if (on) tab.setAttribute('aria-selected', 'true');
+      else tab.setAttribute('aria-selected', 'false');
+    }
+  }
+
+  appStatus('');
+
+  if (route.view === 'overview') {
+    await loadDashboard();
+  } else if (route.view === 'devices') {
+    const openId = Number.parseInt(route.params.get('id') || '', 10) || null;
+    await devicesView.load(openId);
+  } else if (route.view === 'llm' || route.view === 'voice' || route.view === 'prompt') {
+    if (!currentSettings) await loadSettings(settingsStatusId(meta));
+    else applyRoleControls();
+  } else if (route.view === 'sessions') {
+    await sessionsView.syncFromQuery(route.params);
+  } else if (route.view === 'session') {
     await sessionDetail.load(route.sessionId);
-  } else if (route.view === 'audit') await auditView.load(0);
-  else if (route.view === 'account') renderAccount();
+  } else if (route.view === 'audit') {
+    await auditView.syncFromQuery(route.params);
+  } else if (route.view === 'account') {
+    renderAccount();
+    if (meta.syspanel === 'runtime') await loadDashboard({ onlyRuntime: true });
+    applyRoleControls();
+  }
 
   window.scrollTo(0, 0);
 }
 
-async function loadDashboard() {
-  appStatus('正在读取概览...', 'busy');
+function settingsStatusId(meta) {
+  if (meta.subpanel === 'llm') return 'llmStatus';
+  if (meta.subpanel === 'voice') return 'voiceStatus';
+  if (meta.subpanel === 'behavior') return 'behaviorStatus';
+  if (meta.subpanel === 'vad') return 'vadStatus';
+  if (meta.nav === 'tools') return 'toolsStatus';
+  if (meta.nav === 'roles') return 'rolesStatus';
+  return 'status';
+}
+
+/* ---------- Data Loaders ---------- */
+
+async function loadDashboard({ onlyRuntime = false, silent = false } = {}) {
+  if (readingDashboard) return;
+  readingDashboard = true;
+  if (!silent && !onlyRuntime) $('dashStaleNotice').hidden = true;
   try {
-    renderDashboard(await api.dashboard());
+    const data = await api.dashboard();
+    lastDashboard = data;
+    lastDashboardAt = new Date();
+    currentTz = data.runtime?.timezone || 'Asia/Shanghai';
     justLoggedIn = false;
-    appStatus('');
+
+    if (onlyRuntime) {
+      renderRuntimeConfig(data);
+    } else {
+      renderDashboard(data, lastDashboardAt);
+      $('dashStaleNotice').hidden = true;
+      try {
+        const recent = await api.sessions({ limit: 7, offset: 0 });
+        renderRecentSessions(recent, currentTz);
+      } catch (err) {
+        if (err.status === 401) throw err;
+        const wrap = $('recentSessionsWrap');
+        if (wrap) {
+          const p = document.createElement('p');
+          p.className = 'hint';
+          p.textContent = '最近会话读取失败：' + err.message;
+          wrap.replaceChildren(p);
+        }
+      }
+    }
   } catch (error) {
-    handleError(error);
+    if (error.status === 401) {
+      handleError(error);
+    } else if (!onlyRuntime && lastDashboard) {
+      updateTopStatus(Boolean(lastDashboard.config?.configured), true, '状态更新失败');
+      $('dashStaleNotice').hidden = false;
+      $('dashStaleText').textContent =
+        `状态更新失败（${error.message}），已保留 ${formatTime(lastDashboardAt, currentTz)} 的快照。`;
+    } else {
+      updateTopStatus(null, true, '读取失败');
+      handleError(error);
+    }
+  } finally {
+    readingDashboard = false;
   }
+}
+
+function renderAllSettings(data) {
+  currentSettings = data;
+  const writer = canWrite(currentUser);
+  const superAdmin = isSuperadmin(currentUser);
+  llmForm.render(data, { canWrite: writer, canEditSecrets: superAdmin });
+  voiceForm.render(data, { canWrite: writer, canEditSecrets: superAdmin });
+  promptForm.render(data, { canWrite: writer });
+  if (data.settings?.timezone) currentTz = data.settings.timezone;
+  applyRoleControls();
 }
 
 async function loadSettings(statusId = 'llmStatus') {
   panelStatus(statusId, '正在读取设置...', 'busy');
   try {
-    current = await api.fetchSettings();
-    llmForm.render(current);
-    voiceForm.render(current);
-    promptForm.render(current);
+    const data = await api.fetchSettings();
+    renderAllSettings(data);
     panelStatus(statusId, '已加载当前设置。', 'ok');
   } catch (error) {
     if (error.status === 401) handleError(error);
@@ -220,30 +526,103 @@ async function loadSettings(statusId = 'llmStatus') {
 }
 
 function renderAccount() {
-  const container = $('accountInfo');
-  container.innerHTML = '';
   if (!currentUser) return;
-
-  const rows = [
+  fillKv($('accountInfo'), [
     ['用户名', currentUser.username],
     ['角色', roleLabel(currentUser.role)],
     ['显示名', currentUser.display_name || '—'],
-    ['登录方式', currentUser.legacy_token ? '旧版 Token（只读兼容）' : '账号密码'],
-    ['上次登录', formatDateTime(currentUser.last_login_at)],
-  ];
-  for (const [key, value] of rows) {
-    const keyElement = document.createElement('div');
-    keyElement.className = 'k';
-    keyElement.textContent = key;
-    const valueElement = document.createElement('div');
-    valueElement.className = 'v';
-    valueElement.textContent = value;
-    container.append(keyElement, valueElement);
-  }
+    ['登录方式', currentUser.legacy_token ? '旧版 Token（兼容模式）' : '账号密码'],
+    ['上次登录', formatDateTime(currentUser.last_login_at, currentTz)],
+  ]);
   $('accountHint').textContent = currentUser.must_change_password
-    ? '当前账号需要修改初始密码后才能正常使用。'
+    ? '当前账号需要修改初始密码后才能继续使用其他功能。'
     : '';
+  const isLegacy = Boolean(currentUser.legacy_token || !currentUser.id);
+  $('changePasswordBtn').disabled = isLegacy;
+  $('oldPassword').disabled = isLegacy;
+  $('newPassword').disabled = isLegacy;
+  $('newPassword2').disabled = isLegacy;
+  if (isLegacy) {
+    setStatus('旧版 Token 登录不支持修改密码。', '', 'accountStatus');
+  }
 }
+
+/* ---------- Polling with Backoff ---------- */
+
+function scheduleNextPresence() {
+  clearTimeout(presenceTimer);
+  const delay = BACKOFF_MS[Math.min(presenceFailures, BACKOFF_MS.length - 1)];
+  presenceTimer = setTimeout(pollPresence, delay);
+}
+
+async function pollPresence() {
+  if (!currentUser || document.hidden) {
+    scheduleNextPresence();
+    return;
+  }
+  const view = parseLocation().view;
+  if (view !== 'overview' && view !== 'devices') {
+    scheduleNextPresence();
+    return;
+  }
+  if (readingPresence) {
+    scheduleNextPresence();
+    return;
+  }
+  readingPresence = true;
+  try {
+    const data = await api.presence();
+    presenceFailures = 0;
+    if (!currentUser || parseLocation().view !== view) return;
+    if (view === 'devices') {
+      await devicesView.updatePresence(data);
+    } else if (view === 'overview') {
+      const onlineEl = $('onlineTotal');
+      if (onlineEl) {
+        onlineEl.replaceChildren(
+          document.createTextNode(String(data.online)),
+          (() => {
+            const s = document.createElement('small');
+            s.textContent = `/ ${data.total}`;
+            return s;
+          })(),
+        );
+      }
+      const liveEl = $('liveTotal');
+      if (liveEl) liveEl.textContent = String(data.active);
+      if (lastDashboard) {
+        updateTopStatus(Boolean(lastDashboard.config?.configured), false);
+      }
+    }
+  } catch (error) {
+    if (error.status === 401) {
+      handleError(error);
+      return;
+    }
+    presenceFailures += 1;
+    if (view === 'overview') {
+      updateTopStatus(null, true, '在线状态更新失败');
+    } else if (view === 'devices') {
+      $('deviceListHint').textContent = '在线状态更新失败，正在重试...';
+    }
+  } finally {
+    readingPresence = false;
+    if (currentUser) scheduleNextPresence();
+  }
+}
+
+function startPolling() {
+  stopTimers();
+  scheduleNextPresence();
+  dashboardTimer = setInterval(() => {
+    if (!currentUser || document.hidden) return;
+    if (parseLocation().view === 'overview') {
+      loadDashboard({ silent: true });
+    }
+  }, 30000);
+}
+
+/* ---------- Auth Actions ---------- */
 
 async function doLogin() {
   const username = $('loginUser').value.trim();
@@ -252,9 +631,8 @@ async function doLogin() {
     loginStatus('请输入用户名和密码。', 'err');
     return;
   }
-
-  const button = $('loginBtn');
-  button.disabled = true;
+  const btn = $('loginBtn');
+  btn.disabled = true;
   loginStatus('正在登录...', 'busy');
   try {
     const data = await api.login(username, password);
@@ -265,7 +643,7 @@ async function doLogin() {
   } catch (error) {
     loginStatus(error.message, 'err');
   } finally {
-    button.disabled = false;
+    btn.disabled = false;
   }
 }
 
@@ -285,14 +663,12 @@ async function doSetup() {
     setupStatus('两次输入的密码不一致。', 'err');
     return;
   }
-
   const payload = { username, password };
   if (!$('setupTokenRow').hidden) {
     payload.admin_token = $('setupToken').value;
   }
-
-  const button = $('setupBtn');
-  button.disabled = true;
+  const btn = $('setupBtn');
+  btn.disabled = true;
   setupStatus('正在创建管理员...', 'busy');
   try {
     const data = await api.setup(payload);
@@ -303,124 +679,114 @@ async function doSetup() {
   } catch (error) {
     setupStatus(error.message, 'err');
   } finally {
-    button.disabled = false;
+    btn.disabled = false;
   }
 }
 
 async function doChangePassword() {
   if (!currentUser || !currentUser.id) {
-    appStatus('当前为旧版 Token 登录，不支持修改密码。', 'err');
+    setStatus('当前为旧版 Token 登录，不支持修改密码。', 'err', 'accountStatus');
     return;
   }
   const oldPassword = $('oldPassword').value;
   const newPassword = $('newPassword').value;
   const confirmPassword = $('newPassword2').value;
   if (!oldPassword || !newPassword) {
-    appStatus('请输入原密码和新密码。', 'err');
+    setStatus('请输入原密码和新密码。', 'err', 'accountStatus');
     return;
   }
   if (newPassword.length < 8) {
-    appStatus('新密码至少 8 位。', 'err');
+    setStatus('新密码至少 8 位。', 'err', 'accountStatus');
     return;
   }
   if (newPassword !== confirmPassword) {
-    appStatus('两次输入的新密码不一致。', 'err');
+    setStatus('两次输入的新密码不一致。', 'err', 'accountStatus');
     return;
   }
-
-  const button = $('changePasswordBtn');
-  button.disabled = true;
-  appStatus('正在修改密码...', 'busy');
+  const btn = $('changePasswordBtn');
+  btn.disabled = true;
+  setStatus('正在修改密码...', 'busy', 'accountStatus');
   try {
-    await api.changePassword({
-      old_password: oldPassword,
-      new_password: newPassword,
-    });
+    await api.changePassword({ old_password: oldPassword, new_password: newPassword });
     $('oldPassword').value = '';
     $('newPassword').value = '';
     $('newPassword2').value = '';
     currentUser.must_change_password = false;
-    appStatus('密码已修改，其他登录会话已失效。', 'ok');
+    setStatus('密码已修改，其他设备会话已退出。', 'ok', 'accountStatus');
   } catch (error) {
-    appStatus(error.message, 'err');
+    if (error.status === 401) handleError(error);
+    else setStatus(error.message, 'err', 'accountStatus');
   } finally {
-    button.disabled = false;
+    btn.disabled = false;
   }
 }
 
-function ensureSettingsLoaded(statusId) {
-  if (current && current.settings) return true;
-  panelStatus(statusId, '设置还在加载，请稍候...', 'busy');
-  return false;
-}
+/* ---------- Settings Save Helpers ---------- */
 
-async function savePanel(payload, statusId, button, renderForm) {
-  if (!ensureSettingsLoaded(statusId)) return;
+async function savePanel(payload, statusId, button, afterRender) {
+  if (!currentSettings) {
+    panelStatus(statusId, '设置尚未加载完成，请稍候。', 'busy');
+    return false;
+  }
   button.disabled = true;
   panelStatus(statusId, '正在保存...', 'busy');
   try {
     const data = await api.updateSettings(payload);
-    if (!current) current = {};
-    current.settings = data.settings;
-    renderForm();
+    currentSettings.settings = data.settings;
+    if (data.settings?.timezone) currentTz = data.settings.timezone;
+    await afterRender(data);
     panelStatus(statusId, '已保存，下一轮对话生效。', 'ok');
+    toast('配置已保存。');
+    return true;
   } catch (error) {
     if (error.status === 401) handleError(error);
     else panelStatus(statusId, error.message, 'err');
+    return false;
   } finally {
-    button.disabled = false;
+    applyRoleControls();
   }
 }
 
-async function resetAllSettings(statusId) {
-  if (!confirm('恢复全部 AI 设置为 .env 默认值？')) return;
-  panelStatus(statusId, '正在恢复默认...', 'busy');
-  try {
-    const data = await api.updateSettings({ reset: true });
-    if (!current) current = {};
-    current.settings = data.settings;
-    llmForm.render(current);
-    voiceForm.render(current);
-    promptForm.render(current);
-    panelStatus(statusId, '已恢复全部默认设置。', 'ok');
-  } catch (error) {
-    if (error.status === 401) handleError(error);
-    else panelStatus(statusId, error.message, 'err');
-  }
-}
+/* ---------- Event Wiring ---------- */
 
-/* ---------- Event wiring ---------- */
+$('menuBtn').addEventListener('click', () => {
+  if (window.matchMedia('(max-width: 1050px)').matches) {
+    const open = document.body.classList.toggle('rail-open');
+    $('menuBtn').setAttribute('aria-expanded', String(open));
+  } else {
+    document.body.classList.toggle('rail-fold');
+  }
+});
+
+$('sidebarVeil').addEventListener('click', () => {
+  document.body.classList.remove('rail-open');
+  $('menuBtn').setAttribute('aria-expanded', 'false');
+});
 
 $('loginBtn').addEventListener('click', doLogin);
-$('loginUser').addEventListener('keydown', (event) => {
-  if (event.key === 'Enter') doLogin();
-});
-$('loginPass').addEventListener('keydown', (event) => {
-  if (event.key === 'Enter') doLogin();
-});
+$('loginUser').addEventListener('keydown', (e) => { if (e.key === 'Enter') doLogin(); });
+$('loginPass').addEventListener('keydown', (e) => { if (e.key === 'Enter') doLogin(); });
 
 $('setupBtn').addEventListener('click', doSetup);
-$('setupPass2').addEventListener('keydown', (event) => {
-  if (event.key === 'Enter') doSetup();
-});
+$('setupPass2').addEventListener('keydown', (e) => { if (e.key === 'Enter') doSetup(); });
 
 $('logout').addEventListener('click', async () => {
   try {
     await api.logout();
   } catch (_) {
-    /* Even if the session already expired, clear the UI. */
+    /* Even if already expired, clear UI */
   }
   showLogin('已退出登录。');
 });
 
 $('changePasswordBtn').addEventListener('click', doChangePassword);
-$('newPassword2').addEventListener('keydown', (event) => {
-  if (event.key === 'Enter') doChangePassword();
-});
+$('newPassword2').addEventListener('keydown', (e) => { if (e.key === 'Enter') doChangePassword(); });
 
-// All internal links (sidebar, session rows) go through the router so the URL
-// changes and refresh/back/forward keep working. Modified clicks are left to
-// the browser (open in new tab/window).
+$('dashRefreshBtn').addEventListener('click', () => loadDashboard());
+$('dashRetryBtn').addEventListener('click', () => loadDashboard());
+$('runtimeRefreshBtn').addEventListener('click', () => loadDashboard({ onlyRuntime: true }));
+
+// SPA link delegation for all /admin links
 document.addEventListener('click', (event) => {
   if (event.defaultPrevented || event.button !== 0) return;
   if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
@@ -434,111 +800,110 @@ window.addEventListener('popstate', () => {
   if (currentUser) renderRoute();
 });
 
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden && currentUser) {
+    pollPresence();
+    if (parseLocation().view === 'overview') loadDashboard({ silent: true });
+  }
+});
+
+// LLM
 $('llmSave').addEventListener('click', () => {
-  const payload = llmForm.read();
-  if (!payload.llm_base_url) {
-    panelStatus('llmStatus', '接口地址不能为空。', 'err');
+  const payload = llmForm.read({ includeSecret: isSuperadmin(currentUser) });
+  if (!/^https?:\/\/.+/.test(payload.llm_base_url)) {
+    panelStatus('llmStatus', '接口地址必须是有效的 http(s) URL。', 'err');
+    $('llmBaseUrl').focus();
     return;
   }
-  if (!payload.llm_model) {
-    panelStatus('llmStatus', '模型名称不能为空。', 'err');
+  if (!payload.llm_model || payload.llm_model.length > 80) {
+    panelStatus('llmStatus', '模型名称不能为空且不超过 80 个字符。', 'err');
+    $('llmModel').focus();
     return;
   }
-  if (!Number.isFinite(payload.llm_temperature)) {
-    panelStatus('llmStatus', '温度必须是数字。', 'err');
+  if (!Number.isFinite(payload.llm_temperature) || payload.llm_temperature < 0 || payload.llm_temperature > 2) {
+    panelStatus('llmStatus', '温度必须在 0 到 2 之间。', 'err');
     return;
   }
-  savePanel(payload, 'llmStatus', $('llmSave'), () => llmForm.render(current));
+  savePanel(payload, 'llmStatus', $('llmSave'), () => {
+    llmForm.render(currentSettings, {
+      canWrite: canWrite(currentUser),
+      canEditSecrets: isSuperadmin(currentUser),
+    });
+  });
 });
 
-$('voiceSave').addEventListener('click', () => {
-  const payload = voiceForm.read();
-  if (!payload.nls_region) {
-    panelStatus('voiceStatus', '地域不能为空，例如 cn-shanghai。', 'err');
-    return;
+$('llmReload').addEventListener('click', async () => {
+  if (llmForm.dirty) {
+    const ok = await openConfirmModal({
+      title: '重新加载大模型配置？',
+      message: '未保存的草稿将被服务端当前配置替换。',
+      confirmText: '重新加载',
+    });
+    if (!ok) return;
   }
-  savePanel(payload, 'voiceStatus', $('voiceSave'), () =>
-    voiceForm.render(current),
-  );
+  await loadSettings('llmStatus');
 });
-
-$('promptSave').addEventListener('click', () => {
-  const payload = promptForm.read();
-  if (!payload.stage_id) {
-    panelStatus('promptStatus', '请选择一个角色模板。', 'err');
-    return;
-  }
-  if (!payload.default_city) {
-    panelStatus('promptStatus', '默认城市不能为空。', 'err');
-    return;
-  }
-  if (!payload.timezone) {
-    panelStatus('promptStatus', '时区不能为空，例如 Asia/Shanghai。', 'err');
-    return;
-  }
-  if (
-    !Number.isFinite(payload.idle_timeout_s) ||
-    !Number.isFinite(payload.max_history) ||
-    !Number.isFinite(payload.vad_end_ms) ||
-    !Number.isFinite(payload.vad_short_end_ms) ||
-    !Number.isFinite(payload.vad_slow_end_ms) ||
-    !Number.isFinite(payload.vad_min_speech_ms)
-  ) {
-    panelStatus('promptStatus', '空闲结束、历史轮数和断句参数必须是数字。', 'err');
-    return;
-  }
-  if (payload.vad_short_end_ms > payload.vad_end_ms) {
-    panelStatus('promptStatus', '短词收尾不能大于普通句收尾。', 'err');
-    return;
-  }
-  if (payload.vad_slow_end_ms < payload.vad_end_ms) {
-    panelStatus('promptStatus', '未完句保护不能小于普通句收尾。', 'err');
-    return;
-  }
-  savePanel(payload, 'promptStatus', $('promptSave'), () =>
-    promptForm.render(current),
-  );
-});
-
-$('llmReload').addEventListener('click', () => loadSettings('llmStatus'));
-$('voiceReload').addEventListener('click', () => loadSettings('voiceStatus'));
-$('promptReload').addEventListener('click', () => loadSettings('promptStatus'));
-
-$('llmReset').addEventListener('click', () => resetAllSettings('llmStatus'));
-$('voiceReset').addEventListener('click', () => resetAllSettings('voiceStatus'));
-$('promptReset').addEventListener('click', () => resetAllSettings('promptStatus'));
 
 $('llmTestBtn').addEventListener('click', async () => {
-  if (!ensureSettingsLoaded('llmTestStatus')) return;
+  if (!canWrite(currentUser)) return;
   const button = $('llmTestBtn');
   const result = $('llmTestResult');
+  const payload = llmForm.read({ includeSecret: isSuperadmin(currentUser) });
+  if (!/^https?:\/\/.+/.test(payload.llm_base_url)) {
+    panelStatus('llmTestStatus', '测试失败：接口地址必须是 http(s) URL。', 'err');
+    return;
+  }
   button.disabled = true;
   result.hidden = true;
   panelStatus('llmTestStatus', '正在请求大模型...', 'busy');
   try {
-    const data = await api.testLlm(llmForm.read());
+    const data = await api.testLlm(payload);
     result.hidden = false;
     result.textContent = [
-      `接口：${data.provider} / ${data.model}`,
-      `地址：${data.base_url}`,
-      `温度：${data.temperature} · 思考：${data.thinking ? '开启' : '关闭'}`,
+      `提供方 / 模型：${data.provider} / ${data.model}`,
       `延迟：${data.latency_ms} ms`,
       `回复：${data.reply}`,
-      data.api_key_set ? '' : '提示：当前未配置 LLM_API_KEY',
-    ]
-      .filter(Boolean)
-      .join('\n');
-    panelStatus('llmTestStatus', '测试成功。', 'ok');
+      data.api_key_set ? '' : '提示：当前未配置 API Key',
+    ].filter(Boolean).join('\n');
+    panelStatus('llmTestStatus', '测试成功（未保存表单）。', 'ok');
   } catch (error) {
     if (error.status === 401) handleError(error);
     else panelStatus('llmTestStatus', '测试失败：' + error.message, 'err');
   } finally {
-    button.disabled = false;
+    applyRoleControls();
   }
 });
 
+// Voice
+$('voiceSave').addEventListener('click', () => {
+  const payload = voiceForm.read({ includeSecrets: isSuperadmin(currentUser) });
+  if (!payload.nls_region) {
+    panelStatus('voiceStatus', '地域不能为空，例如 cn-shanghai。', 'err');
+    $('nlsRegion').focus();
+    return;
+  }
+  savePanel(payload, 'voiceStatus', $('voiceSave'), () => {
+    voiceForm.render(currentSettings, {
+      canWrite: canWrite(currentUser),
+      canEditSecrets: isSuperadmin(currentUser),
+    });
+  });
+});
+
+$('voiceReload').addEventListener('click', async () => {
+  if (voiceForm.dirty) {
+    const ok = await openConfirmModal({
+      title: '重新加载语音配置？',
+      message: '未保存的语音参数草稿将被替换。',
+      confirmText: '重新加载',
+    });
+    if (!ok) return;
+  }
+  await loadSettings('voiceStatus');
+});
+
 $('preview').addEventListener('click', async () => {
-  if (!ensureSettingsLoaded('voiceStatus')) return;
+  if (!canWrite(currentUser)) return;
   const button = $('preview');
   button.disabled = true;
   panelStatus('voiceStatus', '正在合成试听音频...', 'busy');
@@ -551,45 +916,200 @@ $('preview').addEventListener('click', async () => {
     if (error.status === 401) handleError(error);
     else panelStatus('voiceStatus', '试听失败：' + error.message, 'err');
   } finally {
-    button.disabled = false;
+    applyRoleControls();
   }
 });
 
-$('stageApplyBtn').addEventListener('click', async () => {
-  if (!ensureSettingsLoaded('promptStatus')) return;
-  const stage = promptForm.selectedStage();
-  if (!stage) {
-    panelStatus('promptStatus', '请先选择一个角色模板。', 'err');
+// Behavior
+$('behaviorSave').addEventListener('click', () => {
+  const payload = promptForm.readBehavior();
+  if (!payload.default_city) {
+    panelStatus('behaviorStatus', '默认城市不能为空。', 'err');
+    $('defaultCity').focus();
     return;
   }
+  if (!payload.timezone) {
+    panelStatus('behaviorStatus', '时区不能为空，例如 Asia/Shanghai。', 'err');
+    $('timezone').focus();
+    return;
+  }
+  if (!Number.isFinite(payload.idle_timeout_s) || payload.idle_timeout_s < 0 || payload.idle_timeout_s > 600) {
+    panelStatus('behaviorStatus', '空闲结束时间需在 0–600 秒之间。', 'err');
+    $('idleTimeout').focus();
+    return;
+  }
+  if (!Number.isFinite(payload.max_history) || payload.max_history < 1 || payload.max_history > 50) {
+    panelStatus('behaviorStatus', '历史轮数需在 1–50 之间。', 'err');
+    $('maxHistory').focus();
+    return;
+  }
+  savePanel(payload, 'behaviorStatus', $('behaviorSave'), (data) => {
+    promptForm.renderBehavior(data.settings, canWrite(currentUser));
+  });
+});
 
-  const button = $('stageApplyBtn');
-  button.disabled = true;
-  panelStatus('promptStatus', '正在切换角色模板...', 'busy');
+$('behaviorReload').addEventListener('click', async () => {
+  if (promptForm.dirtyBehavior) {
+    const ok = await openConfirmModal({
+      title: '重新加载对话行为？',
+      message: '未保存的草稿将被替换。',
+      confirmText: '重新加载',
+    });
+    if (!ok) return;
+  }
+  await loadSettings('behaviorStatus');
+});
+
+// VAD
+$('vadSave').addEventListener('click', () => {
+  const payload = promptForm.readVad();
+  if (
+    !Number.isFinite(payload.vad_short_end_ms) ||
+    !Number.isFinite(payload.vad_end_ms) ||
+    !Number.isFinite(payload.vad_slow_end_ms) ||
+    !Number.isFinite(payload.vad_min_speech_ms)
+  ) {
+    panelStatus('vadStatus', '断句参数必须是数字。', 'err');
+    return;
+  }
+  if (payload.vad_short_end_ms > payload.vad_end_ms) {
+    panelStatus('vadStatus', '短词收尾不能大于普通句收尾。', 'err');
+    $('vadShortEnd').focus();
+    return;
+  }
+  if (payload.vad_slow_end_ms < payload.vad_end_ms) {
+    panelStatus('vadStatus', '未完句保护不能小于普通句收尾。', 'err');
+    $('vadSlowEnd').focus();
+    return;
+  }
+  savePanel(payload, 'vadStatus', $('vadSave'), (data) => {
+    promptForm.renderVad(data.settings, canWrite(currentUser));
+  });
+});
+
+$('vadReload').addEventListener('click', async () => {
+  if (promptForm.dirtyVad) {
+    const ok = await openConfirmModal({
+      title: '重新加载断句与播放？',
+      message: '未保存的草稿将被替换。',
+      confirmText: '重新加载',
+    });
+    if (!ok) return;
+  }
+  await loadSettings('vadStatus');
+});
+
+// Roles
+$('stageApplyBtn').addEventListener('click', async () => {
+  if (!canWrite(currentUser) || !currentSettings) return;
+  const target = promptForm.selectedStage();
+  const active = promptForm.activeStage();
+  if (!target || target.id === active?.id) return;
+
+  const ok = await openConfirmModal({
+    title: '应用角色模板到全局？',
+    message:
+      `即将把全局角色从「${active?.name || '—'}」切换为「${target.name}」。` +
+      '切换后下一轮对话生效；已单独指定角色的设备不受影响。',
+    confirmText: '确认应用',
+  });
+  if (!ok) return;
+
+  await savePanel(
+    { stage_id: target.id },
+    'rolesStatus',
+    $('stageApplyBtn'),
+    (data) => {
+      promptForm.activeStageId = data.settings.stage_id;
+      promptForm.previewStageId = data.settings.stage_id;
+      promptForm.renderRoles();
+      promptForm.renderSafety();
+    },
+  );
+});
+
+// Tools
+$('toolsAllBtn').addEventListener('click', () => promptForm.setVisibleTools(true));
+$('toolsNoneBtn').addEventListener('click', () => promptForm.setVisibleTools(false));
+$('toolsReloadBtn').addEventListener('click', async () => {
+  if (promptForm.dirtyTools) {
+    const ok = await openConfirmModal({
+      title: '重新加载工具配置？',
+      message: '未保存的工具选择草稿将被替换。',
+      confirmText: '重新加载',
+    });
+    if (!ok) return;
+  }
+  await loadSettings('toolsStatus');
+});
+
+$('toolsSaveBtn').addEventListener('click', async () => {
+  if (!canWrite(currentUser) || !currentSettings) return;
+  const payload = promptForm.readTools();
+  if (promptForm.toolsRegistryReady && promptForm.tools.length > 0) {
+    const remaining = promptForm.tools.filter(
+      (t) => !payload.disabled_tools.includes(t.name),
+    ).length;
+    if (payload.tools_enabled && remaining === 0) {
+      const ok = await openConfirmModal({
+        title: '确认禁用所有工具？',
+        message: '已开启工具总开关但所有工具都被禁用，模型将无法调用任何服务端工具。',
+        confirmText: '仍然保存',
+        danger: true,
+      });
+      if (!ok) return;
+    }
+  }
+  const ok = await savePanel(
+    payload,
+    'toolsStatus',
+    $('toolsSaveBtn'),
+    async () => {
+      // Re-fetch full GET /admin/api/settings so registry flags & catalog stay fresh.
+      const refreshed = await api.fetchSettings();
+      currentSettings = refreshed;
+      promptForm.renderTools(refreshed, canWrite(currentUser));
+    },
+  );
+  if (ok) promptForm.dirtyTools = false;
+});
+
+// System reset (superadmin only, exclusive entry)
+$('resetConfirmInput').addEventListener('input', () => {
+  const ready = isSuperadmin(currentUser) && $('resetConfirmInput').value.trim() === '恢复默认';
+  $('globalResetBtn').disabled = !ready;
+});
+
+$('globalResetBtn').addEventListener('click', async () => {
+  if (!isSuperadmin(currentUser)) return;
+  if ($('resetConfirmInput').value.trim() !== '恢复默认') return;
+  const btn = $('globalResetBtn');
+  btn.disabled = true;
+  setStatus('正在恢复默认设置...', 'busy', 'resetStatus');
   try {
-    const data = await api.updateSettings({ stage_id: stage.id });
-    if (!current) current = {};
-    current.settings = data.settings;
-    promptForm.render(current);
-    panelStatus(
-      'promptStatus',
-      `已切换到「${stage.name}」，下一轮对话生效。所有模板共用同一套安全护栏。`,
-      'ok',
-    );
+    await api.updateSettings({ reset: true });
+    $('resetConfirmInput').value = '';
+    const refreshed = await api.fetchSettings();
+    renderAllSettings(refreshed);
+    await loadDashboard({ onlyRuntime: true });
+    setStatus('已恢复全部全局默认设置，独立设备覆盖保留不变。', 'ok', 'resetStatus');
+    toast('已恢复全局默认设置。');
   } catch (error) {
     if (error.status === 401) handleError(error);
-    else panelStatus('promptStatus', error.message, 'err');
+    else setStatus(error.message, 'err', 'resetStatus');
   } finally {
-    button.disabled = false;
+    applyRoleControls();
   }
 });
 
-$('toolsAllBtn').addEventListener('click', () => promptForm.setAllTools(true));
-$('toolsNoneBtn').addEventListener('click', () => promptForm.setAllTools(false));
+/* ---------- Boot ---------- */
 
 (async function boot() {
   try {
     const status = await api.status();
+    if (status.version) {
+      $('sidebarVersion').textContent = 'v' + status.version;
+    }
     if (!status.initialized) {
       showSetup(status);
       return;
@@ -612,32 +1132,3 @@ $('toolsNoneBtn').addEventListener('click', () => promptForm.setAllTools(false))
     showLogin('无法连接服务：' + error.message, 'err');
   }
 })();
-
-// Refresh presence only. Never reload a device editor with unsaved changes.
-let readingPresence = false;
-async function refreshPresence() {
-  const view = parseLocation().view;
-  if (readingPresence || document.hidden || !currentUser ||
-      ![DEFAULT_VIEW, 'devices'].includes(view)) return;
-  readingPresence = true;
-  try {
-    const data = await (await api.request('/admin/api/devices/presence')).json();
-    if (!currentUser || parseLocation().view !== view) return;
-    if (view === 'devices') {
-      await devicesView.updatePresence(data);
-    } else if ($('onlineTotal')) {
-      $('onlineTotal').textContent = data.online + '/' + data.total + ' 在线';
-      $('liveTotal').textContent = data.active;
-      $('onlineSummary').textContent = '已注册 ' + data.total + ' 台 · 在线 ' +
-        data.online + ' 台 · 每 5 秒更新 · ' + $('onlineSummary').textContent.split(' · ').pop();
-    }
-  } catch (error) {
-    if (error.status === 401) handleError(error);
-    else if (view === 'devices') $('deviceListHint').textContent = '在线状态更新失败，正在重试';
-    else if ($('onlineTotal')) $('onlineTotal').textContent = '更新失败';
-  } finally {
-    readingPresence = false;
-  }
-}
-setInterval(refreshPresence, 5000);
-document.addEventListener('visibilitychange', refreshPresence);
