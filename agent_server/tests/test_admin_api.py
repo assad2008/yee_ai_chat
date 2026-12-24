@@ -467,6 +467,7 @@ def test_admin_page_and_assets(tmp_path) -> None:
             "llm",
             "voice",
             "prompt",
+            "content",
             "sessions",
             "audit",
             "account",
@@ -484,6 +485,15 @@ def test_admin_page_and_assets(tmp_path) -> None:
         assert 'id="stagePreview"' in page
         assert 'id="prompt"' not in page
         assert "保存为模板" not in page
+
+        # Content resources have their own menu entry and page, not the tools panel.
+        content_page = client.get("/admin/content").text
+        assert 'data-nav="content" href="/admin/content"' in content_page
+        assert 'id="panel-content"' in content_page
+        tools_panel = content_page.split('id="panel-tools"', 1)[1].split(
+            'id="panel-content"', 1
+        )[0]
+        assert 'id="contentKind"' not in tools_panel
 
         # Unknown views and non-numeric session ids are not pages.
         assert client.get("/admin/nope").status_code == 404
@@ -648,4 +658,3 @@ def test_role_based_permissions_and_token_redaction(tmp_path) -> None:
         revealed = client.post(f"/admin/api/devices/{device['id']}/token/reveal")
         assert revealed.status_code == 200
         assert revealed.json()["token"] == device["token"]
-

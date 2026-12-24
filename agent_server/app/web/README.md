@@ -25,6 +25,7 @@ web/
 │           ├── voice-form.js   # 音色/语速/音量/音调/阿里云 NLS 凭据与试听参数
 │           ├── voice-preview.js# TTS 试听播放器（切换音色停止并释放 ObjectURL）
 │           ├── prompt-form.js  # 角色模板、安全策略只读、工具管理、对话行为、断句与播放
+│           ├── content-admin.js # 内置内容资源总览、草稿校验、审核发布与版本回退
 │           ├── sessions.js     # 会话列表与 URL 同步筛选分页
 │           ├── session-detail.js# 会话详情（兼容旧版 last_text，防竞态覆盖）
 │           └── audit.js        # 审计日志与 URL 同步筛选分页、长摘要折叠
@@ -33,13 +34,14 @@ web/
 
 ## 路由与视图约定
 
-保持 `/admin`、全部 8 个一级路径及数字会话详情地址兼容：
+保持 `/admin`、既有全部一级路径及数字会话详情地址兼容，并新增内置内容资源的独立入口：
 
 - 工作台：`/admin/overview`、`/admin/devices`（支持 `?id=<pk>`）、`/admin/sessions`、`/admin/sessions/<id>`
 - 智能体：
   - 角色模板：`/admin/prompt`（默认 `roles`）
   - 模型与语音：`/admin/llm`、`/admin/voice`、`/admin/prompt?section=behavior`、`/admin/prompt?section=vad`
   - 工具管理：`/admin/prompt?section=tools`
+  - 内置内容资源：`/admin/content`
   - 安全策略（只读）：`/admin/prompt?section=safety`
 - 运维：`/admin/audit`、`/admin/account`（支持 `?section=runtime`、`?section=reset`）
 

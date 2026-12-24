@@ -131,6 +131,10 @@
         <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M2 7l10-5 10 5-10 5zM2 12l10 5 10-5M2 17l10 5 10-5"/></svg>
         <span>工具管理</span>
       </a>
+      <a class="tab" data-nav="content" href="/admin/content" title="内置内容资源">
+        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4h6a3 3 0 0 1 3 3v13a2 2 0 0 0-2-2H4z"/><path d="M20 4h-6a3 3 0 0 0-3 3v13a2 2 0 0 1 2-2h7z"/></svg>
+        <span>内置内容资源</span>
+      </a>
       <a class="tab" data-nav="safety" href="/admin/prompt?section=safety" title="安全策略">
         <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2L3.5 5v6c0 7 8.5 11 8.5 11s8.5-4 8.5-11V5z"/><path d="M8.5 11.5l2.5 2.5 5-5"/></svg>
         <span>安全策略</span>
@@ -830,18 +834,60 @@
             </div>
           </section>
 
+          <section class="card" id="profilesAdminCard">
+            <div class="card-head-row">
+              <div>
+                <h2>个人档案与授权</h2>
+                <p class="card-desc">为当前在线设备/会话签发短时绑定；支持偏好、学习、故事、日程分项授权、查看与清理。删除档案会级联清理关联记录且不会从缓存恢复。</p>
+              </div>
+            </div>
+            <div class="two">
+              <label for="newProfileAlias">新建档案名称/别名
+                <input id="newProfileAlias" type="text" maxlength="40" placeholder="例如：小明的学习档案">
+              </label>
+              <label for="newProfileStage">可选学段 ID
+                <input id="newProfileStage" type="text" maxlength="40" placeholder="可留空，例如 primary_1">
+              </label>
+            </div>
+            <div class="card-foot" style="justify-content:flex-start;gap:8px">
+              <button id="profileCreateBtn" type="button">新建档案</button>
+              <button id="profileReloadBtn" class="ghost" type="button">刷新列表</button>
+              <button id="profileCleanupBtn" class="ghost" type="button">立即清理过期/到期记录</button>
+            </div>
+            <div id="profileStatus" class="status" role="status" aria-live="polite"></div>
+            <div id="profileList" style="margin-top:12px"></div>
+          </section>
+        </div>
+      </section>
+
+      <!-- 内置内容资源 -->
+      <section id="panel-content" class="panel" hidden>
+        <header class="panel-head">
+          <div class="panel-head-title">
+            <h1>内置内容资源</h1>
+            <p>查看内置内容资源的校验结果，管理草稿、审核、发布与版本回退。</p>
+          </div>
+        </header>
+
+        <div class="stack">
           <section class="card">
             <div class="card-head-row">
               <div>
-                <h2>内置内容资源</h2>
-                <p class="card-desc">只读预览与自动校验：古诗词、成语接龙词库、故事、谜语、英语情景和单词。发布与回退随代码版本进行。</p>
+                <h2>内置资源总览</h2>
+                <p class="card-desc">只读预览与自动校验：古诗词、成语接龙词库、故事、谜语、英语情景和单词。</p>
               </div>
             </div>
             <div id="contentResourcesSummary" class="hint"></div>
             <div id="contentResourcesList" style="margin-top:12px"></div>
-            <hr style="margin:18px 0">
-            <h3>内容资源管理：草稿 → 校验 → 审核 → 发布 → 回退</h3>
-            <p class="hint">内置资源只读；新增资源以 JSON 保存为草稿，校验通过并经运营/超级管理员审核后发布。发布生成不可变版本，可一键回退；自定义百科题会进入“百科闯关”的对应主题。</p>
+          </section>
+
+          <section class="card">
+            <div class="card-head-row">
+              <div>
+                <h2>内容资源管理：草稿 → 校验 → 审核 → 发布 → 回退</h2>
+                <p class="card-desc">内置资源只读；新增资源以 JSON 保存为草稿，校验通过并经运营/超级管理员审核后发布。发布生成不可变版本，可一键回退；自定义百科题会进入“百科闯关”的对应主题。</p>
+              </div>
+            </div>
             <div class="two">
               <label for="contentKind">资源类型
                 <select id="contentKind">
@@ -871,30 +917,6 @@
             <div id="contentAdminStatus" class="status" role="status" aria-live="polite"></div>
             <div id="contentDraftsList" style="margin-top:10px"></div>
             <div id="contentVersionsList" style="margin-top:10px"></div>
-          </section>
-
-          <section class="card" id="profilesAdminCard">
-            <div class="card-head-row">
-              <div>
-                <h2>个人档案与授权</h2>
-                <p class="card-desc">为当前在线设备/会话签发短时绑定；支持偏好、学习、故事、日程分项授权、查看与清理。删除档案会级联清理关联记录且不会从缓存恢复。</p>
-              </div>
-            </div>
-            <div class="two">
-              <label for="newProfileAlias">新建档案名称/别名
-                <input id="newProfileAlias" type="text" maxlength="40" placeholder="例如：小明的学习档案">
-              </label>
-              <label for="newProfileStage">可选学段 ID
-                <input id="newProfileStage" type="text" maxlength="40" placeholder="可留空，例如 primary_1">
-              </label>
-            </div>
-            <div class="card-foot" style="justify-content:flex-start;gap:8px">
-              <button id="profileCreateBtn" type="button">新建档案</button>
-              <button id="profileReloadBtn" class="ghost" type="button">刷新列表</button>
-              <button id="profileCleanupBtn" class="ghost" type="button">立即清理过期/到期记录</button>
-            </div>
-            <div id="profileStatus" class="status" role="status" aria-live="polite"></div>
-            <div id="profileList" style="margin-top:12px"></div>
           </section>
         </div>
       </section>

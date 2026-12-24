@@ -48,6 +48,7 @@ const VIEWS = new Set([
   'llm',
   'voice',
   'prompt',
+  'content',
   'sessions',
   'dialogue',
   'audit',
@@ -293,6 +294,9 @@ function routeMeta(route) {
     }
     return { nav: 'roles', panel: 'panel-roles', group: '智能体', page: '角色模板' };
   }
+  if (route.view === 'content') {
+    return { nav: 'content', panel: 'panel-content', group: '智能体', page: '内置内容资源' };
+  }
   if (route.view === 'audit') {
     return { nav: 'audit', panel: 'panel-audit', group: '运维', page: '审计日志' };
   }
@@ -458,6 +462,8 @@ async function renderRoute() {
   } else if (route.view === 'llm' || route.view === 'voice' || route.view === 'prompt') {
     if (!currentSettings) await loadSettings(settingsStatusId(meta));
     else applyRoleControls();
+  } else if (route.view === 'content') {
+    await Promise.all([loadContentResources(), contentAdminView.load()]);
   } else if (route.view === 'sessions') {
     await sessionsView.syncFromQuery(route.params);
   } else if (route.view === 'session') {
@@ -562,9 +568,7 @@ function renderAllSettings(data) {
   promptForm.render(data, { canWrite: writer });
   if (data.settings?.timezone) currentTz = data.settings.timezone;
   applyRoleControls();
-  void loadContentResources();
   void profilesView.load();
-  void contentAdminView.load();
 }
 
 async function loadContentResources() {

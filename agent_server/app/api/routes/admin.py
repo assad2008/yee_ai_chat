@@ -550,6 +550,7 @@ ADMIN_PAGE_VIEWS = frozenset(
         "llm",
         "voice",
         "prompt",
+        "content",
         "sessions",
         "dialogue",
         "audit",
