@@ -1,0 +1,169 @@
+{
+  "metric": "11.2 首音延迟（原版 vs 本次）",
+  "measured_at": "2026-12-24T16:31:40+08:00",
+  "baseline_arm": "baseline",
+  "new_arm": "new",
+  "baseline_measured_at": "2026-12-24T16:26:52+08:00",
+  "new_measured_at": "2026-12-24T16:25:18+08:00",
+  "turns_per_arm": [
+    100,
+    100
+  ],
+  "comparison": {
+    "speech_to_first_frame_ms": {
+      "baseline": {
+        "n": 100,
+        "p50": 831.0,
+        "p95": 1179.0,
+        "mean": 866.7,
+        "min": 612.0,
+        "max": 1482.0
+      },
+      "new": {
+        "n": 100,
+        "p50": 870.0,
+        "p95": 1171.0,
+        "mean": 895.5,
+        "min": 651.0,
+        "max": 1418.0
+      },
+      "p95_delta_ms": -8.0,
+      "p50_delta_ms": 39.0
+    },
+    "committed_to_first_frame_ms": {
+      "baseline": {
+        "n": 100,
+        "p50": 531.0,
+        "p95": 879.0,
+        "mean": 566.7,
+        "min": 312.0,
+        "max": 1182.0
+      },
+      "new": {
+        "n": 100,
+        "p50": 570.0,
+        "p95": 871.0,
+        "mean": 595.5,
+        "min": 351.0,
+        "max": 1118.0
+      },
+      "p95_delta_ms": -8.0,
+      "p50_delta_ms": 39.0
+    },
+    "asr_ms": {
+      "baseline": {
+        "n": 100,
+        "p50": 0,
+        "p95": 0,
+        "mean": 0.0,
+        "min": 0.0,
+        "max": 0.0
+      },
+      "new": {
+        "n": 100,
+        "p50": 0,
+        "p95": 0,
+        "mean": 0.0,
+        "min": 0.0,
+        "max": 0.0
+      },
+      "p95_delta_ms": 0,
+      "p50_delta_ms": 0
+    },
+    "routing_ms": {
+      "baseline": {
+        "n": 100,
+        "p50": 0,
+        "p95": 1.0,
+        "mean": 0.1,
+        "min": 0.0,
+        "max": 1.0
+      },
+      "new": {
+        "n": 100,
+        "p50": 1.0,
+        "p95": 1.0,
+        "mean": 0.6,
+        "min": 0.0,
+        "max": 1.0
+      },
+      "p95_delta_ms": 0.0,
+      "p50_delta_ms": 1.0
+    },
+    "llm_full_ms": {
+      "baseline": {
+        "n": 100,
+        "p50": 724.0,
+        "p95": 1086.0,
+        "mean": 752.0,
+        "min": 414.0,
+        "max": 1369.0
+      },
+      "new": {
+        "n": 100,
+        "p50": 724.0,
+        "p95": 1092.0,
+        "mean": 750.5,
+        "min": 475.0,
+        "max": 1323.0
+      },
+      "p95_delta_ms": 6.0,
+      "p50_delta_ms": 0.0
+    },
+    "llm_to_first_frame_ms": {
+      "baseline": {
+        "n": 100,
+        "p50": 531.0,
+        "p95": 878.0,
+        "mean": 566.3,
+        "min": 311.0,
+        "max": 1182.0
+      },
+      "new": {
+        "n": 100,
+        "p50": 570.0,
+        "p95": 871.0,
+        "mean": 595.0,
+        "min": 350.0,
+        "max": 1117.0
+      },
+      "p95_delta_ms": -7.0,
+      "p50_delta_ms": 39.0
+    },
+    "tts_first_ms": {
+      "baseline": {
+        "n": 100,
+        "p50": 0,
+        "p95": 0,
+        "mean": 0.0,
+        "min": 0.0,
+        "max": 1.0
+      },
+      "new": {
+        "n": 100,
+        "p50": 0,
+        "p95": 0,
+        "mean": 0.0,
+        "min": 0.0,
+        "max": 1.0
+      },
+      "p95_delta_ms": 0,
+      "p50_delta_ms": 0
+    }
+  },
+  "paired_speech_to_first_frame": {
+    "n": 100,
+    "mean_delta_ms": 28.8,
+    "p50_delta_ms": 20,
+    "p95_delta_ms": 334,
+    "positive_delta_count": 57
+  },
+  "target": "P95 相对原版增加不超过 100ms（各组至少 100 轮）",
+  "p95_increase_ms": -8.0,
+  "target_met": true,
+  "caveats": [
+    "服务端首帧口径，不是扬声器实测；ASR 为注入文本、TTS 为本地固定替身。",
+    "两组是先后独立运行，LLM/网络抖动包含在延迟中；同时给出逐轮配对差参考。",
+    "原版为 git HEAD（3e41e31）的隔离 worktree。"
+  ]
+}

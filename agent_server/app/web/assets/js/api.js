@@ -88,6 +88,13 @@ export class AdminApi {
     ).json();
   }
 
+  async contentResources(kind = '', signal) {
+    const query = kind ? '?kind=' + encodeURIComponent(kind) : '';
+    return (
+      await this.request('/admin/api/content/resources' + query, { signal })
+    ).json();
+  }
+
   async synthesizePreview(payload) {
     const response = await this.request('/admin/api/tts/preview', {
       method: 'POST',
@@ -206,6 +213,238 @@ export class AdminApi {
       await this.request('/admin/api/dialogue/preview', {
         method: 'POST',
         body: payload,
+      })
+    ).json();
+  }
+
+  async dialoguePreviewSequence(payload) {
+    return (
+      await this.request('/admin/api/dialogue/preview-sequence', {
+        method: 'POST',
+        body: payload,
+      })
+    ).json();
+  }
+
+  async profiles(signal) {
+    return (await this.request('/admin/api/profiles', { signal })).json();
+  }
+
+  async createProfile(payload) {
+    return (
+      await this.request('/admin/api/profiles', { method: 'POST', body: payload })
+    ).json();
+  }
+
+  async updateProfile(profileId, payload) {
+    return (
+      await this.request('/admin/api/profiles/' + encodeURIComponent(profileId), {
+        method: 'PATCH',
+        body: payload,
+      })
+    ).json();
+  }
+
+  async deleteProfile(profileId) {
+    return (
+      await this.request('/admin/api/profiles/' + encodeURIComponent(profileId), {
+        method: 'DELETE',
+      })
+    ).json();
+  }
+
+  async updateProfilePermissions(profileId, payload) {
+    return (
+      await this.request(
+        `/admin/api/profiles/${encodeURIComponent(profileId)}/permissions`,
+        { method: 'POST', body: payload },
+      )
+    ).json();
+  }
+
+  async bindProfile(profileId, payload) {
+    return (
+      await this.request(
+        `/admin/api/profiles/${encodeURIComponent(profileId)}/bind`,
+        { method: 'POST', body: payload },
+      )
+    ).json();
+  }
+
+  async unbindProfile(profileId) {
+    return (
+      await this.request(
+        `/admin/api/profiles/${encodeURIComponent(profileId)}/unbind`,
+        { method: 'POST' },
+      )
+    ).json();
+  }
+
+  async revokeProfileBinding(bindingId) {
+    return (
+      await this.request(
+        `/admin/api/profile-bindings/${encodeURIComponent(bindingId)}/revoke`,
+        { method: 'POST' },
+      )
+    ).json();
+  }
+
+  async profileMemory(profileId) {
+    return (
+      await this.request(
+        `/admin/api/profiles/${encodeURIComponent(profileId)}/memory`,
+      )
+    ).json();
+  }
+
+  async clearProfileMemory(profileId, scope = '') {
+    const query = scope ? '?scope=' + encodeURIComponent(scope) : '';
+    return (
+      await this.request(
+        `/admin/api/profiles/${encodeURIComponent(profileId)}/memory${query}`,
+        { method: 'DELETE' },
+      )
+    ).json();
+  }
+
+  async setProfilePreference(profileId, key, value) {
+    return (
+      await this.request(
+        `/admin/api/profiles/${encodeURIComponent(profileId)}/preferences/${encodeURIComponent(key)}`,
+        { method: 'PUT', body: { value } },
+      )
+    ).json();
+  }
+
+  async deleteProfilePreference(profileId, key) {
+    return (
+      await this.request(
+        `/admin/api/profiles/${encodeURIComponent(profileId)}/preferences/${encodeURIComponent(key)}`,
+        { method: 'DELETE' },
+      )
+    ).json();
+  }
+
+  async profileSchedule(profileId) {
+    return (
+      await this.request(
+        `/admin/api/profiles/${encodeURIComponent(profileId)}/schedule`,
+      )
+    ).json();
+  }
+
+  async createProfileSchedule(profileId, payload) {
+    return (
+      await this.request(
+        `/admin/api/profiles/${encodeURIComponent(profileId)}/schedule`,
+        { method: 'POST', body: payload },
+      )
+    ).json();
+  }
+
+  async updateProfileSchedule(profileId, itemId, payload) {
+    return (
+      await this.request(
+        `/admin/api/profiles/${encodeURIComponent(profileId)}/schedule/${encodeURIComponent(itemId)}`,
+        { method: 'PATCH', body: payload },
+      )
+    ).json();
+  }
+
+  async cancelProfileSchedule(profileId, itemId) {
+    return (
+      await this.request(
+        `/admin/api/profiles/${encodeURIComponent(profileId)}/schedule/${encodeURIComponent(itemId)}`,
+        { method: 'DELETE' },
+      )
+    ).json();
+  }
+
+  async profileOnlineSessions() {
+    return (await this.request('/admin/api/profiles/online-sessions')).json();
+  }
+
+  async cleanupProfiles(days) {
+    const payload = days === undefined ? {} : { days };
+    return (
+      await this.request('/admin/api/profiles/cleanup', {
+        method: 'POST',
+        body: payload,
+      })
+    ).json();
+  }
+
+  async exportProfile(profileId) {
+    return (
+      await this.request(
+        `/admin/api/profiles/${encodeURIComponent(profileId)}/export`,
+      )
+    ).json();
+  }
+
+  async importCourses(profileId, payload) {
+    return (
+      await this.request(
+        `/admin/api/profiles/${encodeURIComponent(profileId)}/courses/import`,
+        { method: 'POST', body: payload },
+      )
+    ).json();
+  }
+
+  async contentManagement() {
+    return (await this.request('/admin/api/content/resources/management')).json();
+  }
+
+  async validateContentDraft(payload) {
+    return (
+      await this.request('/admin/api/content/resources/drafts/validate', {
+        method: 'POST',
+        body: payload,
+      })
+    ).json();
+  }
+
+  async saveContentDraft(payload) {
+    return (
+      await this.request('/admin/api/content/resources/drafts', {
+        method: 'POST',
+        body: payload,
+      })
+    ).json();
+  }
+
+  async deleteContentDraft(resourceId) {
+    return (
+      await this.request(
+        `/admin/api/content/resources/drafts/${encodeURIComponent(resourceId)}`,
+        { method: 'DELETE' },
+      )
+    ).json();
+  }
+
+  async reviewContentDraft(resourceId, approved, note = '') {
+    return (
+      await this.request(
+        `/admin/api/content/resources/drafts/${encodeURIComponent(resourceId)}/review`,
+        { method: 'POST', body: { approved, note } },
+      )
+    ).json();
+  }
+
+  async publishContentDraft(resourceId) {
+    return (
+      await this.request(
+        `/admin/api/content/resources/drafts/${encodeURIComponent(resourceId)}/publish`,
+        { method: 'POST' },
+      )
+    ).json();
+  }
+
+  async rollbackContent(kind, version, note = '') {
+    return (
+      await this.request('/admin/api/content/resources/rollback', {
+        method: 'POST',
+        body: { kind, version, note },
       })
     ).json();
   }

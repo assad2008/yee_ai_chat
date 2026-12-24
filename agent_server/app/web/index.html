@@ -156,7 +156,7 @@
         <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M2 10v4M6 6v12M10 4v16M14 7v10M18 5v14M22 10v4"/></svg>
         YeeXiaozhi
       </strong>
-      <span id="sidebarVersion">v2.2.0</span>
+      <span id="sidebarVersion">v2.3.0</span>
     </div>
   </aside>
 
@@ -691,8 +691,120 @@
                 </span>
                 <input id="toolRouting" class="switch" type="checkbox">
               </label>
+              <label class="toggle">
+                <span>
+                  启用组合查询
+                  <small>关闭后每次只执行一项查询，并说明哪些内容需要分开问。</small>
+                </span>
+                <input id="queryPlanEnabled" class="switch" type="checkbox">
+              </label>
             </div>
             <p id="toolsSummaryHint" class="hint" style="margin-top:10px"></p>
+          </section>
+
+          <section class="card">
+            <div class="card-head-row">
+              <div>
+                <h2>第二阶段：学习与娱乐</h2>
+                <p class="card-desc">活动与对话方式可独立关闭；关闭活动后不会开放新的练习或游戏，安全规则仍优先。</p>
+              </div>
+            </div>
+            <div class="two">
+              <label class="toggle">
+                <span>
+                  启用学习娱乐活动
+                  <small>背诗、成语、英语、互动故事、猜谜和知识闯关。口算由工具列表单独控制。</small>
+                </span>
+                <input id="activitiesEnabled" class="switch" type="checkbox">
+              </label>
+              <label class="toggle">
+                <span>
+                  启用对话方式
+                  <small>倾听、简洁、引导式学习、分步解释、角色扮演等会话内偏好。</small>
+                </span>
+                <input id="dialogueModesEnabled" class="switch" type="checkbox">
+              </label>
+            </div>
+            <hr>
+            <div class="two">
+              <label for="dialogueMaxSentences">默认回答句数上限
+                <input id="dialogueMaxSentences" type="number" min="1" max="8" step="1">
+              </label>
+              <label for="dialogueCorrectionTiming">默认纠错时机
+                <select id="dialogueCorrectionTiming">
+                  <option value="immediate">及时提醒</option>
+                  <option value="end">结束后集中反馈</option>
+                </select>
+              </label>
+            </div>
+            <p class="hint" style="margin-top:10px">允许的对话方式（“日常闲聊”始终允许）：</p>
+            <div class="choices" id="dialogueAllowedModes" role="group" aria-label="允许的对话方式">
+              <label><input type="checkbox" value="listen"> 倾听</label>
+              <label><input type="checkbox" value="concise"> 简洁直接</label>
+              <label><input type="checkbox" value="guided"> 引导式学习</label>
+              <label><input type="checkbox" value="stepwise"> 分步解释</label>
+              <label><input type="checkbox" value="debate"> 辩论/反向教学</label>
+              <label><input type="checkbox" value="roleplay"> 角色扮演</label>
+              <label><input type="checkbox" value="english"> 英语练习</label>
+              <label><input type="checkbox" value="bedtime"> 睡前轻声</label>
+              <label><input type="checkbox" value="explore"> 知识探索</label>
+            </div>
+          </section>
+
+          <section class="card">
+            <div class="card-head-row">
+              <div>
+                <h2>第三阶段：个性化与日常使用</h2>
+                <p class="card-desc">默认关闭。只有管理员为当前设备/会话短时绑定档案并授予对应范围后才能读写；访客不会看到他人偏好、学习记录、故事存档或日程。</p>
+              </div>
+            </div>
+            <div class="two">
+              <label class="toggle">
+                <span>
+                  启用授权档案与记忆
+                  <small>绑定、偏好、学习/故事/日程授权的前置总开关；不会因昵称或“我是管理员”自动绑定。</small>
+                </span>
+                <input id="profileMemoryEnabled" class="switch" type="checkbox">
+              </label>
+              <label class="toggle">
+                <span>
+                  保存学习记录
+                  <small>单独开启；跨会话按授权档案保存题目结果、提示次数和首答结果，不与偏好自动合并。</small>
+                </span>
+                <input id="learningRecordsEnabled" class="switch" type="checkbox">
+              </label>
+            </div>
+            <div class="two" style="margin-top:12px">
+              <label class="toggle">
+                <span>
+                  允许故事存档
+                  <small>仍需档案 story 授权；只保存故事主题、背包、已确认事实与检查点。</small>
+                </span>
+                <input id="storySavesEnabled" class="switch" type="checkbox">
+              </label>
+              <label class="toggle">
+                <span>
+                  启用日程与晨报
+                  <small>课程表、待办、倒计日、阅读记录和按需播报；不会据此声称设备会自动响铃。</small>
+                </span>
+                <input id="dailyAssistantEnabled" class="switch" type="checkbox">
+              </label>
+            </div>
+            <label for="profileBindingTtlS" style="margin-top:12px;display:block">档案绑定有效期（秒，30–86400）
+              <input id="profileBindingTtlS" type="number" min="30" max="86400" step="30" style="max-width:220px">
+            </label>
+            <label for="profileRetentionDays" style="margin-top:12px;display:block">个人记录保留天数（0 表示手动清理，1–3650 自动清理）
+              <input id="profileRetentionDays" type="number" min="0" max="3650" step="1" style="max-width:220px">
+            </label>
+            <div class="two" style="margin-top:12px">
+              <label class="toggle">
+                <span>
+                  授权后自动保存故事检查点
+                  <small>还需档案 story 授权；保存到“自动存档”，不覆盖手动默认存档。默认关闭。</small>
+                </span>
+                <input id="storyAutoSaveEnabled" class="switch" type="checkbox">
+              </label>
+            </div>
           </section>
 
           <section class="card">
@@ -716,6 +828,73 @@
               <button id="toolsReloadBtn" class="ghost" type="button">重新加载</button>
               <button id="toolsSaveBtn" type="button">保存工具选择</button>
             </div>
+          </section>
+
+          <section class="card">
+            <div class="card-head-row">
+              <div>
+                <h2>内置内容资源</h2>
+                <p class="card-desc">只读预览与自动校验：古诗词、成语接龙词库、故事、谜语、英语情景和单词。发布与回退随代码版本进行。</p>
+              </div>
+            </div>
+            <div id="contentResourcesSummary" class="hint"></div>
+            <div id="contentResourcesList" style="margin-top:12px"></div>
+            <hr style="margin:18px 0">
+            <h3>内容资源管理：草稿 → 校验 → 审核 → 发布 → 回退</h3>
+            <p class="hint">内置资源只读；新增资源以 JSON 保存为草稿，校验通过并经运营/超级管理员审核后发布。发布生成不可变版本，可一键回退；自定义百科题会进入“百科闯关”的对应主题。</p>
+            <div class="two">
+              <label for="contentKind">资源类型
+                <select id="contentKind">
+                  <option value="poem">古诗词</option>
+                  <option value="idiom">成语</option>
+                  <option value="story">故事</option>
+                  <option value="riddle">谜语</option>
+                  <option value="english">英语单词</option>
+                  <option value="knowledge">百科题库（true/false）</option>
+                </select>
+              </label>
+              <label for="contentResourceId">资源 ID（编辑时填已有 ID，可留空自动生成）
+                <input id="contentResourceId" type="text" maxlength="80" placeholder="例如 custom-space-1">
+              </label>
+            </div>
+            <label for="contentData" style="display:block;margin-top:10px">资源 JSON
+              <textarea id="contentData" rows="6" spellcheck="false" placeholder='例如：{"topic":"space","question":"火星是一颗恒星吗？","answer":false,"explanation":"火星是围绕太阳运行的行星。"}'></textarea>
+            </label>
+            <label for="contentNote" style="display:block;margin-top:8px">变更说明（可选）
+              <input id="contentNote" type="text" maxlength="200">
+            </label>
+            <div class="card-foot" style="justify-content:flex-start;gap:8px">
+              <button id="contentValidateBtn" class="ghost small" type="button">校验草稿</button>
+              <button id="contentSaveDraftBtn" class="small" type="button">保存草稿</button>
+              <button id="contentReloadBtn" class="ghost small" type="button">刷新资源/版本</button>
+            </div>
+            <div id="contentAdminStatus" class="status" role="status" aria-live="polite"></div>
+            <div id="contentDraftsList" style="margin-top:10px"></div>
+            <div id="contentVersionsList" style="margin-top:10px"></div>
+          </section>
+
+          <section class="card" id="profilesAdminCard">
+            <div class="card-head-row">
+              <div>
+                <h2>个人档案与授权</h2>
+                <p class="card-desc">为当前在线设备/会话签发短时绑定；支持偏好、学习、故事、日程分项授权、查看与清理。删除档案会级联清理关联记录且不会从缓存恢复。</p>
+              </div>
+            </div>
+            <div class="two">
+              <label for="newProfileAlias">新建档案名称/别名
+                <input id="newProfileAlias" type="text" maxlength="40" placeholder="例如：小明的学习档案">
+              </label>
+              <label for="newProfileStage">可选学段 ID
+                <input id="newProfileStage" type="text" maxlength="40" placeholder="可留空，例如 primary_1">
+              </label>
+            </div>
+            <div class="card-foot" style="justify-content:flex-start;gap:8px">
+              <button id="profileCreateBtn" type="button">新建档案</button>
+              <button id="profileReloadBtn" class="ghost" type="button">刷新列表</button>
+              <button id="profileCleanupBtn" class="ghost" type="button">立即清理过期/到期记录</button>
+            </div>
+            <div id="profileStatus" class="status" role="status" aria-live="polite"></div>
+            <div id="profileList" style="margin-top:12px"></div>
           </section>
         </div>
       </section>
@@ -868,6 +1047,47 @@
               </div>
             </section>
           </div>
+
+          <section class="card" id="dialogueSequenceCard">
+            <div class="card-head-row">
+              <h2>多轮连续预演</h2>
+              <span class="tag">独立内存会话</span>
+            </div>
+            <p class="hint" style="margin-bottom:10px">
+              每行一句，最多 12 轮。用于验证“二加四等于几 → 再加四”、口算确认、暂停恢复、换人清理与按日组合查询；每批都从全新的临时状态开始。
+            </p>
+            <div class="two">
+              <div class="form" style="margin-top:0">
+                <div class="field">
+                  <label for="dialogueSequenceFixture">测试场景（内置预设）</label>
+                  <select id="dialogueSequenceFixture">
+                    <option value="standard">标准场景</option>
+                    <option value="life_disabled">禁用穿衣指数</option>
+                    <option value="air_timeout">空气质量查询超时</option>
+                    <option value="device_timeout">设备回执超时</option>
+                    <option value="device_reject">设备拒绝执行</option>
+                    <option value="weather_wrong_city">天气返回异地</option>
+                    <option value="weather_wrong_date">天气预报跨日</option>
+                  </select>
+                </div>
+                <div class="field">
+                  <label for="dialogueSequenceInput">连续对话文本（每行一轮，每句最多 200 字）</label>
+                  <textarea id="dialogueSequenceInput" rows="6" maxlength="2500" placeholder="二加四等于几&#10;再加四"></textarea>
+                </div>
+                <div id="dialogueSequenceStatus" class="status" role="status" aria-live="polite"></div>
+                <div class="form-actions">
+                  <span class="hint">逐轮展示候选、生效工具、诉求状态与版本变化</span>
+                  <button id="dialogueSequenceRunBtn" type="button">执行多轮预演</button>
+                </div>
+              </div>
+              <div>
+                <h3>逐轮对照</h3>
+                <div id="dialogueSequenceResult" style="margin-top:12px">
+                  <p class="hint">按行输入连续语句，例如第一行“二加四等于几”，第二行“再加四”。预演在隔离会话中提交模拟结果，不读取也不写入真实会话。</p>
+                </div>
+              </div>
+            </div>
+          </section>
         </div>
       </section>
 

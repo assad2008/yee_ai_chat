@@ -126,7 +126,11 @@ class TurnDiagnosticsStore:
                     device_commands_sent INTEGER NOT NULL DEFAULT 0,
                     device_ack_status TEXT NOT NULL DEFAULT '',
                     error_kind TEXT NOT NULL DEFAULT '',
-                    energy_envelope_json TEXT
+                    energy_envelope_json TEXT,
+                    query_needs_json TEXT NOT NULL DEFAULT '[]',
+                    query_incomplete_json TEXT NOT NULL DEFAULT '[]',
+                    query_elapsed_ms INTEGER NOT NULL DEFAULT 0,
+                    query_dedup_hits INTEGER NOT NULL DEFAULT 0
                 );
                 CREATE INDEX IF NOT EXISTS idx_turns_committed_at
                     ON turn_traces (committed_at DESC, turn_id DESC);
@@ -142,6 +146,11 @@ class TurnDiagnosticsStore:
                     tool_name TEXT NOT NULL,
                     status TEXT NOT NULL,
                     duration_ms INTEGER,
+                    arguments_digest TEXT NOT NULL DEFAULT '',
+                    argument_keys_json TEXT NOT NULL DEFAULT '[]',
+                    start_ms INTEGER,
+                    end_ms INTEGER,
+                    error_code TEXT NOT NULL DEFAULT '',
                     committed_at TEXT NOT NULL,
                     UNIQUE(turn_id, call_id)
                 );
@@ -151,6 +160,36 @@ class TurnDiagnosticsStore:
                     ON turn_tool_calls (turn_id);
                 """
             )
+            self._migrate_schema(connection)
+
+    @staticmethod
+    def _migrate_schema(connection: sqlite3.Connection) -> None:
+        """Add Phase-2 columns in place; old rows remain readable with neutral defaults."""
+        table_additions = {
+            "turn_tool_calls": {
+                "arguments_digest": "TEXT NOT NULL DEFAULT ''",
+                "argument_keys_json": "TEXT NOT NULL DEFAULT '[]'",
+                "start_ms": "INTEGER",
+                "end_ms": "INTEGER",
+                "error_code": "TEXT NOT NULL DEFAULT ''",
+            },
+            "turn_traces": {
+                "query_needs_json": "TEXT NOT NULL DEFAULT '[]'",
+                "query_incomplete_json": "TEXT NOT NULL DEFAULT '[]'",
+                "query_elapsed_ms": "INTEGER NOT NULL DEFAULT 0",
+                "query_dedup_hits": "INTEGER NOT NULL DEFAULT 0",
+            },
+        }
+        for table, additions in table_additions.items():
+            columns = {
+                str(row[1])
+                for row in connection.execute(f"PRAGMA table_info({table})").fetchall()
+            }
+            for name, declaration in additions.items():
+                if name not in columns:
+                    connection.execute(
+                        f"ALTER TABLE {table} ADD COLUMN {name} {declaration}"
+                    )
 
     def start(self) -> None:
         """Start the background batch writer thread (idempotent)."""
@@ -269,6 +308,31 @@ class TurnDiagnosticsStore:
                     )
                     session_id = raw.get("session_id")
                     session_id_val = int(session_id) if session_id is not None else None
+                    # Only persist the planner's labels, never a response, tool argument or transcript.
+                    needs_raw = raw.get("query_needs")
+                    needs = [
+                        {key: str(item[key])[:64] for key in ("name", "status", "answer_source", "city") if item.get(key)}
+                        for item in (needs_raw[:32] if isinstance(needs_raw, list) else [])
+                        if isinstance(item, dict) and item.get("name") and item.get("status")
+                    ]
+                    incomplete_raw = raw.get("query_incomplete")
+                    incomplete = (
+                        [
+                            str(item)[:64]
+                            for item in incomplete_raw[:32]
+                            if str(item).strip()
+                        ]
+                        if isinstance(incomplete_raw, list)
+                        else []
+                    )
+                    try:
+                        query_elapsed_ms = max(0, int(raw.get("query_elapsed_ms") or 0))
+                    except (TypeError, ValueError):
+                        query_elapsed_ms = 0
+                    try:
+                        query_dedup_hits = max(0, int(raw.get("query_dedup_hits") or 0))
+                    except (TypeError, ValueError):
+                        query_dedup_hits = 0
 
                     connection.execute(
                         """
@@ -277,8 +341,9 @@ class TurnDiagnosticsStore:
                             committed_at, route, route_reason, tool_name, outcome,
                             user_summary, reply_summary, first_audio_ms, spans_json,
                             device_commands_sent, device_ack_status, error_kind,
-                            energy_envelope_json
-                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                            energy_envelope_json, query_needs_json, query_incomplete_json,
+                            query_elapsed_ms, query_dedup_hits
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                         """,
                         (
                             turn_id,
@@ -299,6 +364,14 @@ class TurnDiagnosticsStore:
                             str(raw.get("device_ack_status") or "")[:24],
                             str(raw.get("error_kind") or "")[:48],
                             envelope_json,
+                            json.dumps(needs, ensure_ascii=False, separators=(",", ":")),
+                            json.dumps(
+                                incomplete,
+                                ensure_ascii=False,
+                                separators=(",", ":"),
+                            ),
+                            query_elapsed_ms,
+                            query_dedup_hits,
                         ),
                     )
 
@@ -320,16 +393,53 @@ class TurnDiagnosticsStore:
                                 duration_ms = max(0, int(dur_raw))
                             except (TypeError, ValueError):
                                 duration_ms = None
+                        start_raw = call.get("start_ms")
+                        end_raw = call.get("end_ms")
+                        try:
+                            start_ms = max(0, int(start_raw)) if start_raw is not None else None
+                        except (TypeError, ValueError):
+                            start_ms = None
+                        try:
+                            end_ms = max(0, int(end_raw)) if end_raw is not None else None
+                        except (TypeError, ValueError):
+                            end_ms = None
+                        keys_raw = call.get("argument_keys")
+                        keys = (
+                            [str(item)[:40] for item in keys_raw[:32]]
+                            if isinstance(keys_raw, list)
+                            else []
+                        )
+                        arguments_digest = str(call.get("arguments_digest") or "")[:64]
+                        error_code = str(call.get("error_code") or "")[:48]
                         connection.execute(
                             """
                             INSERT INTO turn_tool_calls (
-                                turn_id, call_id, tool_name, status, duration_ms, committed_at
-                            ) VALUES (?, ?, ?, ?, ?, ?)
+                                turn_id, call_id, tool_name, status, duration_ms,
+                                arguments_digest, argument_keys_json, start_ms, end_ms,
+                                error_code, committed_at
+                            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                             ON CONFLICT(turn_id, call_id) DO UPDATE SET
                                 status = excluded.status,
-                                duration_ms = excluded.duration_ms
+                                duration_ms = excluded.duration_ms,
+                                arguments_digest = excluded.arguments_digest,
+                                argument_keys_json = excluded.argument_keys_json,
+                                start_ms = excluded.start_ms,
+                                end_ms = excluded.end_ms,
+                                error_code = excluded.error_code
                             """,
-                            (turn_id, call_id, tool_name, status, duration_ms, committed_at),
+                            (
+                                turn_id,
+                                call_id,
+                                tool_name,
+                                status,
+                                duration_ms,
+                                arguments_digest,
+                                json.dumps(keys, ensure_ascii=False, separators=(",", ":")),
+                                start_ms,
+                                end_ms,
+                                error_code,
+                                committed_at,
+                            ),
                         )
         except Exception:
             logger.exception("failed to persist turn diagnostics batch (%d items)", len(batch))
@@ -345,6 +455,14 @@ class TurnDiagnosticsStore:
             envelope = json.loads(envelope_raw) if envelope_raw else None
         except (TypeError, ValueError):
             envelope = None
+        try:
+            needs = json.loads(row["query_needs_json"] or "[]")
+        except (TypeError, ValueError, IndexError):
+            needs = []
+        try:
+            incomplete = json.loads(row["query_incomplete_json"] or "[]")
+        except (TypeError, ValueError, IndexError):
+            incomplete = []
         item: dict[str, Any] = {
             "turn_id": row["turn_id"],
             "session_id": row["session_id"],
@@ -364,6 +482,14 @@ class TurnDiagnosticsStore:
             "device_ack_status": row["device_ack_status"] or "",
             "error_kind": row["error_kind"] or "",
             "energy_envelope": envelope if isinstance(envelope, list) else None,
+            "query_needs": needs if isinstance(needs, list) else [],
+            "query_incomplete": (
+                [str(item) for item in incomplete[:32]]
+                if isinstance(incomplete, list)
+                else []
+            ),
+            "query_elapsed_ms": int(row["query_elapsed_ms"] or 0),
+            "query_dedup_hits": int(row["query_dedup_hits"] or 0),
         }
         if tool_calls is not None:
             item["tool_calls"] = tool_calls
@@ -423,14 +549,25 @@ class TurnDiagnosticsStore:
                 return None
             calls = connection.execute(
                 """
-                SELECT call_id, tool_name, status, duration_ms
+                SELECT call_id, tool_name, status, duration_ms,
+                       arguments_digest, argument_keys_json, start_ms, end_ms, error_code
                 FROM turn_tool_calls
                 WHERE turn_id = ?
                 ORDER BY id ASC
                 """,
                 (key,),
             ).fetchall()
-        return self._row_to_turn(row, [dict(c) for c in calls])
+        call_items: list[dict[str, Any]] = []
+        for call in calls:
+            item = dict(call)
+            keys_json = item.pop("argument_keys_json", "[]")
+            try:
+                keys = json.loads(keys_json or "[]")
+            except (TypeError, ValueError):
+                keys = []
+            item["argument_keys"] = keys if isinstance(keys, list) else []
+            call_items.append(item)
+        return self._row_to_turn(row, call_items)
 
     def list_devices_seen(self, limit: int = 50) -> list[str]:
         with self._connect() as connection:

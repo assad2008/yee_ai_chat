@@ -156,6 +156,37 @@ class Settings:
     # Phase 2 observability and isolated dry-run debug toggles (independently controllable).
     turn_diagnostics_enabled: bool = True
     dialogue_preview_enabled: bool = True
+    # Phase-two learning/entertainment activities can be disabled at runtime
+    # without losing already committed in-memory progress until reconnect.
+    query_plan_enabled: bool = True
+    activities_enabled: bool = True
+    dialogue_modes_enabled: bool = True
+    dialogue_max_sentences: int = 3
+    dialogue_correction_timing: str = "immediate"
+    dialogue_allowed_modes: tuple[str, ...] = (
+        "auto",
+        "listen",
+        "concise",
+        "guided",
+        "stepwise",
+        "debate",
+        "roleplay",
+        "english",
+        "bedtime",
+        "explore",
+    )
+    # Phase-three personalization stays off by default.  Authority is never
+    # inferred from a nickname or the model; only a short-lived admin binding
+    # for this device/session can expose profile-owned rows.
+    profile_memory_enabled: bool = False
+    learning_records_enabled: bool = False
+    story_saves_enabled: bool = True
+    story_auto_save_enabled: bool = False
+    daily_assistant_enabled: bool = True
+    profile_binding_ttl_s: int = 7200
+    # 0 keeps personal records until an administrator deletes them.  A
+    # positive value enables periodic retention cleanup in days.
+    profile_retention_days: int = 0
     # One of the six reviewed role templates.  ``system_prompt`` is derived
     # from this id and cannot be overridden by free text.
     stage_id: str = DEFAULT_STAGE_ID
@@ -429,6 +460,33 @@ class Settings:
             voice_trace=_env_bool("VOICE_TRACE", True),
             turn_diagnostics_enabled=_env_bool("TURN_DIAGNOSTICS_ENABLED", True),
             dialogue_preview_enabled=_env_bool("DIALOGUE_PREVIEW_ENABLED", True),
+            query_plan_enabled=_env_bool("QUERY_PLAN_ENABLED", True),
+            activities_enabled=_env_bool("ACTIVITIES_ENABLED", True),
+            dialogue_modes_enabled=_env_bool("DIALOGUE_MODES_ENABLED", True),
+            dialogue_max_sentences=_env_int("DIALOGUE_MAX_SENTENCES", 3),
+            dialogue_correction_timing=_env(
+                "DIALOGUE_CORRECTION_TIMING", "immediate"
+            ).lower(),
+            dialogue_allowed_modes=_env_list("DIALOGUE_ALLOWED_MODES")
+            or (
+                "auto",
+                "listen",
+                "concise",
+                "guided",
+                "stepwise",
+                "debate",
+                "roleplay",
+                "english",
+                "bedtime",
+                "explore",
+            ),
+            profile_memory_enabled=_env_bool("PROFILE_MEMORY_ENABLED", False),
+            learning_records_enabled=_env_bool("LEARNING_RECORDS_ENABLED", False),
+            story_saves_enabled=_env_bool("STORY_SAVES_ENABLED", True),
+            story_auto_save_enabled=_env_bool("STORY_AUTO_SAVE_ENABLED", False),
+            daily_assistant_enabled=_env_bool("DAILY_ASSISTANT_ENABLED", True),
+            profile_binding_ttl_s=_env_int("PROFILE_BINDING_TTL_S", 7200),
+            profile_retention_days=_env_int("PROFILE_RETENTION_DAYS", 0),
             stage_id=stage_id,
             max_history=_env_int("AGENT_MAX_HISTORY", 12),
             greeting_text=_env("AGENT_GREETING", "你好呀，我是小艾，很高兴见到你。"),

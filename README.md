@@ -5,7 +5,7 @@ YeeXiaozhi 是一套运行在 **Xmini-C3 原版 Wi-Fi 板**上的桌面语音助
 | 模块 | 职责 | 开发入口 |
 | --- | --- | --- |
 | [YeeC3-Agent](YeeC3-Agent/README.md) · [0.3.3](YeeC3-Agent/CMakeLists.txt) | 设备配网、录音与播放、OLED 显示、按键控制、本地 Web 管理、硬件语音控制与场景联动 | [固件主程序](YeeC3-Agent/main/)、[板级驱动](YeeC3-Agent/boards/xmini_c3/)、[控制模块](YeeC3-Agent/components/control/)、[HTTPS 与 WSS 耗时诊断](YeeC3-Agent/README.md#tls-latency) |
-| [AgentServer](agent_server/README.md) · [2.2.0](agent_server/app/core/version.py) | 语音断句、识别、模型对话、工具调用、设备语音控制、语音合成，以及设备与会话管理 | [FastAPI 入口](agent_server/app/main.py)、[语音处理](agent_server/app/services/)、[配置模板](agent_server/.env.example) |
+| [AgentServer](agent_server/README.md) · [2.3.0](agent_server/app/core/version.py) | 语音断句、识别、模型对话、工具调用、设备语音控制、语音合成，以及设备与会话管理 | [FastAPI 入口](agent_server/app/main.py)、[语音处理](agent_server/app/services/)、[配置模板](agent_server/.env.example) |
 
 设备通过 WebSocket 与自建 AgentServer 双向传输 16 kHz、16 位、单声道 PCM。每帧 20 ms，包含 640 字节音频和 16 字节[协议头](agent_server/app/core/protocol.py)。设备无需小智云激活。原厂固件使用的 Opus 协议与本项目不同，仅修改原厂服务地址无法接入。
 

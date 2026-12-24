@@ -23,6 +23,7 @@ _FILES = {
     "poem": "poems.json",
     "idiom": "idioms.json",
     "story": "stories.json",
+    "hanzi": "hanzi.json",
 }
 # kind 的中英文别名，统一转成 poem/idiom/story 三种内部类型。
 _KIND_ALIASES = {
@@ -37,6 +38,10 @@ _KIND_ALIASES = {
     "story": "story",
     "故事": "story",
     "睡前故事": "story",
+    "hanzi": "hanzi",
+    "字": "hanzi",
+    "汉字": "hanzi",
+    "生字": "hanzi",
 }
 
 # 去掉空白与中英文标点，用于标题、作者的宽松匹配。
@@ -62,7 +67,7 @@ def _title_of(item: dict) -> str:
     return str(item.get("title") or item.get("idiom") or "")
 
 
-@lru_cache(maxsize=3)
+@lru_cache(maxsize=4)
 def _load(kind: str) -> tuple[dict, ...]:
     """读取并校验某类的 JSON 库；按类型缓存，maxsize=3 正好覆盖三类数据。"""
     path = _DATA_DIR / _FILES[kind]
@@ -83,7 +88,7 @@ def _resolve_kind(kind: str) -> str:
     resolved = _KIND_ALIASES.get(key)
     if resolved is None:
         raise CultureError(
-            "kind 必须是 poem（诗词）、idiom（成语故事）或 story（睡前故事）"
+            "kind 必须是 poem（诗词）、idiom（成语故事）、story（睡前故事）或 hanzi（汉字）"
         )
     return resolved
 

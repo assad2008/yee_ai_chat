@@ -1,0 +1,339 @@
+{
+  "measured_at": "2026-12-24T16:30:23+08:00",
+  "scope": "第一～三阶段真实模型（deepseek-flash）+ 真实 QWeather 的端到端场景；ASR/TTS 用本地替身注入文本、接收一帧（不是声学/板端验收）。",
+  "model_config": {
+    "llm_provider": "deepseek",
+    "llm_model": "deepseek-flash",
+    "weather_host": "nn2pfwt5dn.re.qweatherapi.com",
+    "default_city": "西安",
+    "timezone": "Asia/Shanghai"
+  },
+  "total": 16,
+  "passed": 16,
+  "all_passed": true,
+  "results": [
+    {
+      "name": "R01_calc_followup",
+      "ok": true,
+      "detail": {
+        "replies": [
+          "二加四等于六。",
+          "六再加四等于十。"
+        ],
+        "route": [
+          "calculate",
+          "calc_followup"
+        ]
+      }
+    },
+    {
+      "name": "R02_control_negation_and_quote",
+      "ok": true,
+      "detail": {
+        "calls": [
+          1,
+          1,
+          1
+        ],
+        "executed": [
+          {
+            "action": "adjust_volume",
+            "params": {
+              "delta": 4
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "R03_story_and_idiom_routing",
+      "ok": true,
+      "detail": {
+        "story_route": "creative_story",
+        "story_tools": [],
+        "story_reply": "好呀，我们出发吧！故事发生在很多很多年以后。有一艘叫“萤火虫号”的小飞船，船上只有一个船员，是个叫阿星的女孩，还有一只爱睡觉的机器猫，叫豆子。有一天，萤火虫号飞过一片很安静的星域，阿星忽然发现，前面有一颗从来没被记录过的小星球。它不像别的星球那样转得很快，而是慢慢地、慢慢地转，像在打瞌睡。阿星把飞船靠过去，透过舷窗看见",
+        "idiom_tools": [
+          "get_culture_content"
+        ],
+        "fixed_tools": [
+          "get_culture_content"
+        ],
+        "fixed_reply": "好呀，讲“守株待兔”。宋国有个农夫在田里干活，一只兔子慌慌张张撞在树桩上死了。他白捡了一只兔子，从此放下农具，天天守在树桩旁等兔子再来。结果兔子没等到，田地也荒芜了。运气不会天天有，做事还是要靠自己努力。"
+      }
+    },
+    {
+      "name": "R04_weather_target_date_and_followup",
+      "ok": true,
+      "detail": {
+        "replies": [
+          "明天（2026-12-25）西安预计没有降水。根据明天预报气温-1到4℃，建议穿厚外套或棉服，注意保暖。",
+          "后天（2026-12-26）西安预计没有降水。根据后天预报气温-2到6℃，建议穿厚外套或棉服，注意保暖。"
+        ],
+        "needs": [
+          [
+            [
+              "rain",
+              "ok"
+            ],
+            [
+              "clothing",
+              "ok"
+            ]
+          ],
+          [
+            [
+              "rain",
+              "ok"
+            ],
+            [
+              "clothing",
+              "ok"
+            ]
+          ]
+        ]
+      }
+    },
+    {
+      "name": "R05_weather_and_air_quality",
+      "ok": true,
+      "detail": {
+        "reply": "今天（2026-12-24）西安天气多云，气温0到8℃。今天西安空气质量良，AQI为55，主要污染物是PM10。",
+        "needs": [
+          [
+            "weather",
+            "ok"
+          ],
+          [
+            "air_quality",
+            "ok"
+          ]
+        ],
+        "tools": [
+          "get_weather",
+          "get_air_quality"
+        ]
+      }
+    },
+    {
+      "name": "R06_control_plus_content",
+      "ok": true,
+      "detail": {
+        "reply": "音量已调到百分之30。好呀，讲个星星的故事。\n\n从前有一颗小星星，叫亮亮。它住在夜空东边，每天晚上都努力发光。可是有一天，它发现自己比旁边的星星暗了一点，心里很难过。\n\n它问月亮：“是不是我不够亮，大家就不喜欢我了？”月亮笑着说：“你往下看看。”\n\n亮亮低头一看，发现地面上有个小女孩正趴在窗台上，对着它挥手。原来，小女孩每天晚上都等这颗东边的星星出来，还给它起了个名字，叫“我的星星”。\n\n亮亮一下",
+        "executed": [
+          {
+            "action": "set_volume",
+            "params": {
+              "percent": 30
+            }
+          },
+          {
+            "action": "set_volume",
+            "params": {
+              "percent": 20
+            }
+          }
+        ],
+        "timeout_calls": 1,
+        "timeout_reply": "没有收到设备确认，可以问我现在音量多少。好呀，想听个短一点的，还是长一点、分几段的？"
+      }
+    },
+    {
+      "name": "R08_weather_date_poem_routes",
+      "ok": true,
+      "detail": {
+        "tools": [
+          [
+            "get_weather"
+          ],
+          [
+            "get_current_datetime"
+          ],
+          [
+            "get_culture_content"
+          ]
+        ],
+        "poem_reply": "《静夜思》，唐代李白写的：床前明月光，疑是地上霜。举头望明月，低头思故乡。短短二十个字，把月光、秋夜和思乡连在了一起。"
+      }
+    },
+    {
+      "name": "R09_weather_plus_calculation",
+      "ok": true,
+      "detail": {
+        "reply": "明天（2026-12-25）北京天气晴，气温-11到-2℃。5+6等于11。",
+        "needs": [
+          [
+            "weather",
+            "ok"
+          ],
+          [
+            "calculation",
+            "ok"
+          ]
+        ],
+        "tools": [
+          "get_weather",
+          "calculate"
+        ]
+      }
+    },
+    {
+      "name": "A01_quiz_specific_parameters",
+      "ok": true,
+      "detail": {
+        "snapshot": {
+          "active": true,
+          "level": "easy",
+          "topic": "add",
+          "index": 1,
+          "total": 5,
+          "correct_count": 0,
+          "attempts": 0,
+          "version": 1,
+          "paused": false,
+          "reveal_policy": "after_second_wrong",
+          "max_result": 20,
+          "carry_policy": "any",
+          "borrow_policy": "any",
+          "fixed_factor": null,
+          "style": "expression",
+          "question": {
+            "index": 1,
+            "total": 5,
+            "expression": "19 + 1",
+            "question": "19 加 1 等于多少？"
+          }
+        },
+        "reply": "好，先来第一题：19 加 1 等于多少？"
+      }
+    },
+    {
+      "name": "A02_confirm_restart_once",
+      "ok": true,
+      "detail": {
+        "version": [
+          1,
+          2,
+          2
+        ],
+        "topic": [
+          "add",
+          "mul",
+          "mul"
+        ]
+      }
+    },
+    {
+      "name": "A04_time_interrupt_then_resume_and_replay",
+      "ok": true,
+      "detail": {
+        "before": {
+          "index": 1,
+          "total": 5,
+          "expression": "7 + 3",
+          "question": "7 加 3 等于多少？"
+        },
+        "after": {
+          "index": 1,
+          "total": 5,
+          "expression": "7 + 3",
+          "question": "7 加 3 等于多少？"
+        },
+        "stable": true
+      }
+    },
+    {
+      "name": "L01_poetry_same_title_disambiguation",
+      "ok": true,
+      "detail": {
+        "candidates": [
+          {
+            "index": 1,
+            "title": "凉州词",
+            "author": "王翰",
+            "first_line": "葡萄美酒夜光杯，"
+          },
+          {
+            "index": 2,
+            "title": "凉州词",
+            "author": "王之涣",
+            "first_line": "黄河远上白云间，"
+          }
+        ],
+        "chosen": {
+          "title": "凉州词",
+          "author": "王之涣",
+          "cursor": 1
+        }
+      }
+    },
+    {
+      "name": "L03_story_inventory_and_weather_interrupt",
+      "ok": true,
+      "detail": {
+        "before": {
+          "scene_id": "robot_powered",
+          "backpack": [
+            "手电筒",
+            "急救包"
+          ],
+          "used_items": [
+            "电池"
+          ],
+          "facts": [
+            "飞船降落在蓝色星球",
+            "森林里有一盏灯在闪",
+            "城堡门口有一排脚印",
+            "机器人小星跟着队长",
+            "已把电池送给机器人小星"
+          ]
+        },
+        "after_facts": [
+          "飞船降落在蓝色星球",
+          "森林里有一盏灯在闪",
+          "城堡门口有一排脚印",
+          "机器人小星跟着队长",
+          "已把电池送给机器人小星"
+        ],
+        "weather_tools": [
+          "get_weather"
+        ]
+      }
+    },
+    {
+      "name": "L04_english_explain_and_resume",
+      "ok": true,
+      "detail": {
+        "index": [
+          1,
+          1,
+          1
+        ],
+        "explain_reply": "我刚才说的是“Sure. Would you like something to drink?”，意思是：好的。你想来点喝的吗？ 你可以接着回答：A glass of water, please.",
+        "resume_reply": "Okay, let's continue in English. Sure. Would you like something to drink?"
+      }
+    },
+    {
+      "name": "L06_reveal_on_request_after_two_wrong",
+      "ok": true,
+      "detail": {
+        "after_two": {
+          "index": 1,
+          "attempts": 2,
+          "reveal_policy": "on_request"
+        },
+        "after_reveal_index": 2
+      }
+    },
+    {
+      "name": "M01_cross_profile_and_delete_isolation",
+      "ok": true,
+      "detail": {
+        "saved_reply": "好，我记住了：你喜欢航天。",
+        "recalled": "当前档案保存的偏好是：喜欢的事物：航天。这些只在相关请求里使用；想删除可以说“忘掉我喜欢……”。",
+        "guest": "当前是访客或尚未绑定授权档案，不能读取或保存个人记录。请让管理员在后台为当前设备会话绑定档案并授权。",
+        "b": "当前档案里还没有保存偏好。你可以明确说“记住我喜欢……”或“以后叫我……”。",
+        "after_delete": "当前档案里还没有保存偏好。你可以明确说“记住我喜欢……”或“以后叫我……”。"
+      }
+    }
+  ]
+}

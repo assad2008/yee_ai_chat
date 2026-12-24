@@ -342,6 +342,23 @@ def _from_celsius(value: float, unit: str) -> float:
     return value + 273.15
 
 
+def resolve_unit_category(unit: str) -> str | None:
+    """返回单位别名所属的物理量类别；未知单位返回 None。"""
+    key = _normalize_unit(unit)
+    if not key:
+        return None
+    if key in _TEMPERATURES:
+        return "temperature"
+    info = _UNITS.get(key)
+    return info[0] if info is not None else None
+
+
+def unit_aliases_longest_first() -> tuple[str, ...]:
+    """返回所有支持单位别名（按长度降序），便于语句解析优先匹配长单位。"""
+    names = set(_UNITS.keys()) | set(_TEMPERATURES.keys())
+    return tuple(sorted(names, key=lambda item: (-len(item), item)))
+
+
 def convert_units(value: Any, from_unit: str, to_unit: str) -> dict:
     """Convert ``value`` between two units and return a compact result.
 

@@ -80,12 +80,14 @@ async def websocket_endpoint(websocket: WebSocket):
         device_id=device_id,
     )
     live_sessions = getattr(app.state, "live_sessions", None)
+    connection_key = session.session_key  # 换人会轮换会话键，连接登记键保持不变。
     if live_sessions is not None:
         # 登记到进程内在线表，让后台看板实时看到正在进行的会话。
-        live_sessions[session.session_key] = {
+        live_sessions[connection_key] = {
             "device_pk": int(device["id"]) if device else None,
             "device_id": device_id,
             "started_at": time.time(),
+            "session": session,
         }
     reporter = (
         # 已注册设备才需要周期心跳；匿名连接没有设备记录可刷新。
@@ -97,7 +99,7 @@ async def websocket_endpoint(websocket: WebSocket):
     finally:
         # 会话无论正常结束还是异常，都要清理在线登记并归还并发计数。
         if live_sessions is not None:
-            live_sessions.pop(session.session_key, None)
+            live_sessions.pop(connection_key, None)
         if device is not None:
             try:
                 # 断开时再刷新一次活跃时间，避免设备刚下线就被判离线。
@@ -105,6 +107,14 @@ async def websocket_endpoint(websocket: WebSocket):
             except Exception:
                 pass
         app.state.active_sessions = max(0, getattr(app.state, "active_sessions", 0) - 1)
+        profiles = getattr(app.state, "profiles", None)
+        if profiles is not None:
+            try:
+                profiles.revoke_bindings(session_key=session.session_key)
+                if session.device_id:
+                    profiles.revoke_bindings(device_id=session.device_id)
+            except Exception:
+                pass
         if reporter is not None:
             # 取消并等待心跳任务结束，避免协程泄漏。
             reporter.cancel()

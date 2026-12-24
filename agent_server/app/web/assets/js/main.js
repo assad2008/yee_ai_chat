@@ -22,6 +22,8 @@ import { DeviceView } from './views/devices.js';
 import { DialogueView } from './views/dialogue.js';
 import { LlmForm } from './views/llm-form.js';
 import { PromptForm } from './views/prompt-form.js';
+import { ProfilesView } from './views/profiles.js';
+import { ContentAdminView } from './views/content-admin.js';
 import { SessionDetailView } from './views/session-detail.js';
 import { SessionsView } from './views/sessions.js';
 import { renderTurnDetail } from './views/turn-detail.js';
@@ -35,6 +37,9 @@ const preview = new VoicePreview();
 const llmForm = new LlmForm();
 const voiceForm = new VoiceForm(() => preview.stop());
 const promptForm = new PromptForm();
+const profilesView = new ProfilesView(api, handleError, () => currentUser);
+const contentAdminView = new ContentAdminView(api, handleError, () => currentUser);
+contentAdminView._onChanged = () => loadContentResources();
 
 /** Views served under /admin/<view>. Keep in sync with server ADMIN_PAGE_VIEWS. */
 const VIEWS = new Set([
@@ -557,6 +562,20 @@ function renderAllSettings(data) {
   promptForm.render(data, { canWrite: writer });
   if (data.settings?.timezone) currentTz = data.settings.timezone;
   applyRoleControls();
+  void loadContentResources();
+  void profilesView.load();
+  void contentAdminView.load();
+}
+
+async function loadContentResources() {
+  if (!currentUser || !$('contentResourcesList')) return;
+  try {
+    const data = await api.contentResources();
+    promptForm.renderContentResources(data);
+  } catch (error) {
+    $('contentResourcesSummary').textContent =
+      '内容资源暂不可读取：' + (error?.message || '请求失败');
+  }
 }
 
 async function loadSettings(statusId = 'llmStatus') {

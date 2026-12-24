@@ -77,6 +77,19 @@ FIELD_MAP = {
     "max_history": "max_history",
     "tools_enabled": "tools_enabled",
     "disabled_tools": "disabled_tools",
+    "query_plan_enabled": "query_plan_enabled",
+    "activities_enabled": "activities_enabled",
+    "dialogue_modes_enabled": "dialogue_modes_enabled",
+    "dialogue_max_sentences": "dialogue_max_sentences",
+    "dialogue_correction_timing": "dialogue_correction_timing",
+    "dialogue_allowed_modes": "dialogue_allowed_modes",
+    "profile_memory_enabled": "profile_memory_enabled",
+    "learning_records_enabled": "learning_records_enabled",
+    "story_saves_enabled": "story_saves_enabled",
+    "story_auto_save_enabled": "story_auto_save_enabled",
+    "daily_assistant_enabled": "daily_assistant_enabled",
+    "profile_binding_ttl_s": "profile_binding_ttl_s",
+    "profile_retention_days": "profile_retention_days",
     "default_city": "default_city",
     "timezone": "timezone",
     # Endpoint VAD (stage A).  "energy" is the legacy mean-square rollback.
@@ -159,6 +172,19 @@ def _snapshot(settings: Settings) -> dict[str, Any]:
         "max_history": int(settings.max_history),
         "tools_enabled": bool(settings.tools_enabled),
         "disabled_tools": list(settings.disabled_tools),
+        "query_plan_enabled": bool(settings.query_plan_enabled),
+        "activities_enabled": bool(settings.activities_enabled),
+        "dialogue_modes_enabled": bool(settings.dialogue_modes_enabled),
+        "dialogue_max_sentences": int(settings.dialogue_max_sentences),
+        "dialogue_correction_timing": settings.dialogue_correction_timing,
+        "dialogue_allowed_modes": list(settings.dialogue_allowed_modes),
+        "profile_memory_enabled": bool(settings.profile_memory_enabled),
+        "learning_records_enabled": bool(settings.learning_records_enabled),
+        "story_saves_enabled": bool(settings.story_saves_enabled),
+        "story_auto_save_enabled": bool(settings.story_auto_save_enabled),
+        "daily_assistant_enabled": bool(settings.daily_assistant_enabled),
+        "profile_binding_ttl_s": int(settings.profile_binding_ttl_s),
+        "profile_retention_days": int(settings.profile_retention_days),
         "default_city": settings.default_city,
         "timezone": settings.timezone,
         "vad_provider": settings.vad_provider,
@@ -316,6 +342,50 @@ def _validate(config: dict[str, Any]) -> dict[str, Any]:
     if not isinstance(tools_enabled, bool):
         raise RuntimeSettingsError("tools_enabled must be a boolean")
     disabled_tools = _validate_tools(config.get("disabled_tools"))
+    query_plan_enabled = config.get("query_plan_enabled", True)
+    if not isinstance(query_plan_enabled, bool):
+        raise RuntimeSettingsError("query_plan_enabled must be a boolean")
+    activities_enabled = config.get("activities_enabled")
+    if not isinstance(activities_enabled, bool):
+        raise RuntimeSettingsError("activities_enabled must be a boolean")
+    dialogue_modes_enabled = config.get("dialogue_modes_enabled")
+    if not isinstance(dialogue_modes_enabled, bool):
+        raise RuntimeSettingsError("dialogue_modes_enabled must be a boolean")
+    max_sentences = _range_int("dialogue_max_sentences", 1, 8)
+    correction_timing = str(
+        config.get("dialogue_correction_timing", "immediate")
+    ).strip().lower()
+    if correction_timing not in {"immediate", "end"}:
+        raise RuntimeSettingsError(
+            "dialogue_correction_timing must be immediate or end"
+        )
+    allowed_modes_raw = config.get("dialogue_allowed_modes")
+    if not isinstance(allowed_modes_raw, (list, tuple)) or not allowed_modes_raw:
+        raise RuntimeSettingsError("dialogue_allowed_modes must be a non-empty list")
+    known_modes = {
+        "auto", "listen", "concise", "guided", "stepwise",
+        "debate", "roleplay", "english", "bedtime", "explore",
+    }
+    allowed_modes: list[str] = []
+    for item in allowed_modes_raw:
+        name = str(item or "").strip().lower()
+        if not name or name not in known_modes:
+            raise RuntimeSettingsError(f"unknown dialogue mode: {item!r}")
+        if name not in allowed_modes:
+            allowed_modes.append(name)
+    if "auto" not in allowed_modes:
+        allowed_modes.insert(0, "auto")
+    for flag in (
+        "profile_memory_enabled",
+        "learning_records_enabled",
+        "story_saves_enabled",
+        "story_auto_save_enabled",
+        "daily_assistant_enabled",
+    ):
+        if not isinstance(config.get(flag), bool):
+            raise RuntimeSettingsError(f"{flag} must be a boolean")
+    binding_ttl_s = _range_int("profile_binding_ttl_s", 30, 86400)
+    retention_days = _range_int("profile_retention_days", 0, 3650)
 
     default_city = str(config.get("default_city", "")).strip()
     if not default_city:
@@ -388,6 +458,19 @@ def _validate(config: dict[str, Any]) -> dict[str, Any]:
         "max_history": max_history,
         "tools_enabled": tools_enabled,
         "disabled_tools": disabled_tools,
+        "query_plan_enabled": query_plan_enabled,
+        "activities_enabled": activities_enabled,
+        "dialogue_modes_enabled": dialogue_modes_enabled,
+        "dialogue_max_sentences": max_sentences,
+        "dialogue_correction_timing": correction_timing,
+        "dialogue_allowed_modes": allowed_modes,
+        "profile_memory_enabled": config["profile_memory_enabled"],
+        "learning_records_enabled": config["learning_records_enabled"],
+        "story_saves_enabled": config["story_saves_enabled"],
+        "story_auto_save_enabled": config["story_auto_save_enabled"],
+        "daily_assistant_enabled": config["daily_assistant_enabled"],
+        "profile_binding_ttl_s": binding_ttl_s,
+        "profile_retention_days": retention_days,
         "default_city": default_city,
         "timezone": timezone,
         "vad_provider": vad_provider,
@@ -441,7 +524,7 @@ def _apply(settings: Settings, config: dict[str, Any]) -> None:
     old_region = settings.nls_region
     for key, attr in FIELD_MAP.items():
         value = config[key]
-        if attr == "disabled_tools":
+        if attr in {"disabled_tools", "dialogue_allowed_modes"}:
             value = tuple(value)
         setattr(settings, attr, value)
     if settings.nls_region != old_region:
@@ -476,7 +559,11 @@ def copy_with_config(settings: Settings, config: dict[str, Any]) -> Settings:
     attrs: dict[str, Any] = {}
     for key, attr in FIELD_MAP.items():
         value = config[key]
-        attrs[attr] = tuple(value) if attr == "disabled_tools" else value
+        attrs[attr] = (
+            tuple(value)
+            if attr in {"disabled_tools", "dialogue_allowed_modes"}
+            else value
+        )
     return replace(settings, **attrs)
 
 

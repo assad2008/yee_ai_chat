@@ -6,7 +6,6 @@ import datetime as dt
 import json
 import math
 import struct
-import time
 
 import httpx
 import pytest
@@ -17,7 +16,7 @@ from app.agent.router import decide_route, route_tool
 from app.agent.safety import S0, S3, CATEGORY_INGESTION, CATEGORY_OTHER_HARM, CATEGORY_SELF_HARM, assess_utterance
 from app.agent.tools import ToolRegistry
 from app.knowledge import calc
-from app.knowledge.math_quiz import MathQuiz, _Question, _QuizState, parse_answer
+from app.knowledge.math_quiz import _Question, parse_answer
 from app.core.settings import Settings
 from app.services.llm import LLMAnswer, OpenAICompatibleLLM
 from app.services.pipeline import AgentPipeline, ConnectionSession
@@ -466,7 +465,7 @@ def test_b03_math_quiz_pipeline_and_single_mutation() -> None:
 
 def test_b04_story_routes_to_content_not_scene() -> None:
     assert route_tool("讲个睡前故事") == ("get_culture_content", {"kind": "story"})
-    assert route_tool("背一首静夜思") == ("get_culture_content", {"kind": "poem", "title": "静夜思"})
+    assert route_tool("背一首静夜思") == ("poetry_recite", {"action": "start", "title": "静夜思"})
     assert route_tool("讲守株待兔") == ("get_culture_content", {"kind": "idiom", "title": "守株待兔"})
     assert route_tool("编一个小恐龙去月球的故事") is None
 

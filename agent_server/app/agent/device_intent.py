@@ -530,6 +530,12 @@ def detect_device_intent(
     # Exact ambiguous phrases.
     if re.fullmatch(r"(?:把|将)?(?:音量|声音|喇叭)(?:调到|调成)?减半(?:吧)?", norm):
         return IntentDecision(decision="clarify", reply="首版还不支持把音量减半，请说具体调到多少。")
+    if re.fullmatch(
+        r"(?:把|将)?(?:音量|声音|喇叭|屏幕亮度|亮度|屏幕)(?:调|调节|调整|改)(?:一下|下)(?:吧|呀|啊)?|"
+        r"(?:调|调节|调整)(?:一下|下)(?:音量|声音|喇叭|屏幕亮度|亮度|屏幕)(?:吧|呀|啊)?",
+        norm,
+    ):
+        return IntentDecision(decision="clarify", reply="你想调大一点、调小一点，还是调到具体多少呢？")
     if norm in {"关掉它", "关了它", "恢复默认", "默认", "调一下", "弄一下"}:
         return IntentDecision(decision="clarify", reply="你要调音量还是屏幕亮度？")
 
@@ -754,14 +760,14 @@ def detect_device_intent(
 
     # Mute / unmute.
     if re.fullmatch(
-        r"(取消静音|解除静音|恢复声音|打开声音|把声音打开|声音恢复|恢复外放|把喇叭打开|取消静音状态)",
+        r"(?:先|现在|帮我|给我)?(?:取消静音|解除静音|恢复声音|打开声音|把声音打开|声音恢复|恢复外放|把喇叭打开|取消静音状态)(?:一下)?(?:吧|呀|啊)?",
         norm,
     ):
         return IntentDecision(
             decision="execute", action="set_mute", params={"enabled": False}, target="volume"
         )
     if re.fullmatch(
-        r"(先|把|现在)?(静音|开启静音|声音静音|把声音静音|关闭声音|把声音关掉|声音关掉|把喇叭关掉|关掉声音|喇叭关掉)",
+        r"(?:先|把|现在|帮我|给我)?(?:静音|开启静音|打开静音|声音静音|把声音静音|关闭声音|把声音关掉|声音关掉|把喇叭关掉|关掉声音|喇叭关掉)(?:一下)?(?:吧|呀|啊)?",
         norm,
     ):
         return IntentDecision(
@@ -1009,7 +1015,9 @@ def detect_device_intent(
 
     # Brightness adjustment.
     if re.fullmatch(
-        r"(屏幕|亮度)?(亮一点|亮些|调亮|调亮(一点)?|屏幕亮一点|屏幕调亮(一点)?|亮度调亮(一点)?|亮一点吧|更亮一点)|把屏幕调亮(一点)?",
+        r"(?:把|将)?(?:屏幕亮度|屏幕|亮度)?(?:亮一点|亮些|调亮|调亮(?:一点|点|些)?|更亮一点)(?:吧|呀|啊)?|"
+        r"(?:把|将)?(?:屏幕亮度|屏幕|亮度)(?:调亮|调高)(?:一点|点|些)?(?:吧|呀|啊)?|"
+        r"(?:调亮|调高)(?:一下)?(?:屏幕亮度|屏幕|亮度)(?:一点|点|些)?(?:吧|呀|啊)?",
         norm,
     ):
         return IntentDecision(
@@ -1021,7 +1029,9 @@ def detect_device_intent(
             persist=False if session_scope else None,
         )
     if re.fullmatch(
-        r"(屏幕|亮度)?(暗一点|暗些|调暗|调暗(一点)?|屏幕暗一点|屏幕调暗(一点)?|亮度调暗(一点)?|暗一点吧|更暗一点)|把屏幕调暗(一点)?",
+        r"(?:把|将)?(?:屏幕亮度|屏幕|亮度)?(?:暗一点|暗些|调暗|调暗(?:一点|点|些)?|更暗一点)(?:吧|呀|啊)?|"
+        r"(?:把|将)?(?:屏幕亮度|屏幕|亮度)(?:调暗|调低)(?:一点|点|些)?(?:吧|呀|啊)?|"
+        r"(?:调暗|调低)(?:一下)?(?:屏幕亮度|屏幕|亮度)(?:一点|点|些)?(?:吧|呀|啊)?",
         norm,
     ):
         return IntentDecision(

@@ -15,7 +15,10 @@ from zoneinfo import ZoneInfo
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import HTMLResponse, Response
 
-from ...agent.dialogue_preview import run_dialogue_preview
+from ...agent.dialogue_preview import (
+    run_dialogue_preview,
+    run_dialogue_preview_sequence,
+)
 from ...core.admin_auth import AdminStore
 from ...core.audio import pcm_to_wav
 from ...core.paths import WEB_DIR
@@ -35,6 +38,10 @@ from ...core.runtime_settings import (
 from ...core.settings import Settings
 from ...core.store import SessionStore
 from ...core.version import SERVICE_VERSION
+from ...knowledge.content_resources import (
+    RESOURCE_VERSION,
+    content_resource_catalog,
+)
 from ...services.llm import LLMError, OpenAICompatibleLLM
 from ...services.tts import TTSError
 from ...services.voice.vad import webrtcvad_available
@@ -168,6 +175,19 @@ async def admin_config(
             "registered": devices.count() if devices is not None else 0,
             "enabled": devices.enabled_count() if devices is not None else 0,
         },
+        "phase2": {
+            "query_plan_enabled": bool(settings.query_plan_enabled),
+            "activities_enabled": bool(settings.activities_enabled),
+            "dialogue_modes_enabled": bool(settings.dialogue_modes_enabled),
+            "resource_version": RESOURCE_VERSION,
+        },
+        "phase3": {
+            "profile_memory_enabled": bool(settings.profile_memory_enabled),
+            "learning_records_enabled": bool(settings.learning_records_enabled),
+            "story_saves_enabled": bool(settings.story_saves_enabled),
+            "daily_assistant_enabled": bool(settings.daily_assistant_enabled),
+            "profile_binding_ttl_s": int(settings.profile_binding_ttl_s),
+        },
     }
 
 
@@ -196,6 +216,41 @@ async def admin_settings_get(
         "tools_available": tools is not None and bool(settings.tools_enabled),
         "tools_registry_ready": tools is not None,
     }
+
+
+@router.get("/admin/api/content/resources")
+async def admin_content_resources(
+    request: Request,
+    kind: str = Query(default="", max_length=32),
+    _: None = Depends(require_admin),
+):
+    """只读内容资源目录：预览、格式校验与重复/同名检查结果。"""
+    catalog = content_resource_catalog()
+    store = getattr(request.app.state, "content_store", None)
+    if store is not None:
+        catalog.update(store.catalog_overlay())
+    wanted = kind.strip().lower()
+    if wanted:
+        catalog["resources"] = [
+            item
+            for item in catalog["resources"]
+            if str(item.get("kind") or "").lower() == wanted
+        ]
+        if not catalog["resources"]:
+            raise HTTPException(status_code=404, detail="未知的内容资源类型")
+        catalog["summary"] = {
+            "types": len(catalog["resources"]),
+            "items": sum(int(item.get("count") or 0) for item in catalog["resources"]),
+            "validation_ok": all(
+                bool((item.get("validation") or {}).get("ok"))
+                for item in catalog["resources"]
+            ),
+            "issue_count": sum(
+                int((item.get("validation") or {}).get("issue_count") or 0)
+                for item in catalog["resources"]
+            ),
+        }
+    return {"ok": True, **catalog}
 
 
 @router.post("/admin/api/settings")
@@ -738,6 +793,74 @@ async def admin_dialogue_preview(
         role=admin.get("role", ""),
         target=result["preview_id"],
         detail=f"{result['decision']} / {result['reason_code']}",
+        ip=request.client.host if request.client else "",
+    )
+    return {"ok": True, **result}
+
+
+@router.post("/admin/api/dialogue/preview-sequence")
+async def admin_dialogue_preview_sequence(
+    request: Request,
+    settings: Settings = Depends(get_settings),
+    admin: dict = Depends(require_settings_writer),
+    admin_store: AdminStore = Depends(get_admin_store),
+):
+    """多轮隔离预演：每批使用全新内存会话，不访问真实设备、网络或会话库。"""
+    if not getattr(settings, "dialogue_preview_enabled", True):
+        raise HTTPException(status_code=403, detail="对话调试预演功能已关闭")
+    try:
+        payload = await request.json()
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail="请求体不是有效的 JSON") from exc
+    if not isinstance(payload, dict):
+        raise HTTPException(status_code=400, detail="请求体必须是 JSON 对象")
+    if payload.get("dry_run", True) is not True:
+        raise HTTPException(status_code=400, detail="当前版本只支持 dry_run=true 隔离预演")
+    for forbidden in ("device_id", "target_url", "execute", "callback"):
+        if payload.get(forbidden):
+            raise HTTPException(status_code=400, detail=f"隔离预演不允许指定 {forbidden}")
+    turns = payload.get("turns")
+    if not isinstance(turns, list):
+        raise HTTPException(status_code=400, detail="turns 必须是数组")
+    if len(turns) > 12:
+        raise HTTPException(status_code=400, detail="一次最多预演 12 轮")
+    for item in turns:
+        if not isinstance(item, (str, dict)):
+            raise HTTPException(status_code=400, detail="每轮输入必须是文本或对象")
+        if isinstance(item, dict):
+            for forbidden in ("device_id", "target_url", "execute", "callback"):
+                if item.get(forbidden):
+                    raise HTTPException(
+                        status_code=400,
+                        detail=f"隔离预演不允许指定 {forbidden}",
+                    )
+    stage_id = str(payload.get("stage_id") or "").strip() or None
+    fixture = str(payload.get("fixture") or "standard").strip() or "standard"
+    tools = getattr(getattr(request.app.state, "pipeline", None), "tools", None)
+    catalog_names = [item["name"] for item in tools.catalog()] if tools is not None else None
+    try:
+        result = await run_dialogue_preview_sequence(
+            turns,
+            settings,
+            stage_id=stage_id,
+            fixture=fixture,
+            catalog_names=catalog_names,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        logger.exception("dialogue preview sequence failed")
+        raise HTTPException(status_code=500, detail="隔离预演执行失败") from exc
+
+    admin_store.audit(
+        "dialogue_preview",
+        username=admin.get("username", ""),
+        role=admin.get("role", ""),
+        target=result["preview_id"],
+        detail=(
+            f"sequence / {result['fixture']} / {result['summary']['turn_count']} turns / "
+            + ",".join(str(item["decision"]) for item in result["turns"])
+        ),
         ip=request.client.host if request.client else "",
     )
     return {"ok": True, **result}

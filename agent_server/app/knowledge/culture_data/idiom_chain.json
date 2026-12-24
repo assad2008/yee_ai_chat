@@ -1,0 +1,416 @@
+[
+  {
+    "id": "chain-001",
+    "idiom": "一心一意",
+    "pinyin": "yī xīn yī yì",
+    "meaning": "心思和意念都很专一。",
+    "grade": "primary",
+    "source": "curated-common-idioms",
+    "review_status": "approved"
+  },
+  {
+    "id": "chain-002",
+    "idiom": "意气风发",
+    "pinyin": "yì qì fēng fā",
+    "meaning": "精神振奋，气概豪迈。",
+    "grade": "primary",
+    "source": "curated-common-idioms",
+    "review_status": "approved"
+  },
+  {
+    "id": "chain-003",
+    "idiom": "发扬光大",
+    "pinyin": "fā yáng guāng dà",
+    "meaning": "使美好的事物不断发展壮大。",
+    "grade": "primary",
+    "source": "curated-common-idioms",
+    "review_status": "approved"
+  },
+  {
+    "id": "chain-004",
+    "idiom": "大公无私",
+    "pinyin": "dà gōng wú sī",
+    "meaning": "一心为公，没有私心。",
+    "grade": "primary",
+    "source": "curated-common-idioms",
+    "review_status": "approved"
+  },
+  {
+    "id": "chain-005",
+    "idiom": "私心杂念",
+    "pinyin": "sī xīn zá niàn",
+    "meaning": "为个人打算的种种念头。",
+    "grade": "primary",
+    "source": "curated-common-idioms",
+    "review_status": "approved"
+  },
+  {
+    "id": "chain-006",
+    "idiom": "念念不忘",
+    "pinyin": "niàn niàn bù wàng",
+    "meaning": "时刻挂念，怎么也忘不了。",
+    "grade": "primary",
+    "source": "curated-common-idioms",
+    "review_status": "approved"
+  },
+  {
+    "id": "chain-007",
+    "idiom": "忘恩负义",
+    "pinyin": "wàng ēn fù yì",
+    "meaning": "忘记别人对自己的恩情，做出对不起别人的事。",
+    "grade": "primary",
+    "source": "curated-common-idioms",
+    "review_status": "approved"
+  },
+  {
+    "id": "chain-008",
+    "idiom": "义不容辞",
+    "pinyin": "yì bù róng cí",
+    "meaning": "道义上不允许推辞。",
+    "grade": "primary",
+    "source": "curated-common-idioms",
+    "review_status": "approved"
+  },
+  {
+    "id": "chain-009",
+    "idiom": "辞旧迎新",
+    "pinyin": "cí jiù yíng xīn",
+    "meaning": "辞别旧的，迎接新的。",
+    "grade": "primary",
+    "source": "curated-common-idioms",
+    "review_status": "approved"
+  },
+  {
+    "id": "chain-010",
+    "idiom": "新陈代谢",
+    "pinyin": "xīn chén dài xiè",
+    "meaning": "新事物不断产生、发展，代替旧事物。",
+    "grade": "primary",
+    "source": "curated-common-idioms",
+    "review_status": "approved"
+  },
+  {
+    "id": "chain-011",
+    "idiom": "谢天谢地",
+    "pinyin": "xiè tiān xiè dì",
+    "meaning": "表示庆幸或感激。",
+    "grade": "primary",
+    "source": "curated-common-idioms",
+    "review_status": "approved"
+  },
+  {
+    "id": "chain-012",
+    "idiom": "地大物博",
+    "pinyin": "dì dà wù bó",
+    "meaning": "土地广大，物产丰富。",
+    "grade": "primary",
+    "source": "curated-common-idioms",
+    "review_status": "approved"
+  },
+  {
+    "id": "chain-013",
+    "idiom": "博学多才",
+    "pinyin": "bó xué duō cái",
+    "meaning": "学识广博，有多方面的才能。",
+    "grade": "primary",
+    "source": "curated-common-idioms",
+    "review_status": "approved"
+  },
+  {
+    "id": "chain-014",
+    "idiom": "才高八斗",
+    "pinyin": "cái gāo bā dǒu",
+    "meaning": "形容文才非常高。",
+    "grade": "primary",
+    "source": "curated-common-idioms",
+    "review_status": "approved"
+  },
+  {
+    "id": "chain-015",
+    "idiom": "斗志昂扬",
+    "pinyin": "dòu zhì áng yáng",
+    "meaning": "战斗的意志旺盛。",
+    "grade": "primary",
+    "source": "curated-common-idioms",
+    "review_status": "approved"
+  },
+  {
+    "id": "chain-016",
+    "idiom": "扬眉吐气",
+    "pinyin": "yáng méi tǔ qì",
+    "meaning": "形容摆脱压抑后高兴痛快的样子。",
+    "grade": "primary",
+    "source": "curated-common-idioms",
+    "review_status": "approved"
+  },
+  {
+    "id": "chain-017",
+    "idiom": "气壮山河",
+    "pinyin": "qì zhuàng shān hé",
+    "meaning": "形容气概像高山大河那样雄伟豪迈。",
+    "grade": "primary",
+    "source": "curated-common-idioms",
+    "review_status": "approved"
+  },
+  {
+    "id": "chain-018",
+    "idiom": "河清海晏",
+    "pinyin": "hé qīng hǎi yàn",
+    "meaning": "比喻天下太平。",
+    "grade": "primary",
+    "source": "curated-common-idioms",
+    "review_status": "approved"
+  },
+  {
+    "id": "chain-019",
+    "idiom": "晏然自若",
+    "pinyin": "yàn rán zì ruò",
+    "meaning": "形容在紧张或危急情况下镇定自然。",
+    "grade": "primary",
+    "source": "curated-common-idioms",
+    "review_status": "approved"
+  },
+  {
+    "id": "chain-020",
+    "idiom": "若无其事",
+    "pinyin": "ruò wú qí shì",
+    "meaning": "像没有那回事一样，形容态度镇静。",
+    "grade": "primary",
+    "source": "curated-common-idioms",
+    "review_status": "approved"
+  },
+  {
+    "id": "chain-021",
+    "idiom": "事半功倍",
+    "pinyin": "shì bàn gōng bèi",
+    "meaning": "花费一半力气，收到成倍效果。",
+    "grade": "primary",
+    "source": "curated-common-idioms",
+    "review_status": "approved"
+  },
+  {
+    "id": "chain-022",
+    "idiom": "倍道而进",
+    "pinyin": "bèi dào ér jìn",
+    "meaning": "加快速度前进。",
+    "grade": "primary",
+    "source": "curated-common-idioms",
+    "review_status": "approved"
+  },
+  {
+    "id": "chain-023",
+    "idiom": "进退两难",
+    "pinyin": "jìn tuì liǎng nán",
+    "meaning": "前进和后退都有困难。",
+    "grade": "primary",
+    "source": "curated-common-idioms",
+    "review_status": "approved"
+  },
+  {
+    "id": "chain-024",
+    "idiom": "难能可贵",
+    "pinyin": "nán néng kě guì",
+    "meaning": "做到了不容易做到的事，因而值得宝贵。",
+    "grade": "primary",
+    "source": "curated-common-idioms",
+    "review_status": "approved"
+  },
+  {
+    "id": "chain-025",
+    "idiom": "贵不可言",
+    "pinyin": "guì bù kě yán",
+    "meaning": "极其高贵，无法用言语形容。",
+    "grade": "primary",
+    "source": "curated-common-idioms",
+    "review_status": "approved"
+  },
+  {
+    "id": "chain-026",
+    "idiom": "言而有信",
+    "pinyin": "yán ér yǒu xìn",
+    "meaning": "说话算数，守信用。",
+    "grade": "primary",
+    "source": "curated-common-idioms",
+    "review_status": "approved"
+  },
+  {
+    "id": "chain-027",
+    "idiom": "信以为真",
+    "pinyin": "xìn yǐ wéi zhēn",
+    "meaning": "把假的当成真的相信了。",
+    "grade": "primary",
+    "source": "curated-common-idioms",
+    "review_status": "approved"
+  },
+  {
+    "id": "chain-028",
+    "idiom": "真相大白",
+    "pinyin": "zhēn xiàng dà bái",
+    "meaning": "事情真实情况完全弄清楚了。",
+    "grade": "primary",
+    "source": "curated-common-idioms",
+    "review_status": "approved"
+  },
+  {
+    "id": "chain-029",
+    "idiom": "白日做梦",
+    "pinyin": "bái rì zuò mèng",
+    "meaning": "大白天做梦，比喻幻想根本不能实现。",
+    "grade": "primary",
+    "source": "curated-common-idioms",
+    "review_status": "approved"
+  },
+  {
+    "id": "chain-030",
+    "idiom": "梦寐以求",
+    "pinyin": "mèng mèi yǐ qiú",
+    "meaning": "做梦都在追求，形容迫切地希望着。",
+    "grade": "primary",
+    "source": "curated-common-idioms",
+    "review_status": "approved"
+  },
+  {
+    "id": "chain-031",
+    "idiom": "求同存异",
+    "pinyin": "qiú tóng cún yì",
+    "meaning": "找出共同点，保留不同意见。",
+    "grade": "primary",
+    "source": "curated-common-idioms",
+    "review_status": "approved"
+  },
+  {
+    "id": "chain-032",
+    "idiom": "异想天开",
+    "pinyin": "yì xiǎng tiān kāi",
+    "meaning": "形容想法离奇，不切实际。",
+    "grade": "primary",
+    "source": "curated-common-idioms",
+    "review_status": "approved"
+  },
+  {
+    "id": "chain-033",
+    "idiom": "开天辟地",
+    "pinyin": "kāi tiān pì dì",
+    "meaning": "比喻前所未有的、创立新世界的事业。",
+    "grade": "primary",
+    "source": "curated-common-idioms",
+    "review_status": "approved"
+  },
+  {
+    "id": "chain-034",
+    "idiom": "真心实意",
+    "pinyin": "zhēn xīn shí yì",
+    "meaning": "心意真实诚恳。",
+    "grade": "primary",
+    "source": "curated-common-idioms",
+    "review_status": "approved"
+  },
+  {
+    "id": "chain-035",
+    "idiom": "诚心诚意",
+    "pinyin": "chéng xīn chéng yì",
+    "meaning": "形容十分真挚诚恳。",
+    "grade": "primary",
+    "source": "curated-common-idioms",
+    "review_status": "approved"
+  },
+  {
+    "id": "chain-036",
+    "idiom": "称心如意",
+    "pinyin": "chèn xīn rú yì",
+    "meaning": "完全符合心意。",
+    "grade": "primary",
+    "source": "curated-common-idioms",
+    "review_status": "approved"
+  },
+  {
+    "id": "chain-037",
+    "idiom": "万事如意",
+    "pinyin": "wàn shì rú yì",
+    "meaning": "一切都符合心意，很顺利。",
+    "grade": "primary",
+    "source": "curated-common-idioms",
+    "review_status": "approved"
+  },
+  {
+    "id": "chain-038",
+    "idiom": "自鸣得意",
+    "pinyin": "zì míng dé yì",
+    "meaning": "自己表示很得意。",
+    "grade": "primary",
+    "source": "curated-common-idioms",
+    "review_status": "approved"
+  },
+  {
+    "id": "chain-039",
+    "idiom": "洋洋得意",
+    "pinyin": "yáng yáng dé yì",
+    "meaning": "形容得意时神气十足的姿态。",
+    "grade": "primary",
+    "source": "curated-common-idioms",
+    "review_status": "approved"
+  },
+  {
+    "id": "chain-040",
+    "idiom": "春风得意",
+    "pinyin": "chūn fēng dé yì",
+    "meaning": "形容得到赏识或事情顺利时高兴的样子。",
+    "grade": "primary",
+    "source": "curated-common-idioms",
+    "review_status": "approved"
+  },
+  {
+    "id": "chain-041",
+    "idiom": "地久天长",
+    "pinyin": "dì jiǔ tiān cháng",
+    "meaning": "时间长久。",
+    "grade": "primary",
+    "source": "curated-common-idioms",
+    "review_status": "approved"
+  },
+  {
+    "id": "chain-042",
+    "idiom": "长驱直入",
+    "pinyin": "cháng qū zhí rù",
+    "meaning": "长距离不停顿地快速前进。",
+    "grade": "primary",
+    "source": "curated-common-idioms",
+    "review_status": "approved"
+  },
+  {
+    "id": "chain-043",
+    "idiom": "入木三分",
+    "pinyin": "rù mù sān fēn",
+    "meaning": "形容书法有力，也比喻分析问题深刻。",
+    "grade": "primary",
+    "source": "curated-common-idioms",
+    "review_status": "approved"
+  },
+  {
+    "id": "chain-044",
+    "idiom": "分秒必争",
+    "pinyin": "fēn miǎo bì zhēng",
+    "meaning": "一分一秒也要争取，形容抓紧时间。",
+    "grade": "primary",
+    "source": "curated-common-idioms",
+    "review_status": "approved"
+  },
+  {
+    "id": "chain-045",
+    "idiom": "争分夺秒",
+    "pinyin": "zhēng fēn duó miǎo",
+    "meaning": "一分一秒也不放过，形容抓紧时间。",
+    "grade": "primary",
+    "source": "curated-common-idioms",
+    "review_status": "approved"
+  },
+  {
+    "id": "chain-046",
+    "idiom": "大器晚成",
+    "pinyin": "dà qì wǎn chéng",
+    "meaning": "能担当大事的人往往要经过长期磨练，成就来得较晚。",
+    "grade": "primary",
+    "source": "curated-common-idioms",
+    "review_status": "approved"
+  }
+]

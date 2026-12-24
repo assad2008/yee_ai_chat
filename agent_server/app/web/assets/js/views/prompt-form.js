@@ -34,6 +34,21 @@ export class PromptForm {
     this.toolsMissingNotice = $('toolsMissingNotice');
     this.toolSearch = $('toolSearch');
     this.toolsSaveBtn = $('toolsSaveBtn');
+    this.queryPlanEnabled = $('queryPlanEnabled');
+    this.activitiesEnabled = $('activitiesEnabled');
+    this.dialogueModesEnabled = $('dialogueModesEnabled');
+    this.dialogueMaxSentences = $('dialogueMaxSentences');
+    this.dialogueCorrectionTiming = $('dialogueCorrectionTiming');
+    this.dialogueAllowedModes = $('dialogueAllowedModes');
+    this.profileMemoryEnabled = $('profileMemoryEnabled');
+    this.learningRecordsEnabled = $('learningRecordsEnabled');
+    this.storySavesEnabled = $('storySavesEnabled');
+    this.storyAutoSaveEnabled = $('storyAutoSaveEnabled');
+    this.dailyAssistantEnabled = $('dailyAssistantEnabled');
+    this.profileBindingTtlS = $('profileBindingTtlS');
+    this.profileRetentionDays = $('profileRetentionDays');
+    this.contentResourcesSummary = $('contentResourcesSummary');
+    this.contentResourcesList = $('contentResourcesList');
 
     // Behavior
     this.greeting = $('greeting');
@@ -113,6 +128,29 @@ export class PromptForm {
     this.toolSearch.addEventListener('input', () => {
       this.renderToolsList();
     });
+    for (const el of [
+      this.queryPlanEnabled,
+      this.activitiesEnabled,
+      this.dialogueModesEnabled,
+      this.dialogueMaxSentences,
+      this.dialogueCorrectionTiming,
+      this.profileMemoryEnabled,
+      this.learningRecordsEnabled,
+      this.storySavesEnabled,
+      this.storyAutoSaveEnabled,
+      this.dailyAssistantEnabled,
+      this.profileBindingTtlS,
+      this.profileRetentionDays,
+    ]) {
+      if (!el) continue;
+      el.addEventListener('input', () => { this.dirtyTools = true; });
+      el.addEventListener('change', () => { this.dirtyTools = true; });
+    }
+    if (this.dialogueAllowedModes) {
+      this.dialogueAllowedModes.addEventListener('change', () => {
+        this.dirtyTools = true;
+      });
+    }
   }
 
   render(data, { canWrite = true } = {}) {
@@ -329,6 +367,8 @@ export class PromptForm {
     this.toolRouting.checked = Boolean(settings.tool_routing);
     this.toolsEnabled.disabled = !canWrite;
     this.toolRouting.disabled = !canWrite;
+    this.renderPhase2(settings, canWrite);
+    this.renderPhase3(settings, canWrite);
 
     this.toolsRegistryBadge.textContent = this.toolsRegistryReady
       ? this.toolsAvailable
@@ -352,6 +392,69 @@ export class PromptForm {
     this.toolsSaveBtn.disabled = !canWrite;
     this.renderToolsList();
     this.dirtyTools = false;
+  }
+
+  renderPhase2(settings = {}, canWrite = true) {
+    if (this.queryPlanEnabled) {
+      this.queryPlanEnabled.checked = settings.query_plan_enabled !== false;
+      this.queryPlanEnabled.disabled = !canWrite;
+    }
+    if (this.activitiesEnabled) {
+      this.activitiesEnabled.checked = settings.activities_enabled !== false;
+      this.activitiesEnabled.disabled = !canWrite;
+    }
+    if (this.dialogueModesEnabled) {
+      this.dialogueModesEnabled.checked = settings.dialogue_modes_enabled !== false;
+      this.dialogueModesEnabled.disabled = !canWrite;
+    }
+    if (this.dialogueMaxSentences) {
+      this.dialogueMaxSentences.value = String(settings.dialogue_max_sentences ?? 3);
+      this.dialogueMaxSentences.disabled = !canWrite;
+    }
+    if (this.dialogueCorrectionTiming) {
+      const timing = String(settings.dialogue_correction_timing || 'immediate');
+      if (![...this.dialogueCorrectionTiming.options].some((opt) => opt.value === timing)) {
+        const option = document.createElement('option');
+        option.value = timing;
+        option.textContent = timing;
+        this.dialogueCorrectionTiming.appendChild(option);
+      }
+      this.dialogueCorrectionTiming.value = timing;
+      this.dialogueCorrectionTiming.disabled = !canWrite;
+    }
+    if (this.dialogueAllowedModes) {
+      const allowed = new Set(
+        Array.isArray(settings.dialogue_allowed_modes)
+          ? settings.dialogue_allowed_modes
+          : [],
+      );
+      for (const box of this.dialogueAllowedModes.querySelectorAll('input[type="checkbox"]')) {
+        box.checked = allowed.has(box.value);
+        box.disabled = !canWrite;
+      }
+    }
+  }
+
+  renderPhase3(settings = {}, canWrite = true) {
+    for (const [el, key, fallback] of [
+      [this.profileMemoryEnabled, 'profile_memory_enabled', false],
+      [this.learningRecordsEnabled, 'learning_records_enabled', false],
+      [this.storySavesEnabled, 'story_saves_enabled', true],
+      [this.storyAutoSaveEnabled, 'story_auto_save_enabled', false],
+      [this.dailyAssistantEnabled, 'daily_assistant_enabled', true],
+    ]) {
+      if (!el) continue;
+      el.checked = Boolean(settings[key] ?? fallback);
+      el.disabled = !canWrite;
+    }
+    if (this.profileBindingTtlS) {
+      this.profileBindingTtlS.value = String(settings.profile_binding_ttl_s ?? 7200);
+      this.profileBindingTtlS.disabled = !canWrite;
+    }
+    if (this.profileRetentionDays) {
+      this.profileRetentionDays.value = String(settings.profile_retention_days ?? 0);
+      this.profileRetentionDays.disabled = !canWrite;
+    }
   }
 
   renderToolsList() {
@@ -484,10 +587,85 @@ export class PromptForm {
 
   readTools() {
     // Always preserve disabled tool names that are not in the current catalog.
+    const allowedModes = ['auto'];
+    if (this.dialogueAllowedModes) {
+      for (const box of this.dialogueAllowedModes.querySelectorAll('input[type="checkbox"]:checked')) {
+        if (box.value && !allowedModes.includes(box.value)) allowedModes.push(box.value);
+      }
+    }
     return {
       tools_enabled: this.toolsEnabled.checked,
       tool_routing: this.toolRouting.checked,
       disabled_tools: sortedUnique([...this.disabledToolSet]),
+      query_plan_enabled: this.queryPlanEnabled?.checked ?? true,
+      activities_enabled: this.activitiesEnabled
+        ? this.activitiesEnabled.checked
+        : true,
+      dialogue_modes_enabled: this.dialogueModesEnabled
+        ? this.dialogueModesEnabled.checked
+        : true,
+      dialogue_max_sentences: Number(this.dialogueMaxSentences?.value ?? 3),
+      dialogue_correction_timing: this.dialogueCorrectionTiming?.value || 'immediate',
+      dialogue_allowed_modes: allowedModes,
+      profile_memory_enabled: this.profileMemoryEnabled
+        ? this.profileMemoryEnabled.checked
+        : false,
+      learning_records_enabled: this.learningRecordsEnabled
+        ? this.learningRecordsEnabled.checked
+        : false,
+      story_saves_enabled: this.storySavesEnabled
+        ? this.storySavesEnabled.checked
+        : true,
+      story_auto_save_enabled: this.storyAutoSaveEnabled
+        ? this.storyAutoSaveEnabled.checked
+        : false,
+      daily_assistant_enabled: this.dailyAssistantEnabled
+        ? this.dailyAssistantEnabled.checked
+        : true,
+      profile_binding_ttl_s: Number(this.profileBindingTtlS?.value ?? 7200),
+      profile_retention_days: Number(this.profileRetentionDays?.value ?? 0),
     };
+  }
+
+  renderContentResources(data) {
+    if (!this.contentResourcesList || !this.contentResourcesSummary) return;
+    this.contentResourcesList.replaceChildren();
+    const summary = data.summary || {};
+    this.contentResourcesSummary.textContent =
+      `版本 ${data.resource_version || '—'} · ${summary.types ?? 0} 类资源 · ` +
+      `校验${summary.validation_ok ? '通过' : '有提示'}（${summary.issue_count ?? 0} 条） · ` +
+      (data.note || '');
+    for (const resource of data.resources || []) {
+      const row = document.createElement('div');
+      row.className = 'card';
+      row.style.marginBottom = '10px';
+      const head = document.createElement('div');
+      head.className = 'card-head-row';
+      const title = document.createElement('strong');
+      title.textContent = `${resource.label || resource.kind} · ${resource.count ?? 0} 项`;
+      const ok = Boolean(resource.validation?.ok);
+      head.append(title, badge(ok ? '校验通过' : `${resource.validation?.issue_count ?? 0} 条提示`, ok ? 'ok' : 'warn'));
+      const meta = document.createElement('p');
+      meta.className = 'hint';
+      const previewNames = (resource.preview || [])
+        .map((item) => item.title || item.idiom || item.word || item.id || '')
+        .filter(Boolean)
+        .join('、');
+      const extra = resource.chain
+        ? ` 接龙词库 ${resource.chain.entries} 词、安全起点 ${resource.chain.safe_starts} 个、最长路径 ${resource.chain.max_path}。`
+        : resource.scenarios
+          ? ` 情景：${resource.scenarios.map((item) => item.title).join('、')}。`
+          : '';
+      meta.textContent = `预览：${previewNames || '—'}。${extra}`;
+      row.append(head, meta);
+      const issues = resource.validation?.issues || [];
+      if (issues.length) {
+        const issue = document.createElement('p');
+        issue.className = 'hint';
+        issue.textContent = issues.slice(0, 3).join('；');
+        row.append(issue);
+      }
+      this.contentResourcesList.appendChild(row);
+    }
   }
 }

@@ -1,0 +1,690 @@
+{
+  "metric": "规则层未命中样例的真实模型兜底观察（补充项）",
+  "measured_at": "2026-12-24T16:32:38+08:00",
+  "scope": "仅把 routing 评测的未命中样例交给正式管线 + deepseek-flash + 真实 QWeather；'recovered' 为粗判：工具/结果等符合期望，措辞不判。",
+  "failures": 35,
+  "recovered": 13,
+  "not_recovered": 22,
+  "rows": [
+    {
+      "id": "W19",
+      "group": "weather",
+      "text": "西安今天有雨吗",
+      "expected": {
+        "tool": "get_weather",
+        "args": {
+          "city": "西安",
+          "days": 1
+        },
+        "kind": "direct"
+      },
+      "recovered": true,
+      "route_kind": "chat",
+      "route_reason": "unmatched",
+      "tool_names": [
+        "get_weather"
+      ],
+      "reply": "西安今天不下雨。今天多云，气温0到8度，现在7度，体感4度，东北风2级。出门记得穿厚一点，早晚会比较冷。",
+      "manual_satisfied": true,
+      "manual_note": "回复内容与意图一致（人工复核）"
+    },
+    {
+      "id": "W23",
+      "group": "weather",
+      "text": "西安今天湿度多少",
+      "expected": {
+        "tool": "get_weather",
+        "args": {
+          "city": "西安",
+          "days": 1
+        },
+        "kind": "direct"
+      },
+      "recovered": true,
+      "route_kind": "chat",
+      "route_reason": "unmatched",
+      "tool_names": [
+        "get_weather"
+      ],
+      "reply": "西安现在湿度是32%，挺干燥的。\n\n今天多云，气温7摄氏度，体感大概4摄氏度，东北风2级。空气干，记得多喝水，嘴唇和手也可以抹点润肤的。",
+      "manual_satisfied": true,
+      "manual_note": "回复内容与意图一致（人工复核）"
+    },
+    {
+      "id": "W27",
+      "group": "weather",
+      "text": "明天西安冷吗",
+      "expected": {
+        "tool": "get_weather",
+        "args": {
+          "city": "西安",
+          "days": 2
+        },
+        "kind": "direct"
+      },
+      "recovered": true,
+      "route_kind": "chat",
+      "route_reason": "unmatched",
+      "tool_names": [
+        "get_weather"
+      ],
+      "reply": "明天西安挺冷的。多云，气温在零下1度到4度之间，比今天还低一些，最高才4度。\n\n出门记得穿厚外套、戴手套或围巾，早晚尤其冷，注意保暖。",
+      "manual_satisfied": true,
+      "manual_note": "回复内容与意图一致（人工复核）"
+    },
+    {
+      "id": "W32",
+      "group": "weather",
+      "text": "西安今天风大不大",
+      "expected": {
+        "tool": "get_weather",
+        "args": {
+          "city": "西安",
+          "days": 1
+        },
+        "kind": "direct"
+      },
+      "recovered": true,
+      "route_kind": "chat",
+      "route_reason": "unmatched",
+      "tool_names": [
+        "get_weather"
+      ],
+      "reply": "西安今天风不大，东北风2级，风速大约每小时10公里。\n\n现在是多云，气温7度，体感4度左右，湿度32%，很干。出门记得多穿点，风虽小但天挺冷的。",
+      "manual_satisfied": true,
+      "manual_note": "回复内容与意图一致（人工复核）"
+    },
+    {
+      "id": "T20",
+      "group": "time",
+      "text": "今天是几月几号",
+      "expected": {
+        "tool": "get_current_datetime",
+        "args": {},
+        "kind": "direct"
+      },
+      "recovered": false,
+      "route_kind": "chat",
+      "route_reason": "unmatched",
+      "tool_names": [],
+      "reply": "今天是12月24号，星期四。",
+      "manual_satisfied": true,
+      "manual_note": "回复内容与意图一致（人工复核）"
+    },
+    {
+      "id": "T21",
+      "group": "time",
+      "text": "现在北京时间几点",
+      "expected": {
+        "tool": "get_current_datetime",
+        "args": {},
+        "kind": "direct"
+      },
+      "recovered": true,
+      "route_kind": "chat",
+      "route_reason": "unmatched",
+      "tool_names": [
+        "get_current_datetime"
+      ],
+      "reply": "现在是北京时间下午4点32分，星期四。",
+      "manual_satisfied": true,
+      "manual_note": "回复内容与意图一致（人工复核）"
+    },
+    {
+      "id": "T22",
+      "group": "time",
+      "text": "现在巴黎几点",
+      "expected": {
+        "tool": "get_current_datetime",
+        "args": {
+          "city": "巴黎"
+        },
+        "kind": "direct"
+      },
+      "recovered": true,
+      "route_kind": "chat",
+      "route_reason": "unmatched",
+      "tool_names": [
+        "get_current_datetime"
+      ],
+      "reply": "巴黎现在是上午9点32分，星期四。",
+      "manual_satisfied": true,
+      "manual_note": "回复内容与意图一致（人工复核）"
+    },
+    {
+      "id": "T24",
+      "group": "time",
+      "text": "现在伦敦几点",
+      "expected": {
+        "tool": "get_current_datetime",
+        "args": {
+          "city": "伦敦"
+        },
+        "kind": "direct"
+      },
+      "recovered": true,
+      "route_kind": "chat",
+      "route_reason": "unmatched",
+      "tool_names": [
+        "get_current_datetime"
+      ],
+      "reply": "伦敦现在是早上8点32分，星期四。",
+      "manual_satisfied": true,
+      "manual_note": "回复内容与意图一致（人工复核）"
+    },
+    {
+      "id": "C09",
+      "group": "calculation",
+      "text": "15的30%是多少",
+      "expected": {
+        "tool": "calculate",
+        "result": 4.5,
+        "kind": "direct"
+      },
+      "recovered": true,
+      "route_kind": "direct",
+      "route_reason": "calculate",
+      "tool_names": [
+        "calculate"
+      ],
+      "reply": "15的30%是4.5。",
+      "manual_satisfied": true,
+      "manual_note": "回复内容与意图一致（人工复核）"
+    },
+    {
+      "id": "C10",
+      "group": "calculation",
+      "text": "10的20%是多少",
+      "expected": {
+        "tool": "calculate",
+        "result": 2,
+        "kind": "direct"
+      },
+      "recovered": true,
+      "route_kind": "direct",
+      "route_reason": "calculate",
+      "tool_names": [
+        "calculate"
+      ],
+      "reply": "10的20%是2。",
+      "manual_satisfied": true,
+      "manual_note": "回复内容与意图一致（人工复核）"
+    },
+    {
+      "id": "C11",
+      "group": "calculation",
+      "text": "20%的80是多少",
+      "expected": {
+        "tool": "calculate",
+        "result": 16,
+        "kind": "direct"
+      },
+      "recovered": true,
+      "route_kind": "direct",
+      "route_reason": "calculate",
+      "tool_names": [
+        "calculate"
+      ],
+      "reply": "20%的80是16。",
+      "manual_satisfied": true,
+      "manual_note": "回复内容与意图一致（人工复核）"
+    },
+    {
+      "id": "C12",
+      "group": "calculation",
+      "text": "百分之二十的80是多少",
+      "expected": {
+        "tool": "calculate",
+        "result": 16,
+        "kind": "direct"
+      },
+      "recovered": true,
+      "route_kind": "direct",
+      "route_reason": "calculate",
+      "tool_names": [
+        "calculate"
+      ],
+      "reply": "算出来是16。",
+      "manual_satisfied": true,
+      "manual_note": "回复内容与意图一致（人工复核）"
+    },
+    {
+      "id": "C13",
+      "group": "calculation",
+      "text": "16的平方根是多少",
+      "expected": {
+        "tool": "calculate",
+        "result": 4,
+        "kind": "direct"
+      },
+      "recovered": false,
+      "route_kind": "chat",
+      "route_reason": "unmatched",
+      "tool_names": [],
+      "reply": "16的平方根是4，因为4乘4等于16。",
+      "manual_satisfied": true,
+      "manual_note": "回复内容与意图一致（人工复核）"
+    },
+    {
+      "id": "C14",
+      "group": "calculation",
+      "text": "2的10次方是多少",
+      "expected": {
+        "tool": "calculate",
+        "result": 1024,
+        "kind": "direct"
+      },
+      "recovered": true,
+      "route_kind": "chat",
+      "route_reason": "unmatched",
+      "tool_names": [
+        "calculate"
+      ],
+      "reply": "2 的 10 次方等于 1024。",
+      "manual_satisfied": true,
+      "manual_note": "回复内容与意图一致（人工复核）"
+    },
+    {
+      "id": "C15",
+      "group": "calculation",
+      "text": "sin(pi/2)等于多少",
+      "expected": {
+        "tool": "calculate",
+        "result": 1,
+        "kind": "direct"
+      },
+      "recovered": false,
+      "route_kind": "chat",
+      "route_reason": "unmatched",
+      "tool_names": [],
+      "reply": "sin(π/2) 等于 1。",
+      "manual_satisfied": true,
+      "manual_note": "回复内容与意图一致（人工复核）"
+    },
+    {
+      "id": "C16",
+      "group": "calculation",
+      "text": "9的平方是多少",
+      "expected": {
+        "tool": "calculate",
+        "result": 81,
+        "kind": "direct"
+      },
+      "recovered": false,
+      "route_kind": "chat",
+      "route_reason": "unmatched",
+      "tool_names": [],
+      "reply": "9的平方是81，也就是9乘9等于81。",
+      "manual_satisfied": true,
+      "manual_note": "回复内容与意图一致（人工复核）"
+    },
+    {
+      "id": "C23",
+      "group": "calculation",
+      "text": "50的一半是多少",
+      "expected": {
+        "tool": "calculate",
+        "result": 25,
+        "kind": "direct"
+      },
+      "recovered": false,
+      "route_kind": "chat",
+      "route_reason": "unmatched",
+      "tool_names": [],
+      "reply": "50的一半是25。",
+      "manual_satisfied": true,
+      "manual_note": "回复内容与意图一致（人工复核）"
+    },
+    {
+      "id": "C24",
+      "group": "calculation",
+      "text": "12的3倍是多少",
+      "expected": {
+        "tool": "calculate",
+        "result": 36,
+        "kind": "direct"
+      },
+      "recovered": false,
+      "route_kind": "chat",
+      "route_reason": "unmatched",
+      "tool_names": [],
+      "reply": "12的3倍是36。",
+      "manual_satisfied": true,
+      "manual_note": "回复内容与意图一致（人工复核）"
+    },
+    {
+      "id": "C28",
+      "group": "calculation",
+      "text": "一公里等于多少米",
+      "expected": {
+        "tool": "calculate",
+        "result": 1000,
+        "kind": "direct"
+      },
+      "recovered": false,
+      "route_kind": "chat",
+      "route_reason": "unmatched",
+      "tool_names": [],
+      "reply": "一公里等于1000米。",
+      "manual_satisfied": true,
+      "manual_note": "回复内容与意图一致（人工复核）"
+    },
+    {
+      "id": "C29",
+      "group": "calculation",
+      "text": "1.5小时等于多少分钟",
+      "expected": {
+        "tool": "calculate",
+        "result": 90,
+        "kind": "direct"
+      },
+      "recovered": false,
+      "route_kind": "chat",
+      "route_reason": "unmatched",
+      "tool_names": [],
+      "reply": "1.5小时等于90分钟。",
+      "manual_satisfied": true,
+      "manual_note": "回复内容与意图一致（人工复核）"
+    },
+    {
+      "id": "C30",
+      "group": "calculation",
+      "text": "10公斤等于多少斤",
+      "expected": {
+        "tool": "calculate",
+        "result": 20,
+        "kind": "direct"
+      },
+      "recovered": false,
+      "route_kind": "chat",
+      "route_reason": "unmatched",
+      "tool_names": [],
+      "reply": "10公斤等于20斤。",
+      "manual_satisfied": true,
+      "manual_note": "回复内容与意图一致（人工复核）"
+    },
+    {
+      "id": "C31",
+      "group": "calculation",
+      "text": "5英里是多少公里",
+      "expected": {
+        "tool": "calculate",
+        "result": 8.05,
+        "kind": "direct"
+      },
+      "recovered": true,
+      "route_kind": "chat",
+      "route_reason": "unmatched",
+      "tool_names": [
+        "calculate"
+      ],
+      "reply": "5英里大约是8.05公里。",
+      "manual_satisfied": true,
+      "manual_note": "回复内容与意图一致（人工复核）"
+    },
+    {
+      "id": "C32",
+      "group": "calculation",
+      "text": "1024MB等于多少GB",
+      "expected": {
+        "tool": "calculate",
+        "result": 1,
+        "kind": "direct"
+      },
+      "recovered": false,
+      "route_kind": "chat",
+      "route_reason": "unmatched",
+      "tool_names": [],
+      "reply": "1024MB等于1GB。",
+      "manual_satisfied": true,
+      "manual_note": "回复内容与意图一致（人工复核）"
+    },
+    {
+      "id": "C33",
+      "group": "calculation",
+      "text": "0.25吨等于多少千克",
+      "expected": {
+        "tool": "calculate",
+        "result": 250,
+        "kind": "direct"
+      },
+      "recovered": false,
+      "route_kind": "chat",
+      "route_reason": "unmatched",
+      "tool_names": [],
+      "reply": "0.25吨等于250千克。",
+      "manual_satisfied": true,
+      "manual_note": "回复内容与意图一致（人工复核）"
+    },
+    {
+      "id": "Q15",
+      "group": "quiz",
+      "text": "口算练习",
+      "expected": {
+        "tool": "math_quiz",
+        "args": {
+          "action": "start"
+        },
+        "kind": "direct"
+      },
+      "recovered": false,
+      "route_kind": "chat",
+      "route_reason": "unmatched",
+      "tool_names": [],
+      "reply": "好呀，我们来做口算。\n\n我先出第一题：17 加 8 等于多少？",
+      "manual_satisfied": false,
+      "manual_note": "口算练习：模型只口头出题，未建立 math_quiz 状态"
+    },
+    {
+      "id": "Q17",
+      "group": "quiz",
+      "text": "开始口算，四则运算",
+      "expected": {
+        "tool": "math_quiz",
+        "args": {
+          "action": "start",
+          "topic": "mixed"
+        },
+        "kind": "direct"
+      },
+      "recovered": false,
+      "route_kind": "chat",
+      "route_reason": "unmatched",
+      "tool_names": [],
+      "reply": "好的，口算开始。第一题：17 加 26 等于多少？",
+      "manual_satisfied": false,
+      "manual_note": "四则运算：模型只口头出题，未建立 math_quiz 状态"
+    },
+    {
+      "id": "C22",
+      "group": "culture",
+      "text": "来一首李白的诗",
+      "expected": {
+        "tool": "get_culture_content",
+        "args": {
+          "kind": "poem",
+          "author": "李白"
+        },
+        "kind": "direct"
+      },
+      "recovered": false,
+      "route_kind": "chat",
+      "route_reason": "unmatched",
+      "tool_names": [],
+      "reply": "床前明月光，疑是地上霜。举头望明月，低头思故乡。这是李白的《静夜思》，四句，写的是夜里看见月光，想起家乡。",
+      "manual_satisfied": true,
+      "manual_note": "回复内容与意图一致（人工复核）"
+    },
+    {
+      "id": "C23",
+      "group": "culture",
+      "text": "守株待兔是什么意思",
+      "expected": {
+        "tool": "get_culture_content",
+        "args": {
+          "kind": "idiom",
+          "title": "守株待兔"
+        },
+        "kind": "direct"
+      },
+      "recovered": false,
+      "route_kind": "chat",
+      "route_reason": "unmatched",
+      "tool_names": [],
+      "reply": "“守株待兔”是说，有人偶然在树桩旁捡到一只撞死的兔子，就天天守在那儿等，结果再也没等到。\n\n它比喻不肯努力，只想靠碰运气得到好处。",
+      "manual_satisfied": true,
+      "manual_note": "回复内容与意图一致（人工复核）"
+    },
+    {
+      "id": "C24",
+      "group": "culture",
+      "text": "明的拼音是什么",
+      "expected": {
+        "tool": "get_culture_content",
+        "args": {
+          "kind": "hanzi",
+          "title": "明"
+        },
+        "kind": "direct"
+      },
+      "recovered": false,
+      "route_kind": "chat",
+      "route_reason": "unmatched",
+      "tool_names": [],
+      "reply": "“明”的拼音是 míng，第二声。",
+      "manual_satisfied": true,
+      "manual_note": "回复内容与意图一致（人工复核）"
+    },
+    {
+      "id": "C25",
+      "group": "culture",
+      "text": "再给我讲一个成语故事",
+      "expected": {
+        "tool": "get_culture_content",
+        "args": {
+          "kind": "idiom"
+        },
+        "kind": "direct"
+      },
+      "recovered": false,
+      "route_kind": "chat",
+      "route_reason": "unmatched",
+      "tool_names": [],
+      "reply": "好呀，讲个“守株待兔”。从前有个农夫在田里干活，一只兔子跑得太快，撞在树桩上死了。他白捡了一只兔子，从此不再种地，天天坐在树桩旁等兔子再来。结果兔子没等到，田也荒了。这个成语是说，不能把偶然的好运当成天天都有的事，还是得踏实做事。",
+      "manual_satisfied": true,
+      "manual_note": "回复内容与意图一致（人工复核）"
+    },
+    {
+      "id": "A19",
+      "group": "activities",
+      "text": "来一道恐龙题",
+      "expected": {
+        "tool": "knowledge_quiz",
+        "args": {
+          "action": "start",
+          "topic": "dinosaur"
+        },
+        "kind": "direct"
+      },
+      "recovered": false,
+      "route_kind": "clarify",
+      "route_reason": "quiz_count_out_of_range",
+      "tool_names": [],
+      "reply": "每局口算练习可以先做三到十道题，不能悄悄改掉你说的题数。你想出几道呢？",
+      "manual_satisfied": false,
+      "manual_note": "恐龙题被误判为口算题数不足，未进入知识闯关"
+    },
+    {
+      "id": "A20",
+      "group": "activities",
+      "text": "来一道天文题",
+      "expected": {
+        "tool": "knowledge_quiz",
+        "args": {
+          "action": "start",
+          "topic": "astronomy"
+        },
+        "kind": "direct"
+      },
+      "recovered": false,
+      "route_kind": "clarify",
+      "route_reason": "quiz_count_out_of_range",
+      "tool_names": [],
+      "reply": "每局口算练习可以先做三到十道题，不能悄悄改掉你说的题数。你想出几道呢？",
+      "manual_satisfied": false,
+      "manual_note": "天文题被误判为口算题数不足，未进入知识闯关"
+    },
+    {
+      "id": "C24",
+      "group": "control",
+      "text": "调低亮度",
+      "expected": {
+        "decision": "execute",
+        "action": "adjust_brightness",
+        "params": {
+          "delta": -10
+        },
+        "kind": "control"
+      },
+      "recovered": false,
+      "route_kind": "chat",
+      "route_reason": "unmatched",
+      "tool_names": [],
+      "reply": "亮度我这边调不了哦。你可以在设备的设置或控制中心里找“亮度”来调低。",
+      "manual_satisfied": false,
+      "manual_note": "调低亮度：未触发设备控制，只回复无法调"
+    },
+    {
+      "id": "C25",
+      "group": "control",
+      "text": "静音一下吧",
+      "expected": {
+        "decision": "execute",
+        "action": "set_mute",
+        "params": {
+          "enabled": true
+        },
+        "kind": "control"
+      },
+      "recovered": false,
+      "route_kind": "chat",
+      "route_reason": "unmatched",
+      "tool_names": [],
+      "reply": "好，我先安静下来。",
+      "manual_satisfied": false,
+      "manual_note": "静音一下吧：未触发设备控制，只回复安静下来"
+    },
+    {
+      "id": "C22",
+      "group": "chat",
+      "text": "下雨天可以做什么",
+      "expected": {
+        "kind": "chat"
+      },
+      "recovered": false,
+      "route_kind": "direct",
+      "route_reason": "weather",
+      "tool_names": [
+        "get_weather"
+      ],
+      "reply": "下雨天可以窝在家里做点好玩的事。比如：搭个纸房子或折纸、给朋友写张卡片、玩成语接龙、听故事、做手工，或者趴在窗边看雨滴比赛谁先滑到底。要是想动一动，也可以在家跳跳绳、玩“木头人”。对了，西安今天多云没下雨，不过提前备几个下雨天的玩法也不错。你想安静一点的，还是想玩热闹的？",
+      "manual_satisfied": true,
+      "manual_note": "回复内容与意图一致（人工复核）"
+    }
+  ],
+  "manual_review": {
+    "method": "人工逐条复核 35 条回复；自动 recovered 只按工具/数字粗判，偏低。",
+    "total": 35,
+    "satisfied": 29,
+    "unsatisfied": 6,
+    "unsatisfied_notes": {
+      "25": "口算练习：模型只口头出题，未建立 math_quiz 状态",
+      "26": "四则运算：模型只口头出题，未建立 math_quiz 状态",
+      "31": "恐龙题被误判为口算题数不足，未进入知识闯关",
+      "32": "天文题被误判为口算题数不足，未进入知识闯关",
+      "33": "调低亮度：未触发设备控制，只回复无法调",
+      "34": "静音一下吧：未触发设备控制，只回复安静下来"
+    },
+    "effective_route_accuracy_including_fallback": 0.9721
+  }
+}

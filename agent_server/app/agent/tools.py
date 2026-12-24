@@ -25,6 +25,16 @@ from ..knowledge import calc, cn_holidays, culture, solar_terms
 from ..knowledge.city_tz import resolve_city_timezone
 from ..knowledge.lunar import LunarError, lunar_info
 from ..knowledge.math_quiz import MathQuiz
+from .activities import (
+    ACTIVITY_TOOLS,
+    ActivityError,
+    EnglishPractice,
+    IdiomGame,
+    KnowledgeQuiz,
+    PoetryRecitation,
+    RiddleGame,
+    StoryAdventure,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -34,11 +44,183 @@ _WEEKDAYS = ("星期一", "星期二", "星期三", "星期四", "星期五", "�
 TOOL_HINT = (
     "你可以调用工具获取实时信息：当前日期时间、农历、天气、空气质量、生活指数、"
     "天气预警、数学计算和单位换算、二十四节气、法定节假日、古诗词、成语故事、"
-    "睡前故事、数学口算游戏以及联网搜索。"
+    "睡前故事、数学口算游戏、背诗接句、成语接龙与猜成语、猜谜、百科闯关、英语练习、互动冒险故事以及联网搜索。"
     "用户问今天几号、现在几点、农历、天气、空气、穿衣、预警、算术、换算、节气、"
     "放假、古诗、成语、故事、做题、新闻或最新信息时，先调用相应工具，不要凭记忆编造。"
     "工具结果只用于回答，不要朗读网址、工具名或 Markdown 列表。"
 )
+
+# Compact server-maintained metadata used by candidate filtering, the admin
+# catalog and preview explanations.  It is not sent to the model on every turn.
+TOOL_METADATA: dict[str, dict[str, Any]] = {
+    "get_current_datetime": {
+        "domain": "time",
+        "read_only": True,
+        "date_range": "current",
+        "required_services": (),
+        "activities": (),
+    },
+    "get_lunar_date": {
+        "domain": "calendar",
+        "read_only": True,
+        "date_range": "specified_date",
+        "required_services": (),
+        "activities": (),
+    },
+    "calculate": {
+        "domain": "math",
+        "read_only": True,
+        "date_range": "any",
+        "required_services": (),
+        "activities": (),
+    },
+    "get_solar_term": {
+        "domain": "calendar",
+        "read_only": True,
+        "date_range": "1900..2100",
+        "required_services": (),
+        "activities": (),
+    },
+    "get_holiday": {
+        "domain": "calendar",
+        "read_only": True,
+        "date_range": "built_in_holiday_years",
+        "required_services": (),
+        "activities": (),
+    },
+    "get_culture_content": {
+        "domain": "culture",
+        "read_only": True,
+        "date_range": "static",
+        "required_services": (),
+        "activities": (),
+    },
+    "math_quiz": {
+        "domain": "learning",
+        "read_only": False,
+        "date_range": "any",
+        "required_services": (),
+        "activities": ("math_quiz",),
+        "actions": (
+            "start",
+            "answer",
+            "hint",
+            "next",
+            "pause",
+            "resume",
+            "replay",
+            "stop",
+            "status",
+            "set_policy",
+            "reveal_answer",
+            "add_count",
+            "review_wrong",
+        ),
+    },
+    "poetry_recite": {
+        "domain": "learning",
+        "read_only": False,
+        "date_range": "static",
+        "required_services": (),
+        "activities": ("poetry",),
+        "actions": (
+            "start", "select", "answer", "hint", "reveal", "replay",
+            "pause", "resume", "stop", "status",
+        ),
+    },
+    "idiom_game": {
+        "domain": "learning",
+        "read_only": False,
+        "date_range": "static",
+        "required_services": (),
+        "activities": ("idiom_chain", "idiom_guess"),
+        "actions": (
+            "start", "answer", "hint", "change_seed", "skip",
+            "reveal", "pause", "resume", "stop", "status", "replay",
+        ),
+    },
+    "english_roleplay": {
+        "domain": "language",
+        "read_only": False,
+        "date_range": "static",
+        "required_services": (),
+        "activities": ("english",),
+        "actions": (
+            "start", "answer", "explain", "resume_english", "set_feedback",
+            "hint", "replay", "next", "pause", "resume", "stop", "reveal",
+            "status",
+        ),
+    },
+    "story_adventure": {
+        "domain": "story",
+        "read_only": False,
+        "date_range": "static",
+        "required_services": (),
+        "activities": ("story",),
+        "actions": (
+            "start", "answer", "continue", "replay", "rewind",
+            "pause", "resume", "stop", "status",
+        ),
+    },
+    "riddle_game": {
+        "domain": "entertainment",
+        "read_only": False,
+        "date_range": "static",
+        "required_services": (),
+        "activities": ("riddle",),
+        "actions": (
+            "start", "answer", "hint", "reveal", "pause", "resume",
+            "stop", "status",
+        ),
+    },
+    "knowledge_quiz": {
+        "domain": "learning",
+        "read_only": False,
+        "date_range": "static",
+        "required_services": (),
+        "activities": ("knowledge",),
+        "actions": (
+            "start", "answer", "hint", "reveal", "pause", "resume",
+            "stop", "status", "replay",
+        ),
+    },
+    "get_weather": {
+        "domain": "weather",
+        "read_only": True,
+        "date_range": "today..today+2",
+        "required_services": ("weather",),
+        "activities": (),
+        "target_date_field": "forecast[].date",
+    },
+    "get_air_quality": {
+        "domain": "weather",
+        "read_only": True,
+        "date_range": "current_only",
+        "required_services": ("qweather",),
+        "activities": (),
+    },
+    "get_life_index": {
+        "domain": "weather",
+        "read_only": True,
+        "date_range": "today_only",
+        "required_services": ("qweather",),
+        "activities": (),
+    },
+    "get_weather_warning": {
+        "domain": "weather",
+        "read_only": True,
+        "date_range": "current_only",
+        "required_services": ("qweather",),
+        "activities": (),
+    },
+    "web_search": {
+        "domain": "search",
+        "read_only": True,
+        "date_range": "current",
+        "required_services": ("web_search",),
+        "activities": (),
+    },
+}
 
 # 所有工具处理函数统一签名：参数字典 + 连接上下文，返回可 JSON 序列化的结果。
 Handler = Callable[[dict[str, Any], "ToolContext"], Awaitable[Any]]
@@ -195,7 +377,16 @@ class ToolRegistry:
 
         self._specs: list[dict] = []
         self._handlers: dict[str, Handler] = {}
+        self.content_store = None
         self._quiz = MathQuiz()
+        self._activities: dict[str, Any] = {
+            "poetry_recite": PoetryRecitation(),
+            "idiom_game": IdiomGame(),
+            "english_roleplay": EnglishPractice(),
+            "story_adventure": StoryAdventure(),
+            "riddle_game": RiddleGame(),
+            "knowledge_quiz": KnowledgeQuiz(),
+        }
         self._register_all()
 
     # ------------------------------------------------------------------
@@ -214,11 +405,16 @@ class ToolRegistry:
 
     def specs(self, settings: Settings | None = None) -> list[dict]:
         """当前启用工具的函数 schema 列表，``disabled_tools`` 中的会被过滤。"""
+        current = settings or self.settings
         disabled = self._disabled_tool_names(settings)
         return [
             spec
             for spec in self._specs
             if spec["function"]["name"] not in disabled
+            and (
+                getattr(current, "activities_enabled", True)
+                or spec["function"]["name"] not in ACTIVITY_TOOLS
+            )
         ]
 
     def catalog(self) -> list[dict]:
@@ -226,15 +422,65 @@ class ToolRegistry:
 
         中文说明：管理后台用；已禁用工具仍会列出，只是 ``enabled`` 为 False。
         """
+        current = self.settings
         disabled = self._disabled_tool_names()
-        return [
+        items: list[dict] = []
+        for spec in self._specs:
+            name = spec["function"]["name"]
+            meta = dict(TOOL_METADATA.get(name) or {})
+            items.append(
+                {
+                    "name": spec["function"]["name"],
+                    "description": spec["function"]["description"],
+                    "enabled": name not in disabled
+                    and (
+                        getattr(current, "activities_enabled", True)
+                        or name not in ACTIVITY_TOOLS
+                    ),
+                    "domain": meta.get("domain", "general"),
+                    "read_only": bool(meta.get("read_only", True)),
+                    "date_range": meta.get("date_range", "any"),
+                    "required_services": list(meta.get("required_services", ())),
+                    "activities": list(meta.get("activities", ())),
+                    **(
+                        {"actions": list(meta["actions"])}
+                        if meta.get("actions")
+                        else {}
+                    ),
+                }
+            )
+        return items
+
+    def metadata(
+        self,
+        name: str,
+        settings: Settings | None = None,
+    ) -> dict[str, Any] | None:
+        """Return catalog metadata and current availability for one registered tool."""
+        if name not in self._handlers:
+            return None
+        current = settings or self.settings
+        meta = dict(TOOL_METADATA.get(name) or {})
+        meta.update(
             {
-                "name": spec["function"]["name"],
-                "description": spec["function"]["description"],
-                "enabled": spec["function"]["name"] not in disabled,
+                "name": name,
+                "registered": True,
+                "enabled": bool(
+                    getattr(current, "tools_enabled", True)
+                    and (
+                        getattr(current, "activities_enabled", True)
+                        or name not in ACTIVITY_TOOLS
+                    )
+                    and name not in self._disabled_tool_names(current)
+                ),
+                "disabled": name in self._disabled_tool_names(current),
             }
-            for spec in self._specs
-        ]
+        )
+        meta["required_services"] = list(meta.get("required_services", ()))
+        meta["activities"] = list(meta.get("activities", ()))
+        if meta.get("actions"):
+            meta["actions"] = list(meta["actions"])
+        return meta
 
     def refresh_runtime(self) -> None:
         """Re-read settings that the registry caches at construction.
@@ -243,12 +489,21 @@ class ToolRegistry:
         """
         self._tz = _resolve_timezone(self.settings.timezone)
 
-    def system_hint(self, settings: Settings | None = None) -> str:
+    def system_hint(
+        self,
+        settings: Settings | None = None,
+        *,
+        names: Any | None = None,
+    ) -> str:
         """拼给模型的工具提示，包含今天的日期和本轮实际可用/禁用工具。"""
         current = settings or self.settings
         now = self.now(current)
-        disabled = self._disabled_tool_names(current)
+        disabled = set(self._disabled_tool_names(current))
         available = [spec["function"]["name"] for spec in self.specs(current)]
+        if names is not None:
+            allowed = {str(name) for name in names}
+            available = [name for name in available if name in allowed]
+            disabled = {name for name in disabled if name in allowed}
         hint = (
             f"{TOOL_HINT} 今天是 {now.year}年{now.month}月{now.day}日，"
             f"{_weekday_text(now.date())}。"
@@ -276,6 +531,14 @@ class ToolRegistry:
             logger.info("LLM requested disabled tool %r", name)
             return _error_json(
                 f"工具已禁用：{name}", code="disabled", retryable=False, tool=name
+            )
+        current = context.settings or self.settings
+        if name in ACTIVITY_TOOLS and not getattr(current, "activities_enabled", True):
+            return _error_json(
+                f"活动功能已关闭：{name}",
+                code="disabled",
+                retryable=False,
+                tool=name,
             )
 
         handler = self._handlers.get(name)
@@ -352,6 +615,76 @@ class ToolRegistry:
         中文说明：WebSocket 断开时清掉口算游戏等有状态工具的状态。
         """
         self._quiz.clear_session(session_key)
+        for manager in self._activities.values():
+            manager.clear_session(session_key)
+
+    def peek_activities(self, session_key: str) -> dict[str, dict]:
+        """Return read-only snapshots for each active learning/entertainment activity."""
+        snapshots: dict[str, dict] = {}
+        for manager in self._activities.values():
+            try:
+                snap = manager.peek(session_key)
+            except Exception:
+                logger.warning("failed to peek %s activity", manager.kind, exc_info=True)
+                snap = None
+            if isinstance(snap, dict):
+                snapshots[manager.kind] = snap
+        return snapshots
+
+    def peek_activity(self, name: str, session_key: str) -> dict | None:
+        """Read-only snapshot for one named activity (no version bump)."""
+        manager = self._activities.get(name)
+        if manager is None:
+            return None
+        try:
+            snapshot = manager.peek(session_key)
+        except Exception:
+            return None
+        return snapshot if isinstance(snapshot, dict) else None
+
+    def is_activity_mutation(self, name: str, args: dict) -> bool:
+        manager = self._activities.get(name)
+        return bool(manager is not None and manager.is_mutation(args))
+
+    def stage_activity(
+        self, name: str, args: dict, session_key: str
+    ) -> tuple[dict, int, Any]:
+        manager = self._activities.get(name)
+        if manager is None:
+            raise ActivityError(f"未知活动：{name}")
+        return manager.stage(args, session_key)
+
+    def commit_activity(
+        self, name: str, session_key: str, expected_version: int, next_state: Any
+    ) -> bool:
+        manager = self._activities.get(name)
+        if manager is None:
+            return False
+        return manager.commit(session_key, expected_version, next_state)
+
+    def clear_other_activities(self, session_key: str, keep: str = "") -> None:
+        """Switch foreground activity only after a successful commit."""
+        for name, manager in self._activities.items():
+            if name != keep and not (keep and (manager.peek(session_key) or {}).get("paused")):
+                manager.clear_session(session_key)
+        if keep and keep != "math_quiz":
+            quiz = self.peek_quiz(session_key)
+            if quiz and quiz.get("active") and not quiz.get("paused"):
+                self._quiz.handle({"action": "pause"}, session_key)
+
+    def restore_story_snapshot(self, session_key: str, snapshot: dict) -> dict:
+        """Restore one explicitly saved story for the authorized profile."""
+        manager = self._activities.get("story_adventure")
+        if manager is None or not hasattr(manager, "restore_snapshot"):
+            raise ActivityError("故事存档暂不可用。")
+        self.clear_other_activities(session_key, keep="story_adventure")
+        return manager.restore_snapshot(session_key, snapshot)
+
+    def export_story_snapshot(self, session_key: str) -> dict | None:
+        manager = self._activities.get("story_adventure")
+        if manager is None:
+            return None
+        return manager.export_snapshot(session_key)
 
     async def aclose(self) -> None:
         """关闭天气和搜索服务的 HTTP 客户端，释放连接。"""
@@ -497,7 +830,8 @@ class ToolRegistry:
         )
         self._register(
             "get_culture_content",
-            "获取古诗词、成语故事或睡前故事。用户想听古诗、学成语、听睡前故事时调用。"
+            "获取古诗词、成语故事、睡前故事或汉字学习卡片。用户想听古诗、学成语、听睡前故事，"
+            "或问某字的拼音、意思、组词、例句时调用。"
             "可按标题、作者（仅诗词）或主题关键词查找；都不传则随机推荐一个。"
             "给小朋友讲的时候要读原文或故事内容，不要只报标题。",
             {
@@ -505,12 +839,12 @@ class ToolRegistry:
                 "properties": {
                     "kind": {
                         "type": "string",
-                        "enum": ["poem", "idiom", "story"],
-                        "description": "poem=古诗词，idiom=成语故事，story=睡前故事",
+                        "enum": ["poem", "idiom", "story", "hanzi"],
+                        "description": "poem=古诗词，idiom=成语故事，story=睡前故事，hanzi=汉字学习卡片",
                     },
                     "title": {
                         "type": "string",
-                        "description": "标题或成语，例如 静夜思、守株待兔、小月亮找朋友",
+                        "description": "标题、成语或汉字，例如 静夜思、守株待兔、小月亮找朋友、日",
                     },
                     "author": {
                         "type": "string",
@@ -526,10 +860,170 @@ class ToolRegistry:
             self._tool_culture,
         )
         self._register(
+            "poetry_recite",
+            "古诗词背诵练习（不是直接朗读原文）。陪用户逐句背诗、接上句、提示、重背；"
+            "start 会按标题开始，若有同名作品（例如《凉州词》）会先让用户选作者/第几首；"
+            "用户说出诗句后用 action=answer 并传 text 判题。要求原文或只是询问诗句含义时用 get_culture_content。"
+            "result.speech 是直接可播报的话，不要补充未确认的诗句或编造分数。",
+            {
+                "type": "object",
+                "properties": {
+                    "action": {
+                        "type": "string",
+                        "enum": [
+                            "start", "select", "answer", "hint", "reveal",
+                            "replay", "pause", "resume", "stop", "status",
+                        ],
+                        "description": "背诵活动动作",
+                    },
+                    "title": {"type": "string", "description": "诗词标题，例如 凉州词、游子吟"},
+                    "author": {"type": "string", "description": "作者，可选，用于同名作品"},
+                    "choice": {"type": "string", "description": "选择同名的第几首或作者"},
+                    "text": {"type": "string", "description": "用户背出的诗句"},
+                },
+                "required": ["action"],
+            },
+            self._tool_poetry,
+        )
+        self._register(
+            "idiom_game",
+            "成语接龙和猜成语活动。用户说“成语接龙/猜成语”时使用；不要用 get_culture_content "
+            "读取故事来代替对局。start 的 mode=chain 表示接龙（可带 seed 开局词），mode=guess "
+            "表示猜成语；answer 传用户说出的四字成语。游戏进度、得分与服务端词库由结果维护，"
+            "按 result.speech 播报；词库不能接下去时明确说明限制且不扣分。",
+            {
+                "type": "object",
+                "properties": {
+                    "action": {
+                        "type": "string",
+                        "enum": [
+                            "start", "answer", "hint", "change_seed", "skip",
+                            "reveal", "pause", "resume", "stop", "status", "replay",
+                        ],
+                    },
+                    "mode": {"type": "string", "enum": ["chain", "guess"]},
+                    "seed": {"type": "string", "description": "开局成语，可选"},
+                    "target": {"type": "string", "description": "指定猜的成语，仅猜成语时可选"},
+                    "text": {"type": "string", "description": "用户接的成语或猜的答案"},
+                },
+                "required": ["action"],
+            },
+            self._tool_idiom,
+        )
+        self._register(
+            "english_roleplay",
+            "英语情景陪练与单词练习。用户想用英语点餐、购物、问路、自我介绍、机场或面试时用 start "
+            "（scenario）；在情景中用户说英语用 answer，用户问“这句什么意思”用 explain 并保持当前步骤，"
+            "用户说“还是说英语吧”用 resume_english；单词模式 scenario=vocab 支持 en_to_zh/zh_to_en/spelling。"
+            "不得夸大有发音评分；result.speech 是可直接播报的话。",
+            {
+                "type": "object",
+                "properties": {
+                    "action": {
+                        "type": "string",
+                        "enum": [
+                            "start", "answer", "explain", "resume_english",
+                            "set_feedback", "hint", "replay", "next", "pause",
+                            "resume", "stop", "reveal", "status",
+                        ],
+                    },
+                    "scenario": {
+                        "type": "string",
+                        "description": "restaurant/shopping/campus/directions/self_intro/airport/interview/vocab，或中文名称",
+                    },
+                    "direction": {
+                        "type": "string",
+                        "enum": ["en_to_zh", "zh_to_en", "spelling"],
+                    },
+                    "text": {"type": "string", "description": "用户说的英文回答或请求解释的句子"},
+                    "timing": {"type": "string", "enum": ["end", "immediate"]},
+                    "level": {"type": "string", "enum": ["easy", "medium", "hard"]},
+                    "count": {"type": "integer", "minimum": 1, "maximum": 10},
+                },
+                "required": ["action"],
+            },
+            self._tool_english,
+        )
+        self._register(
+            "story_adventure",
+            "互动冒险故事：用户想当队长/主角并参与选择时开始。服务端保存场景、物品背包和已确认事实；"
+            "用户动作或选择用 answer，继续用 continue；回退上一个选择用 rewind；普通天气/时间查询不走本工具。"
+            "不得把已送出的物品放回背包，也不要把天气回答写成故事事实；result.speech 可直接播报。",
+            {
+                "type": "object",
+                "properties": {
+                    "action": {
+                        "type": "string",
+                        "enum": [
+                            "start", "answer", "continue", "rewind", "replay",
+                            "pause", "resume", "stop", "status",
+                        ],
+                    },
+                    "theme": {"type": "string", "description": "故事主题，例如 太空探险"},
+                    "role": {"type": "string", "description": "用户想扮演的角色，例如 宇宙飞船队长"},
+                    "text": {"type": "string", "description": "用户的动作、选择或问题"},
+                },
+                "required": ["action"],
+            },
+            self._tool_story,
+        )
+        self._register(
+            "riddle_game",
+            "猜数字（mode=number，默认 1 到 100）或猜谜语（mode=riddle）。用户说“猜谜语/猜个谜”"
+            "或“猜数字”时开始；answer 传用户猜的答案；提示用 hint，公布答案用 reveal。"
+            "谜底和服务端所选数字只在服务端，result.speech 可直接播报。",
+            {
+                "type": "object",
+                "properties": {
+                    "action": {
+                        "type": "string",
+                        "enum": [
+                            "start", "answer", "hint", "reveal", "pause",
+                            "resume", "stop", "status", "replay",
+                        ],
+                    },
+                    "mode": {"type": "string", "enum": ["number", "riddle"]},
+                    "low": {"type": "integer", "description": "猜数字下界，默认 1"},
+                    "high": {"type": "integer", "description": "猜数字上界，默认 100"},
+                    "id": {"type": "string", "description": "指定谜语 ID，仅测试/重玩时使用"},
+                    "text": {"type": "string", "description": "用户猜的数字或谜底"},
+                },
+                "required": ["action"],
+            },
+            self._tool_riddle,
+        )
+        self._register(
+            "knowledge_quiz",
+            "本地审核百科闯关：恐龙、天文、历史、科学常识，一次一道真假判断。用户说“百科闯关/知识闯关/"
+            "来一道恐龙题”等时用 start（可传 topic 和 count）；回答“对/错”用 answer；"
+            "提示用 hint，公布答案用 reveal。答案与解释只在服务端判分后返回，不能提前说出。",
+            {
+                "type": "object",
+                "properties": {
+                    "action": {
+                        "type": "string",
+                        "enum": [
+                            "start", "answer", "hint", "reveal", "pause",
+                            "resume", "stop", "status", "replay",
+                        ],
+                    },
+                    "topic": {
+                        "type": "string",
+                        "description": "dinosaur/astronomy/history/general/mixed，或中文主题名",
+                    },
+                    "count": {"type": "integer", "minimum": 1, "maximum": 10},
+                    "text": {"type": "string", "description": "用户的“对”或“错”判断"},
+                },
+                "required": ["action"],
+            },
+            self._tool_knowledge,
+        )
+        self._register(
             "math_quiz",
             "和小朋友玩数学口算游戏。用户想做数学题、答题、换一题或结束游戏时调用。"
             "action=start 开始一局（默认 5 题）；action=answer 提交孩子说的答案；"
-            "action=next 换一题；action=stop 结束并总结；action=status 查看当前题目和进度。"
+            "action=next 换一题；action=stop 结束并总结；action=status 查看当前题目和进度；"
+            "action=hint 给一条提示；action=pause 暂停；action=resume 继续；action=replay 重播当前题。"
             "每次只调用一个 action。出题后把 question 读给孩子听，不要说出答案；"
             "孩子回答后必须调用 action=answer 判题，不要自己判断对错。"
             "答对后如果返回 next_question，就继续读下一题；答错一次会返回 hint，"
@@ -539,7 +1033,11 @@ class ToolRegistry:
                 "properties": {
                     "action": {
                         "type": "string",
-                        "enum": ["start", "answer", "hint", "next", "stop", "status"],
+                        "enum": [
+                            "start", "answer", "hint", "next", "pause", "resume",
+                            "replay", "stop", "status", "set_policy",
+                            "reveal_answer", "add_count", "review_wrong",
+                        ],
                         "description": "要执行的动作",
                     },
                     "answer": {
@@ -561,6 +1059,43 @@ class ToolRegistry:
                         "description": "每局题数，3 到 10，默认 5",
                         "minimum": 3,
                         "maximum": 10,
+                    },
+                    "max_result": {
+                        "type": "integer",
+                        "description": "结果上限，例如 20、100、1000；可选",
+                        "minimum": 2,
+                        "maximum": 10000,
+                    },
+                    "carry_policy": {
+                        "type": "string",
+                        "enum": ["any", "require", "forbid"],
+                        "description": "加法是否进位：any/require/forbid",
+                    },
+                    "borrow_policy": {
+                        "type": "string",
+                        "enum": ["any", "require", "forbid"],
+                        "description": "减法是否退位：any/require/forbid",
+                    },
+                    "reveal_policy": {
+                        "type": "string",
+                        "enum": ["after_second_wrong", "on_request"],
+                        "description": "答案揭示策略；on_request 表示只在用户明确要求时公布",
+                    },
+                    "fixed_factor": {
+                        "type": "integer",
+                        "minimum": 2,
+                        "maximum": 9,
+                        "description": "固定因数，用于乘法口诀专项练习",
+                    },
+                    "style": {
+                        "type": "string",
+                        "enum": ["expression", "word"],
+                        "description": "expression=直接算式，word=应用题",
+                    },
+                    "operations": {
+                        "type": "array",
+                        "items": {"type": "string", "enum": ["add", "sub", "mul", "div"]},
+                        "description": "仅在 topic=mixed 时生效，限定允许出现的运算集合（如四则运算）",
                     },
                 },
                 "required": ["action"],
@@ -681,7 +1216,7 @@ class ToolRegistry:
         timezone_name, matched_city = resolve_city_timezone(
             city, timezone, current.timezone
         )
-        now = dt.datetime.now(_strict_timezone(timezone_name))
+        now = self.now(current).astimezone(_strict_timezone(timezone_name))
         result = {
             "date": now.date().isoformat(),
             "time": now.strftime("%H:%M:%S"),
@@ -794,6 +1329,30 @@ class ToolRegistry:
     async def _tool_math_quiz(self, args: dict[str, Any], context: ToolContext) -> dict:
         """把参数原样交给 MathQuiz，并用 session_key 隔离不同设备/会话的进度。"""
         return self._quiz.handle(args, context.session_key)
+
+    async def _tool_poetry(self, args: dict[str, Any], context: ToolContext) -> dict:
+        """诗词背诵活动：按会话隔离同名作品、逐句进度与暂停状态。"""
+        return self._activities["poetry_recite"].handle(args, context.session_key)
+
+    async def _tool_idiom(self, args: dict[str, Any], context: ToolContext) -> dict:
+        """成语接龙/猜成语：使用审核词库，不把内部答案交给模型。"""
+        return self._activities["idiom_game"].handle(args, context.session_key)
+
+    async def _tool_english(self, args: dict[str, Any], context: ToolContext) -> dict:
+        """英语情景与单词活动：只返回公开步骤和可播报提示。"""
+        return self._activities["english_roleplay"].handle(args, context.session_key)
+
+    async def _tool_story(self, args: dict[str, Any], context: ToolContext) -> dict:
+        """互动故事：维护场景、背包和事实，不继承无关天气对话。"""
+        return self._activities["story_adventure"].handle(args, context.session_key)
+
+    async def _tool_riddle(self, args: dict[str, Any], context: ToolContext) -> dict:
+        """猜数字/猜谜：验证范围与别名，答案只保留在服务端。"""
+        return self._activities["riddle_game"].handle(args, context.session_key)
+
+    async def _tool_knowledge(self, args: dict[str, Any], context: ToolContext) -> dict:
+        """百科真假闯关：只返回公开题面，答案与解释在判分后公开。"""
+        return self._activities["knowledge_quiz"].handle(args, context.session_key)
 
     async def _tool_weather(self, args: dict[str, Any], context: ToolContext) -> dict:
         """days 非法或缺失时静默回落到 2 天，避免一次坏参数让整轮回答失败。"""

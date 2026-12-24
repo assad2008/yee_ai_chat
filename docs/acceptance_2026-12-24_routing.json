@@ -1,0 +1,6632 @@
+{
+  "metric": "11.2 明确意图路由正确率",
+  "measured_at": "2026-12-24T16:10:28+08:00",
+  "scope": "strategies: rule-layer decide_route + detect_device_intent; real registry from current Settings; fixed now=2026-12-24 16:00 +08:00",
+  "model_config": {
+    "llm_provider": "deepseek",
+    "llm_model": "deepseek-flash",
+    "available_tools": [
+      "calculate",
+      "english_roleplay",
+      "get_air_quality",
+      "get_culture_content",
+      "get_current_datetime",
+      "get_holiday",
+      "get_life_index",
+      "get_lunar_date",
+      "get_solar_term",
+      "get_weather",
+      "get_weather_warning",
+      "idiom_game",
+      "knowledge_quiz",
+      "math_quiz",
+      "poetry_recite",
+      "riddle_game",
+      "story_adventure",
+      "web_search"
+    ]
+  },
+  "total": 215,
+  "correct": 180,
+  "accuracy": 0.8372,
+  "target": 0.95,
+  "target_met": false,
+  "by_group": {
+    "weather": {
+      "total": 37,
+      "correct": 33,
+      "accuracy": 0.8919
+    },
+    "time": {
+      "total": 24,
+      "correct": 20,
+      "accuracy": 0.8333
+    },
+    "calculation": {
+      "total": 33,
+      "correct": 17,
+      "accuracy": 0.5152
+    },
+    "quiz": {
+      "total": 20,
+      "correct": 18,
+      "accuracy": 0.9
+    },
+    "culture": {
+      "total": 27,
+      "correct": 23,
+      "accuracy": 0.8519
+    },
+    "activities": {
+      "total": 24,
+      "correct": 22,
+      "accuracy": 0.9167
+    },
+    "control": {
+      "total": 26,
+      "correct": 24,
+      "accuracy": 0.9231
+    },
+    "chat": {
+      "total": 24,
+      "correct": 23,
+      "accuracy": 0.9583
+    }
+  },
+  "failures": [
+    {
+      "id": "W19",
+      "group": "weather",
+      "text": "西安今天有雨吗",
+      "expected": {
+        "tool": "get_weather",
+        "args": {
+          "city": "西安",
+          "days": 1
+        },
+        "kind": "direct"
+      },
+      "actual": {
+        "kind": "chat",
+        "reason": "unmatched",
+        "tool": null,
+        "arguments": null,
+        "plan_needs": null,
+        "control_decision": "chat",
+        "control_action": "",
+        "control_params": {}
+      },
+      "correct": false,
+      "mismatch": "kind=chat/unmatched"
+    },
+    {
+      "id": "W23",
+      "group": "weather",
+      "text": "西安今天湿度多少",
+      "expected": {
+        "tool": "get_weather",
+        "args": {
+          "city": "西安",
+          "days": 1
+        },
+        "kind": "direct"
+      },
+      "actual": {
+        "kind": "chat",
+        "reason": "unmatched",
+        "tool": null,
+        "arguments": null,
+        "plan_needs": null,
+        "control_decision": "chat",
+        "control_action": "",
+        "control_params": {}
+      },
+      "correct": false,
+      "mismatch": "kind=chat/unmatched"
+    },
+    {
+      "id": "W27",
+      "group": "weather",
+      "text": "明天西安冷吗",
+      "expected": {
+        "tool": "get_weather",
+        "args": {
+          "city": "西安",
+          "days": 2
+        },
+        "kind": "direct"
+      },
+      "actual": {
+        "kind": "chat",
+        "reason": "unmatched",
+        "tool": null,
+        "arguments": null,
+        "plan_needs": null,
+        "control_decision": "chat",
+        "control_action": "",
+        "control_params": {}
+      },
+      "correct": false,
+      "mismatch": "kind=chat/unmatched"
+    },
+    {
+      "id": "W32",
+      "group": "weather",
+      "text": "西安今天风大不大",
+      "expected": {
+        "tool": "get_weather",
+        "args": {
+          "city": "西安",
+          "days": 1
+        },
+        "kind": "direct"
+      },
+      "actual": {
+        "kind": "chat",
+        "reason": "unmatched",
+        "tool": null,
+        "arguments": null,
+        "plan_needs": null,
+        "control_decision": "chat",
+        "control_action": "",
+        "control_params": {}
+      },
+      "correct": false,
+      "mismatch": "kind=chat/unmatched"
+    },
+    {
+      "id": "T20",
+      "group": "time",
+      "text": "今天是几月几号",
+      "expected": {
+        "tool": "get_current_datetime",
+        "args": {},
+        "kind": "direct"
+      },
+      "actual": {
+        "kind": "chat",
+        "reason": "unmatched",
+        "tool": null,
+        "arguments": null,
+        "plan_needs": null,
+        "control_decision": "chat",
+        "control_action": "",
+        "control_params": {}
+      },
+      "correct": false,
+      "mismatch": "kind=chat/unmatched"
+    },
+    {
+      "id": "T21",
+      "group": "time",
+      "text": "现在北京时间几点",
+      "expected": {
+        "tool": "get_current_datetime",
+        "args": {},
+        "kind": "direct"
+      },
+      "actual": {
+        "kind": "chat",
+        "reason": "unmatched",
+        "tool": null,
+        "arguments": null,
+        "plan_needs": null,
+        "control_decision": "chat",
+        "control_action": "",
+        "control_params": {}
+      },
+      "correct": false,
+      "mismatch": "kind=chat/unmatched"
+    },
+    {
+      "id": "T22",
+      "group": "time",
+      "text": "现在巴黎几点",
+      "expected": {
+        "tool": "get_current_datetime",
+        "args": {
+          "city": "巴黎"
+        },
+        "kind": "direct"
+      },
+      "actual": {
+        "kind": "chat",
+        "reason": "unmatched",
+        "tool": null,
+        "arguments": null,
+        "plan_needs": null,
+        "control_decision": "chat",
+        "control_action": "",
+        "control_params": {}
+      },
+      "correct": false,
+      "mismatch": "kind=chat/unmatched"
+    },
+    {
+      "id": "T24",
+      "group": "time",
+      "text": "现在伦敦几点",
+      "expected": {
+        "tool": "get_current_datetime",
+        "args": {
+          "city": "伦敦"
+        },
+        "kind": "direct"
+      },
+      "actual": {
+        "kind": "chat",
+        "reason": "unmatched",
+        "tool": null,
+        "arguments": null,
+        "plan_needs": null,
+        "control_decision": "chat",
+        "control_action": "",
+        "control_params": {}
+      },
+      "correct": false,
+      "mismatch": "kind=chat/unmatched"
+    },
+    {
+      "id": "C09",
+      "group": "calculation",
+      "text": "15的30%是多少",
+      "expected": {
+        "tool": "calculate",
+        "result": 4.5,
+        "kind": "direct"
+      },
+      "actual": {
+        "kind": "direct",
+        "reason": "calculate",
+        "tool": "calculate",
+        "arguments": {
+          "expression": "(1530/100)"
+        },
+        "plan_needs": null,
+        "control_decision": "chat",
+        "control_action": "",
+        "control_params": {}
+      },
+      "correct": false,
+      "mismatch": "result=15.3 expected=4.5"
+    },
+    {
+      "id": "C10",
+      "group": "calculation",
+      "text": "10的20%是多少",
+      "expected": {
+        "tool": "calculate",
+        "result": 2,
+        "kind": "direct"
+      },
+      "actual": {
+        "kind": "direct",
+        "reason": "calculate",
+        "tool": "calculate",
+        "arguments": {
+          "expression": "(1020/100)"
+        },
+        "plan_needs": null,
+        "control_decision": "chat",
+        "control_action": "",
+        "control_params": {}
+      },
+      "correct": false,
+      "mismatch": "result=10.2 expected=2"
+    },
+    {
+      "id": "C11",
+      "group": "calculation",
+      "text": "20%的80是多少",
+      "expected": {
+        "tool": "calculate",
+        "result": 16,
+        "kind": "direct"
+      },
+      "actual": {
+        "kind": "direct",
+        "reason": "calculate",
+        "tool": "calculate",
+        "arguments": {
+          "expression": "(20/100)80"
+        },
+        "plan_needs": null,
+        "control_decision": "chat",
+        "control_action": "",
+        "control_params": {}
+      },
+      "correct": false,
+      "mismatch": "no_result={\"ok\": false, \"error\": \"表达式语法错误\", \"code\": \"invalid_args\", \"retryable\": false, \"tool\": \"calculate\"}"
+    },
+    {
+      "id": "C12",
+      "group": "calculation",
+      "text": "百分之二十的80是多少",
+      "expected": {
+        "tool": "calculate",
+        "result": 16,
+        "kind": "direct"
+      },
+      "actual": {
+        "kind": "direct",
+        "reason": "calculate",
+        "tool": "calculate",
+        "arguments": {
+          "expression": "(20/100)80"
+        },
+        "plan_needs": null,
+        "control_decision": "chat",
+        "control_action": "",
+        "control_params": {}
+      },
+      "correct": false,
+      "mismatch": "no_result={\"ok\": false, \"error\": \"表达式语法错误\", \"code\": \"invalid_args\", \"retryable\": false, \"tool\": \"calculate\"}"
+    },
+    {
+      "id": "C13",
+      "group": "calculation",
+      "text": "16的平方根是多少",
+      "expected": {
+        "tool": "calculate",
+        "result": 4,
+        "kind": "direct"
+      },
+      "actual": {
+        "kind": "chat",
+        "reason": "unmatched",
+        "tool": null,
+        "arguments": null,
+        "plan_needs": null,
+        "control_decision": "chat",
+        "control_action": "",
+        "control_params": {}
+      },
+      "correct": false,
+      "mismatch": "kind=chat/unmatched"
+    },
+    {
+      "id": "C14",
+      "group": "calculation",
+      "text": "2的10次方是多少",
+      "expected": {
+        "tool": "calculate",
+        "result": 1024,
+        "kind": "direct"
+      },
+      "actual": {
+        "kind": "chat",
+        "reason": "unmatched",
+        "tool": null,
+        "arguments": null,
+        "plan_needs": null,
+        "control_decision": "chat",
+        "control_action": "",
+        "control_params": {}
+      },
+      "correct": false,
+      "mismatch": "kind=chat/unmatched"
+    },
+    {
+      "id": "C15",
+      "group": "calculation",
+      "text": "sin(pi/2)等于多少",
+      "expected": {
+        "tool": "calculate",
+        "result": 1,
+        "kind": "direct"
+      },
+      "actual": {
+        "kind": "chat",
+        "reason": "unmatched",
+        "tool": null,
+        "arguments": null,
+        "plan_needs": null,
+        "control_decision": "chat",
+        "control_action": "",
+        "control_params": {}
+      },
+      "correct": false,
+      "mismatch": "kind=chat/unmatched"
+    },
+    {
+      "id": "C16",
+      "group": "calculation",
+      "text": "9的平方是多少",
+      "expected": {
+        "tool": "calculate",
+        "result": 81,
+        "kind": "direct"
+      },
+      "actual": {
+        "kind": "chat",
+        "reason": "unmatched",
+        "tool": null,
+        "arguments": null,
+        "plan_needs": null,
+        "control_decision": "chat",
+        "control_action": "",
+        "control_params": {}
+      },
+      "correct": false,
+      "mismatch": "kind=chat/unmatched"
+    },
+    {
+      "id": "C23",
+      "group": "calculation",
+      "text": "50的一半是多少",
+      "expected": {
+        "tool": "calculate",
+        "result": 25,
+        "kind": "direct"
+      },
+      "actual": {
+        "kind": "chat",
+        "reason": "unmatched",
+        "tool": null,
+        "arguments": null,
+        "plan_needs": null,
+        "control_decision": "chat",
+        "control_action": "",
+        "control_params": {}
+      },
+      "correct": false,
+      "mismatch": "kind=chat/unmatched"
+    },
+    {
+      "id": "C24",
+      "group": "calculation",
+      "text": "12的3倍是多少",
+      "expected": {
+        "tool": "calculate",
+        "result": 36,
+        "kind": "direct"
+      },
+      "actual": {
+        "kind": "chat",
+        "reason": "unmatched",
+        "tool": null,
+        "arguments": null,
+        "plan_needs": null,
+        "control_decision": "chat",
+        "control_action": "",
+        "control_params": {}
+      },
+      "correct": false,
+      "mismatch": "kind=chat/unmatched"
+    },
+    {
+      "id": "C28",
+      "group": "calculation",
+      "text": "一公里等于多少米",
+      "expected": {
+        "tool": "calculate",
+        "result": 1000,
+        "kind": "direct"
+      },
+      "actual": {
+        "kind": "chat",
+        "reason": "unmatched",
+        "tool": null,
+        "arguments": null,
+        "plan_needs": null,
+        "control_decision": "chat",
+        "control_action": "",
+        "control_params": {}
+      },
+      "correct": false,
+      "mismatch": "kind=chat/unmatched"
+    },
+    {
+      "id": "C29",
+      "group": "calculation",
+      "text": "1.5小时等于多少分钟",
+      "expected": {
+        "tool": "calculate",
+        "result": 90,
+        "kind": "direct"
+      },
+      "actual": {
+        "kind": "chat",
+        "reason": "unmatched",
+        "tool": null,
+        "arguments": null,
+        "plan_needs": null,
+        "control_decision": "chat",
+        "control_action": "",
+        "control_params": {}
+      },
+      "correct": false,
+      "mismatch": "kind=chat/unmatched"
+    },
+    {
+      "id": "C30",
+      "group": "calculation",
+      "text": "10公斤等于多少斤",
+      "expected": {
+        "tool": "calculate",
+        "result": 20,
+        "kind": "direct"
+      },
+      "actual": {
+        "kind": "chat",
+        "reason": "unmatched",
+        "tool": null,
+        "arguments": null,
+        "plan_needs": null,
+        "control_decision": "chat",
+        "control_action": "",
+        "control_params": {}
+      },
+      "correct": false,
+      "mismatch": "kind=chat/unmatched"
+    },
+    {
+      "id": "C31",
+      "group": "calculation",
+      "text": "5英里是多少公里",
+      "expected": {
+        "tool": "calculate",
+        "result": 8.05,
+        "kind": "direct"
+      },
+      "actual": {
+        "kind": "chat",
+        "reason": "unmatched",
+        "tool": null,
+        "arguments": null,
+        "plan_needs": null,
+        "control_decision": "chat",
+        "control_action": "",
+        "control_params": {}
+      },
+      "correct": false,
+      "mismatch": "kind=chat/unmatched"
+    },
+    {
+      "id": "C32",
+      "group": "calculation",
+      "text": "1024MB等于多少GB",
+      "expected": {
+        "tool": "calculate",
+        "result": 1,
+        "kind": "direct"
+      },
+      "actual": {
+        "kind": "chat",
+        "reason": "unmatched",
+        "tool": null,
+        "arguments": null,
+        "plan_needs": null,
+        "control_decision": "chat",
+        "control_action": "",
+        "control_params": {}
+      },
+      "correct": false,
+      "mismatch": "kind=chat/unmatched"
+    },
+    {
+      "id": "C33",
+      "group": "calculation",
+      "text": "0.25吨等于多少千克",
+      "expected": {
+        "tool": "calculate",
+        "result": 250,
+        "kind": "direct"
+      },
+      "actual": {
+        "kind": "chat",
+        "reason": "unmatched",
+        "tool": null,
+        "arguments": null,
+        "plan_needs": null,
+        "control_decision": "chat",
+        "control_action": "",
+        "control_params": {}
+      },
+      "correct": false,
+      "mismatch": "kind=chat/unmatched"
+    },
+    {
+      "id": "Q15",
+      "group": "quiz",
+      "text": "口算练习",
+      "expected": {
+        "tool": "math_quiz",
+        "args": {
+          "action": "start"
+        },
+        "kind": "direct"
+      },
+      "actual": {
+        "kind": "chat",
+        "reason": "unmatched",
+        "tool": null,
+        "arguments": null,
+        "plan_needs": null,
+        "control_decision": "chat",
+        "control_action": "",
+        "control_params": {}
+      },
+      "correct": false,
+      "mismatch": "kind=chat/unmatched"
+    },
+    {
+      "id": "Q17",
+      "group": "quiz",
+      "text": "开始口算，四则运算",
+      "expected": {
+        "tool": "math_quiz",
+        "args": {
+          "action": "start",
+          "topic": "mixed"
+        },
+        "kind": "direct"
+      },
+      "actual": {
+        "kind": "chat",
+        "reason": "unmatched",
+        "tool": null,
+        "arguments": null,
+        "plan_needs": null,
+        "control_decision": "chat",
+        "control_action": "",
+        "control_params": {}
+      },
+      "correct": false,
+      "mismatch": "kind=chat/unmatched"
+    },
+    {
+      "id": "C22",
+      "group": "culture",
+      "text": "来一首李白的诗",
+      "expected": {
+        "tool": "get_culture_content",
+        "args": {
+          "kind": "poem",
+          "author": "李白"
+        },
+        "kind": "direct"
+      },
+      "actual": {
+        "kind": "chat",
+        "reason": "unmatched",
+        "tool": null,
+        "arguments": null,
+        "plan_needs": null,
+        "control_decision": "chat",
+        "control_action": "",
+        "control_params": {}
+      },
+      "correct": false,
+      "mismatch": "kind=chat/unmatched"
+    },
+    {
+      "id": "C23",
+      "group": "culture",
+      "text": "守株待兔是什么意思",
+      "expected": {
+        "tool": "get_culture_content",
+        "args": {
+          "kind": "idiom",
+          "title": "守株待兔"
+        },
+        "kind": "direct"
+      },
+      "actual": {
+        "kind": "chat",
+        "reason": "unmatched",
+        "tool": null,
+        "arguments": null,
+        "plan_needs": null,
+        "control_decision": "chat",
+        "control_action": "",
+        "control_params": {}
+      },
+      "correct": false,
+      "mismatch": "kind=chat/unmatched"
+    },
+    {
+      "id": "C24",
+      "group": "culture",
+      "text": "明的拼音是什么",
+      "expected": {
+        "tool": "get_culture_content",
+        "args": {
+          "kind": "hanzi",
+          "title": "明"
+        },
+        "kind": "direct"
+      },
+      "actual": {
+        "kind": "chat",
+        "reason": "unmatched",
+        "tool": null,
+        "arguments": null,
+        "plan_needs": null,
+        "control_decision": "chat",
+        "control_action": "",
+        "control_params": {}
+      },
+      "correct": false,
+      "mismatch": "kind=chat/unmatched"
+    },
+    {
+      "id": "C25",
+      "group": "culture",
+      "text": "再给我讲一个成语故事",
+      "expected": {
+        "tool": "get_culture_content",
+        "args": {
+          "kind": "idiom"
+        },
+        "kind": "direct"
+      },
+      "actual": {
+        "kind": "chat",
+        "reason": "unmatched",
+        "tool": null,
+        "arguments": null,
+        "plan_needs": null,
+        "control_decision": "chat",
+        "control_action": "",
+        "control_params": {}
+      },
+      "correct": false,
+      "mismatch": "kind=chat/unmatched"
+    },
+    {
+      "id": "A19",
+      "group": "activities",
+      "text": "来一道恐龙题",
+      "expected": {
+        "tool": "knowledge_quiz",
+        "args": {
+          "action": "start",
+          "topic": "dinosaur"
+        },
+        "kind": "direct"
+      },
+      "actual": {
+        "kind": "clarify",
+        "reason": "quiz_count_out_of_range",
+        "tool": null,
+        "arguments": null,
+        "plan_needs": null,
+        "control_decision": "chat",
+        "control_action": "",
+        "control_params": {}
+      },
+      "correct": false,
+      "mismatch": "kind=clarify/quiz_count_out_of_range"
+    },
+    {
+      "id": "A20",
+      "group": "activities",
+      "text": "来一道天文题",
+      "expected": {
+        "tool": "knowledge_quiz",
+        "args": {
+          "action": "start",
+          "topic": "astronomy"
+        },
+        "kind": "direct"
+      },
+      "actual": {
+        "kind": "clarify",
+        "reason": "quiz_count_out_of_range",
+        "tool": null,
+        "arguments": null,
+        "plan_needs": null,
+        "control_decision": "chat",
+        "control_action": "",
+        "control_params": {}
+      },
+      "correct": false,
+      "mismatch": "kind=clarify/quiz_count_out_of_range"
+    },
+    {
+      "id": "C24",
+      "group": "control",
+      "text": "调低亮度",
+      "expected": {
+        "decision": "execute",
+        "action": "adjust_brightness",
+        "params": {
+          "delta": -10
+        },
+        "kind": "control"
+      },
+      "actual": {
+        "kind": "chat",
+        "reason": "unmatched",
+        "tool": null,
+        "arguments": null,
+        "plan_needs": null,
+        "control_decision": "chat",
+        "control_action": "",
+        "control_params": {}
+      },
+      "correct": false,
+      "mismatch": "control.decision=chat"
+    },
+    {
+      "id": "C25",
+      "group": "control",
+      "text": "静音一下吧",
+      "expected": {
+        "decision": "execute",
+        "action": "set_mute",
+        "params": {
+          "enabled": true
+        },
+        "kind": "control"
+      },
+      "actual": {
+        "kind": "chat",
+        "reason": "unmatched",
+        "tool": null,
+        "arguments": null,
+        "plan_needs": null,
+        "control_decision": "chat",
+        "control_action": "",
+        "control_params": {}
+      },
+      "correct": false,
+      "mismatch": "control.decision=chat"
+    },
+    {
+      "id": "C22",
+      "group": "chat",
+      "text": "下雨天可以做什么",
+      "expected": {
+        "kind": "chat"
+      },
+      "actual": {
+        "kind": "direct",
+        "reason": "weather",
+        "tool": "get_weather",
+        "arguments": {
+          "days": 1
+        },
+        "plan_needs": [
+          "rain"
+        ],
+        "control_decision": "chat",
+        "control_action": "",
+        "control_params": {}
+      },
+      "correct": false,
+      "mismatch": "kind=direct/weather"
+    }
+  ],
+  "ambiguous": {
+    "total": 14,
+    "clarified": 2,
+    "items": [
+      {
+        "id": "AMB01",
+        "text": "帮我查一下",
+        "note": "缺少查询对象",
+        "kind": "chat",
+        "reason": "unmatched",
+        "reply": "",
+        "control_decision": "chat",
+        "control_action": "",
+        "clarified": false
+      },
+      {
+        "id": "AMB02",
+        "text": "明天怎么样",
+        "note": "无上下文，不知问什么",
+        "kind": "chat",
+        "reason": "unmatched",
+        "reply": "",
+        "control_decision": "chat",
+        "control_action": "",
+        "clarified": false
+      },
+      {
+        "id": "AMB03",
+        "text": "来一道题",
+        "note": "可能是口算也可能是百科题",
+        "kind": "clarify",
+        "reason": "quiz_count_out_of_range",
+        "reply": "每局口算练习可以先做三到十道题，不能悄悄改掉你说的题数。你想出几道呢？",
+        "control_decision": "chat",
+        "control_action": "",
+        "clarified": true
+      },
+      {
+        "id": "AMB04",
+        "text": "一百二加三等于多少",
+        "note": "“一百二”在口语里有歧义",
+        "kind": "clarify",
+        "reason": "ambiguous_number",
+        "reply": "你说的“一百二”不太明确，是指整十还是中间带零的数呢？请再说完整一点。",
+        "control_decision": "chat",
+        "control_action": "",
+        "clarified": true
+      },
+      {
+        "id": "AMB05",
+        "text": "背一下",
+        "note": "缺少诗名",
+        "kind": "direct",
+        "reason": "poem_lookup",
+        "reply": "",
+        "control_decision": "chat",
+        "control_action": "",
+        "clarified": false
+      },
+      {
+        "id": "AMB06",
+        "text": "把音量调一下",
+        "note": "没说要调大还是调小",
+        "kind": "chat",
+        "reason": "unmatched",
+        "reply": "",
+        "control_decision": "chat",
+        "control_action": "",
+        "clarified": false
+      },
+      {
+        "id": "AMB07",
+        "text": "换个声音",
+        "note": "未指定音色",
+        "kind": "chat",
+        "reason": "unmatched",
+        "reply": "",
+        "control_decision": "clarify",
+        "control_action": "",
+        "clarified": false
+      },
+      {
+        "id": "AMB08",
+        "text": "这个字怎么读",
+        "note": "未指定字",
+        "kind": "chat",
+        "reason": "unmatched",
+        "reply": "",
+        "control_decision": "chat",
+        "control_action": "",
+        "clarified": false
+      },
+      {
+        "id": "AMB09",
+        "text": "再来一个",
+        "note": "无上下文，不知要什么",
+        "kind": "chat",
+        "reason": "unmatched",
+        "reply": "",
+        "control_decision": "chat",
+        "control_action": "",
+        "clarified": false
+      },
+      {
+        "id": "AMB10",
+        "text": "打开那个模式",
+        "note": "未指定模式",
+        "kind": "chat",
+        "reason": "unmatched",
+        "reply": "",
+        "control_decision": "chat",
+        "control_action": "",
+        "clarified": false
+      },
+      {
+        "id": "AMB11",
+        "text": "回到刚才那个",
+        "note": "无上下文",
+        "kind": "chat",
+        "reason": "unmatched",
+        "reply": "",
+        "control_decision": "chat",
+        "control_action": "",
+        "clarified": false
+      },
+      {
+        "id": "AMB12",
+        "text": "明天几度",
+        "note": "没有城市也没有上下文",
+        "kind": "direct",
+        "reason": "weather",
+        "reply": "",
+        "control_decision": "chat",
+        "control_action": "",
+        "clarified": false
+      },
+      {
+        "id": "AMB13",
+        "text": "开始做题",
+        "note": "没有说明做什么题",
+        "kind": "chat",
+        "reason": "unmatched",
+        "reply": "",
+        "control_decision": "chat",
+        "control_action": "",
+        "clarified": false
+      },
+      {
+        "id": "AMB14",
+        "text": "口算太简单了，来点难的",
+        "note": "“难点”的标准不明确，也不知道是否要重开",
+        "kind": "chat",
+        "reason": "unmatched",
+        "reply": "",
+        "control_decision": "chat",
+        "control_action": "",
+        "clarified": false
+      }
+    ]
+  },
+  "results": [
+    {
+      "id": "W01",
+      "group": "weather",
+      "text": "西安今天天气怎么样",
+      "expected": {
+        "tool": "get_weather",
+        "args": {
+          "city": "西安",
+          "days": 1
+        },
+        "kind": "direct"
+      },
+      "actual": {
+        "kind": "direct",
+        "reason": "weather",
+        "tool": "get_weather",
+        "arguments": {
+          "days": 1,
+          "city": "西安"
+        },
+        "plan_needs": [
+          "weather"
+        ],
+        "control_decision": "chat",
+        "control_action": "",
+        "control_params": {}
+      },
+      "correct": true,
+      "mismatch": ""
+    },
+    {
+      "id": "W02",
+      "group": "weather",
+      "text": "查一下北京今天的天气",
+      "expected": {
+        "tool": "get_weather",
+        "args": {
+          "city": "北京",
+          "days": 1
+        },
+        "kind": "direct"
+      },
+      "actual": {
+        "kind": "direct",
+        "reason": "weather",
+        "tool": "get_weather",
+        "arguments": {
+          "days": 1,
+          "city": "北京"
+        },
+        "plan_needs": [
+          "weather"
+        ],
+        "control_decision": "chat",
+        "control_action": "",
+        "control_params": {}
+      },
+      "correct": true,
+      "mismatch": ""
+    },
+    {
+      "id": "W03",
+      "group": "weather",
+      "text": "明天上海会下雨吗",
+      "expected": {
+        "tool": "get_weather",
+        "args": {
+          "city": "上海",
+          "days": 2
+        },
+        "kind": "direct"
+      },
+      "actual": {
+        "kind": "direct",
+        "reason": "weather",
+        "tool": "get_weather",
+        "arguments": {
+          "days": 2,
+          "city": "上海"
+        },
+        "plan_needs": [
+          "rain"
+        ],
+        "control_decision": "chat",
+        "control_action": "",
+        "control_params": {}
+      },
+      "correct": true,
+      "mismatch": ""
+    },
+    {
+      "id": "W04",
+      "group": "weather",
+      "text": "后天成都天气怎么样",
+      "expected": {
+        "tool": "get_weather",
+        "args": {
+          "city": "成都",
+          "days": 3
+        },
+        "kind": "direct"
+      },
+      "actual": {
+        "kind": "direct",
+        "reason": "weather",
+        "tool": "get_weather",
+        "arguments": {
+          "days": 3,
+          "city": "成都"
+        },
+        "plan_needs": [
+          "weather"
+        ],
+        "control_decision": "chat",
+        "control_action": "",
+        "control_params": {}
+      },
+      "correct": true,
+      "mismatch": ""
+    },
+    {
+      "id": "W05",
+      "group": "weather",
+      "text": "西安明天穿什么衣服",
+      "expected": {
+        "tool": "get_weather",
+        "args": {
+          "city": "西安",
+          "days": 2
+        },
+        "kind": "direct"
+      },
+      "actual": {
+        "kind": "direct",
+        "reason": "weather",
+        "tool": "get_weather",
+        "arguments": {
+          "days": 2,
+          "city": "西安"
+        },
+        "plan_needs": [
+          "clothing"
+        ],
+        "control_decision": "chat",
+        "control_action": "",
+        "control_params": {}
+      },
+      "correct": true,
+      "mismatch": ""
+    },
+    {
+      "id": "W06",
+      "group": "weather",
+      "text": "今天西安空气质量怎么样",
+      "expected": {
+        "tool": "get_air_quality",
+        "args": {
+          "city": "西安"
+        },
+        "kind": "direct"
+      },
+      "actual": {
+        "kind": "direct",
+        "reason": "air_quality",
+        "tool": "get_air_quality",
+        "arguments": {
+          "city": "西安"
+        },
+        "plan_needs": [
+          "air_quality"
+        ],
+        "control_decision": "chat",
+        "control_action": "",
+        "control_params": {}
+      },
+      "correct": true,
+      "mismatch": ""
+    },
+    {
+      "id": "W07",
+      "group": "weather",
+      "text": "明天西安空气质量怎么样",
+      "expected": {
+        "needs": [
+          "air_quality"
+        ],
+        "day_offset": 1,
+        "kind": "plan"
+      },
+      "actual": {
+        "kind": "plan",
+        "reason": "query_plan",
+        "tool": null,
+        "arguments": null,
+        "plan_needs": [
+          "air_quality"
+        ],
+        "control_decision": "chat",
+        "control_action": "",
+        "control_params": {}
+      },
+      "correct": true,
+      "mismatch": ""
+    },
+    {
+      "id": "W08",
+      "group": "weather",
+      "text": "北京现在天气如何",
+      "expected": {
+        "tool": "get_weather",
+        "args": {
+          "city": "北京",
+          "days": 1
+        },
+        "kind": "direct"
+      },
+      "actual": {
+        "kind": "direct",
+        "reason": "weather",
+        "tool": "get_weather",
+        "arguments": {
+          "days": 1,
+          "city": "北京"
+        },
+        "plan_needs": [
+          "weather"
+        ],
+        "control_decision": "chat",
+        "control_action": "",
+        "control_params": {}
+      },
+      "correct": true,
+      "mismatch": ""
+    },
+    {
+      "id": "W09",
+      "group": "weather",
+      "text": "杭州明天气温多少",
+      "expected": {
+        "tool": "get_weather",
+        "args": {
+          "city": "杭州",
+          "days": 2
+        },
+        "kind": "direct"
+      },
+      "actual": {
+        "kind": "direct",
+        "reason": "weather",
+        "tool": "get_weather",
+        "arguments": {
+          "days": 2,
+          "city": "杭州"
+        },
+        "plan_needs": [
+          "weather"
+        ],
+        "control_decision": "chat",
+        "control_action": "",
+        "control_params": {}
+      },
+      "correct": true,
+      "mismatch": ""
+    },
+    {
+      "id": "W10",
+      "group": "weather",
+      "text": "西安今天适合穿什么",
+      "expected": {
+        "needs": [
+          "clothing"
+        ],
+        "day_offset": 0,
+        "kind": "plan"
+      },
+      "actual": {
+        "kind": "plan",
+        "reason": "query_plan",
+        "tool": null,
+        "arguments": null,
+        "plan_needs": [
+          "clothing"
+        ],
+        "control_decision": "chat",
+        "control_action": "",
+        "control_params": {}
+      },
+      "correct": true,
+      "mismatch": ""
+    },
+    {
+      "id": "W11",
+      "group": "weather",
+      "text": "查查广州天气",
+      "expected": {
+        "tool": "get_weather",
+        "args": {
+          "city": "广州",
+          "days": 1
+        },
+        "kind": "direct"
+      },
+      "actual": {
+        "kind": "direct",
+        "reason": "weather",
+        "tool": "get_weather",
+        "arguments": {
+          "days": 1,
+          "city": "广州"
+        },
+        "plan_needs": [
+          "weather"
+        ],
+        "control_decision": "chat",
+        "control_action": "",
+        "control_params": {}
+      },
+      "correct": true,
+      "mismatch": ""
+    },
+    {
+      "id": "W12",
+      "group": "weather",
+      "text": "上海今天冷不冷",
+      "expected": {
+        "tool": "get_weather",
+        "args": {
+          "city": "上海",
+          "days": 1
+        },
+        "kind": "direct"
+      },
+      "actual": {
+        "kind": "direct",
+        "reason": "weather",
+        "tool": "get_weather",
+        "arguments": {
+          "days": 1,
+          "city": "上海"
+        },
+        "plan_needs": [
+          "weather"
+        ],
+        "control_decision": "chat",
+        "control_action": "",
+        "control_params": {}
+      },
+      "correct": true,
+      "mismatch": ""
+    },
+    {
+      "id": "W13",
+      "group": "weather",
+      "text": "深圳今天刮不刮风",
+      "expected": {
+        "tool": "get_weather",
+        "args": {
+          "city": "深圳",
+          "days": 1
+        },
+        "kind": "direct"
+      },
+      "actual": {
+        "kind": "direct",
+        "reason": "weather",
+        "tool": "get_weather",
+        "arguments": {
+          "days": 1,
+          "city": "深圳"
+        },
+        "plan_needs": [
+          "weather"
+        ],
+        "control_decision": "chat",
+        "control_action": "",
+        "control_params": {}
+      },
+      "correct": true,
+      "mismatch": ""
+    },
+    {
+      "id": "W14",
+      "group": "weather",
+      "text": "西安明天要带伞吗",
+      "expected": {
+        "tool": "get_weather",
+        "args": {
+          "city": "西安",
+          "days": 2
+        },
+        "kind": "direct"
+      },
+      "actual": {
+        "kind": "direct",
+        "reason": "weather",
+        "tool": "get_weather",
+        "arguments": {
+          "days": 2,
+          "city": "西安"
+        },
+        "plan_needs": [
+          "rain"
+        ],
+        "control_decision": "chat",
+        "control_action": "",
+        "control_params": {}
+      },
+      "correct": true,
+      "mismatch": ""
+    },
+    {
+      "id": "W15",
+      "group": "weather",
+      "text": "今天西安天气和空气质量怎么样",
+      "expected": {
+        "needs": [
+          "weather",
+          "air_quality"
+        ],
+        "day_offset": 0,
+        "calls": [
+          "get_weather",
+          "get_air_quality"
+        ],
+        "kind": "plan"
+      },
+      "actual": {
+        "kind": "plan",
+        "reason": "query_plan",
+        "tool": null,
+        "arguments": null,
+        "plan_needs": [
+          "weather",
+          "air_quality"
+        ],
+        "control_decision": "chat",
+        "control_action": "",
+        "control_params": {}
+      },
+      "correct": true,
+      "mismatch": ""
+    },
+    {
+      "id": "W16",
+      "group": "weather",
+      "text": "西安今天气温多少度",
+      "expected": {
+        "tool": "get_weather",
+        "args": {
+          "city": "西安",
+          "days": 1
+        },
+        "kind": "direct"
+      },
+      "actual": {
+        "kind": "direct",
+        "reason": "weather",
+        "tool": "get_weather",
+        "arguments": {
+          "days": 1,
+          "city": "西安"
+        },
+        "plan_needs": [
+          "weather"
+        ],
+        "control_decision": "chat",
+        "control_action": "",
+        "control_params": {}
+      },
+      "correct": true,
+      "mismatch": ""
+    },
+    {
+      "id": "W17",
+      "group": "weather",
+      "text": "请问后天西安冷不冷",
+      "expected": {
+        "tool": "get_weather",
+        "args": {
+          "city": "西安",
+          "days": 3
+        },
+        "kind": "direct"
+      },
+      "actual": {
+        "kind": "direct",
+        "reason": "weather",
+        "tool": "get_weather",
+        "arguments": {
+          "days": 3,
+          "city": "西安"
+        },
+        "plan_needs": [
+          "weather"
+        ],
+        "control_decision": "chat",
+        "control_action": "",
+        "control_params": {}
+      },
+      "correct": true,
+      "mismatch": ""
+    },
+    {
+      "id": "W18",
+      "group": "weather",
+      "text": "明天北京风力几级",
+      "expected": {
+        "tool": "get_weather",
+        "args": {
+          "city": "北京",
+          "days": 2
+        },
+        "kind": "direct"
+      },
+      "actual": {
+        "kind": "direct",
+        "reason": "weather",
+        "tool": "get_weather",
+        "arguments": {
+          "days": 2,
+          "city": "北京"
+        },
+        "plan_needs": [
+          "weather"
+        ],
+        "control_decision": "chat",
+        "control_action": "",
+        "control_params": {}
+      },
+      "correct": true,
+      "mismatch": ""
+    },
+    {
+      "id": "W19",
+      "group": "weather",
+      "text": "西安今天有雨吗",
+      "expected": {
+        "tool": "get_weather",
+        "args": {
+          "city": "西安",
+          "days": 1
+        },
+        "kind": "direct"
+      },
+      "actual": {
+        "kind": "chat",
+        "reason": "unmatched",
+        "tool": null,
+        "arguments": null,
+        "plan_needs": null,
+        "control_decision": "chat",
+        "control_action": "",
+        "control_params": {}
+      },
+      "correct": false,
+      "mismatch": "kind=chat/unmatched"
+    },
+    {
+      "id": "W20",
+      "group": "weather",
+      "text": "西安今天热不热",
+      "expected": {
+        "tool": "get_weather",
+        "args": {
+          "city": "西安",
+          "days": 1
+        },
+        "kind": "direct"
+      },
+      "actual": {
+        "kind": "direct",
+        "reason": "weather",
+        "tool": "get_weather",
+        "arguments": {
+          "days": 1,
+          "city": "西安"
+        },
+        "plan_needs": [
+          "weather"
+        ],
+        "control_decision": "chat",
+        "control_action": "",
+        "control_params": {}
+      },
+      "correct": true,
+      "mismatch": ""
+    },
+    {
+      "id": "W21",
+      "group": "weather",
+      "text": "帮助我看看上海后天的天气",
+      "expected": {
+        "tool": "get_weather",
+        "args": {
+          "city": "上海",
+          "days": 3
+        },
+        "kind": "direct"
+      },
+      "actual": {
+        "kind": "direct",
+        "reason": "weather",
+        "tool": "get_weather",
+        "arguments": {
+          "days": 3,
+          "city": "上海"
+        },
+        "plan_needs": [
+          "weather"
+        ],
+        "control_decision": "chat",
+        "control_action": "",
+        "control_params": {}
+      },
+      "correct": true,
+      "mismatch": ""
+    },
+    {
+      "id": "W22",
+      "group": "weather",
+      "text": "西安今天要不要带伞",
+      "expected": {
+        "tool": "get_weather",
+        "args": {
+          "city": "西安",
+          "days": 1
+        },
+        "kind": "direct"
+      },
+      "actual": {
+        "kind": "direct",
+        "reason": "weather",
+        "tool": "get_weather",
+        "arguments": {
+          "days": 1,
+          "city": "西安"
+        },
+        "plan_needs": [
+          "rain"
+        ],
+        "control_decision": "chat",
+        "control_action": "",
+        "control_params": {}
+      },
+      "correct": true,
+      "mismatch": ""
+    },
+    {
+      "id": "W23",
+      "group": "weather",
+      "text": "西安今天湿度多少",
+      "expected": {
+        "tool": "get_weather",
+        "args": {
+          "city": "西安",
+          "days": 1
+        },
+        "kind": "direct"
+      },
+      "actual": {
+        "kind": "chat",
+        "reason": "unmatched",
+        "tool": null,
+        "arguments": null,
+        "plan_needs": null,
+        "control_decision": "chat",
+        "control_action": "",
+        "control_params": {}
+      },
+      "correct": false,
+      "mismatch": "kind=chat/unmatched"
+    },
+    {
+      "id": "W24",
+      "group": "weather",
+      "text": "西安今天穿衣指数怎么样",
+      "expected": {
+        "needs": [
+          "clothing"
+        ],
+        "day_offset": 0,
+        "calls": [
+          "get_weather",
+          "get_life_index"
+        ],
+        "kind": "plan"
+      },
+      "actual": {
+        "kind": "plan",
+        "reason": "query_plan",
+        "tool": null,
+        "arguments": null,
+        "plan_needs": [
+          "clothing"
+        ],
+        "control_decision": "chat",
+        "control_action": "",
+        "control_params": {}
+      },
+      "correct": true,
+      "mismatch": ""
+    },
+    {
+      "id": "W25",
+      "group": "weather",
+      "text": "后天西安下雨吗",
+      "expected": {
+        "tool": "get_weather",
+        "args": {
+          "city": "西安",
+          "days": 3
+        },
+        "kind": "direct"
+      },
+      "actual": {
+        "kind": "direct",
+        "reason": "weather",
+        "tool": "get_weather",
+        "arguments": {
+          "days": 3,
+          "city": "西安"
+        },
+        "plan_needs": [
+          "rain"
+        ],
+        "control_decision": "chat",
+        "control_action": "",
+        "control_params": {}
+      },
+      "correct": true,
+      "mismatch": ""
+    },
+    {
+      "id": "W26",
+      "group": "weather",
+      "text": "明天西安天气怎么样",
+      "expected": {
+        "tool": "get_weather",
+        "args": {
+          "city": "西安",
+          "days": 2
+        },
+        "kind": "direct"
+      },
+      "actual": {
+        "kind": "direct",
+        "reason": "weather",
+        "tool": "get_weather",
+        "arguments": {
+          "days": 2,
+          "city": "西安"
+        },
+        "plan_needs": [
+          "weather"
+        ],
+        "control_decision": "chat",
+        "control_action": "",
+        "control_params": {}
+      },
+      "correct": true,
+      "mismatch": ""
+    },
+    {
+      "id": "W27",
+      "group": "weather",
+      "text": "明天西安冷吗",
+      "expected": {
+        "tool": "get_weather",
+        "args": {
+          "city": "西安",
+          "days": 2
+        },
+        "kind": "direct"
+      },
+      "actual": {
+        "kind": "chat",
+        "reason": "unmatched",
+        "tool": null,
+        "arguments": null,
+        "plan_needs": null,
+        "control_decision": "chat",
+        "control_action": "",
+        "control_params": {}
+      },
+      "correct": false,
+      "mismatch": "kind=chat/unmatched"
+    },
+    {
+      "id": "W28",
+      "group": "weather",
+      "text": "今天北京天气冷不冷",
+      "expected": {
+        "tool": "get_weather",
+        "args": {
+          "city": "北京",
+          "days": 1
+        },
+        "kind": "direct"
+      },
+      "actual": {
+        "kind": "direct",
+        "reason": "weather",
+        "tool": "get_weather",
+        "arguments": {
+          "days": 1,
+          "city": "北京"
+        },
+        "plan_needs": [
+          "weather"
+        ],
+        "control_decision": "chat",
+        "control_action": "",
+        "control_params": {}
+      },
+      "correct": true,
+      "mismatch": ""
+    },
+    {
+      "id": "W29",
+      "group": "weather",
+      "text": "西安明天下雨吗",
+      "expected": {
+        "tool": "get_weather",
+        "args": {
+          "city": "西安",
+          "days": 2
+        },
+        "kind": "direct"
+      },
+      "actual": {
+        "kind": "direct",
+        "reason": "weather",
+        "tool": "get_weather",
+        "arguments": {
+          "days": 2,
+          "city": "西安"
+        },
+        "plan_needs": [
+          "rain"
+        ],
+        "control_decision": "chat",
+        "control_action": "",
+        "control_params": {}
+      },
+      "correct": true,
+      "mismatch": ""
+    },
+    {
+      "id": "W30",
+      "group": "weather",
+      "text": "西安今日空气质量",
+      "expected": {
+        "tool": "get_air_quality",
+        "args": {
+          "city": "西安"
+        },
+        "kind": "direct"
+      },
+      "actual": {
+        "kind": "direct",
+        "reason": "air_quality",
+        "tool": "get_air_quality",
+        "arguments": {
+          "city": "西安"
+        },
+        "plan_needs": [
+          "air_quality"
+        ],
+        "control_decision": "chat",
+        "control_action": "",
+        "control_params": {}
+      },
+      "correct": true,
+      "mismatch": ""
+    },
+    {
+      "id": "W31",
+      "group": "weather",
+      "text": "北京明天会下雪吗",
+      "expected": {
+        "tool": "get_weather",
+        "args": {
+          "city": "北京",
+          "days": 2
+        },
+        "kind": "direct"
+      },
+      "actual": {
+        "kind": "direct",
+        "reason": "weather",
+        "tool": "get_weather",
+        "arguments": {
+          "days": 2,
+          "city": "北京"
+        },
+        "plan_needs": [
+          "rain"
+        ],
+        "control_decision": "chat",
+        "control_action": "",
+        "control_params": {}
+      },
+      "correct": true,
+      "mismatch": ""
+    },
+    {
+      "id": "W32",
+      "group": "weather",
+      "text": "西安今天风大不大",
+      "expected": {
+        "tool": "get_weather",
+        "args": {
+          "city": "西安",
+          "days": 1
+        },
+        "kind": "direct"
+      },
+      "actual": {
+        "kind": "chat",
+        "reason": "unmatched",
+        "tool": null,
+        "arguments": null,
+        "plan_needs": null,
+        "control_decision": "chat",
+        "control_action": "",
+        "control_params": {}
+      },
+      "correct": false,
+      "mismatch": "kind=chat/unmatched"
+    },
+    {
+      "id": "W33",
+      "group": "weather",
+      "text": "今天西安温度是多少",
+      "expected": {
+        "tool": "get_weather",
+        "args": {
+          "city": "西安",
+          "days": 1
+        },
+        "kind": "direct"
+      },
+      "actual": {
+        "kind": "direct",
+        "reason": "weather",
+        "tool": "get_weather",
+        "arguments": {
+          "days": 1,
+          "city": "西安"
+        },
+        "plan_needs": [
+          "weather"
+        ],
+        "control_decision": "chat",
+        "control_action": "",
+        "control_params": {}
+      },
+      "correct": true,
+      "mismatch": ""
+    },
+    {
+      "id": "W34",
+      "group": "weather",
+      "text": "今天西安下雨吗，穿什么衣服",
+      "expected": {
+        "needs": [
+          "rain",
+          "clothing"
+        ],
+        "day_offset": 0,
+        "calls": [
+          "get_weather",
+          "get_life_index"
+        ],
+        "kind": "plan"
+      },
+      "actual": {
+        "kind": "plan",
+        "reason": "query_plan",
+        "tool": null,
+        "arguments": null,
+        "plan_needs": [
+          "rain",
+          "clothing"
+        ],
+        "control_decision": "chat",
+        "control_action": "",
+        "control_params": {}
+      },
+      "correct": true,
+      "mismatch": ""
+    },
+    {
+      "id": "W35",
+      "group": "weather",
+      "text": "明天西安下雨吗，穿什么衣服",
+      "expected": {
+        "needs": [
+          "rain",
+          "clothing"
+        ],
+        "day_offset": 1,
+        "calls": [
+          "get_weather"
+        ],
+        "kind": "plan"
+      },
+      "actual": {
+        "kind": "plan",
+        "reason": "query_plan",
+        "tool": null,
+        "arguments": null,
+        "plan_needs": [
+          "rain",
+          "clothing"
+        ],
+        "control_decision": "chat",
+        "control_action": "",
+        "control_params": {}
+      },
+      "correct": true,
+      "mismatch": ""
+    },
+    {
+      "id": "W36",
+      "group": "weather",
+      "text": "后天西安天气怎么样，穿什么",
+      "expected": {
+        "needs": [
+          "weather",
+          "clothing"
+        ],
+        "day_offset": 2,
+        "calls": [
+          "get_weather"
+        ],
+        "kind": "plan"
+      },
+      "actual": {
+        "kind": "plan",
+        "reason": "query_plan",
+        "tool": null,
+        "arguments": null,
+        "plan_needs": [
+          "weather",
+          "clothing"
+        ],
+        "control_decision": "chat",
+        "control_action": "",
+        "control_params": {}
+      },
+      "correct": true,
+      "mismatch": ""
+    },
+    {
+      "id": "W37",
+      "group": "weather",
+      "text": "今天西安天气怎么样，穿什么",
+      "expected": {
+        "needs": [
+          "weather",
+          "clothing"
+        ],
+        "day_offset": 0,
+        "calls": [
+          "get_weather",
+          "get_life_index"
+        ],
+        "kind": "plan"
+      },
+      "actual": {
+        "kind": "plan",
+        "reason": "query_plan",
+        "tool": null,
+        "arguments": null,
+        "plan_needs": [
+          "weather",
+          "clothing"
+        ],
+        "control_decision": "chat",
+        "control_action": "",
+        "control_params": {}
+      },
+      "correct": true,
+      "mismatch": ""
+    },
+    {
+      "id": "T01",
+      "group": "time",
+      "text": "现在几点钟",
+      "expected": {
+        "tool": "get_current_datetime",
+        "args": {},
+        "kind": "direct"
+      },
+      "actual": {
+        "kind": "direct",
+        "reason": "get_current_datetime",
+        "tool": "get_current_datetime",
+        "arguments": {},
+        "plan_needs": null,
+        "control_decision": "chat",
+        "control_action": "",
+        "control_params": {}
+      },
+      "correct": true,
+      "mismatch": ""
+    },
+    {
+      "id": "T02",
+      "group": "time",
+      "text": "请问现在是什么时间",
+      "expected": {
+        "tool": "get_current_datetime",
+        "args": {},
+        "kind": "direct"
+      },
+      "actual": {
+        "kind": "direct",
+        "reason": "get_current_datetime",
+        "tool": "get_current_datetime",
+        "arguments": {},
+        "plan_needs": null,
+        "control_decision": "chat",
+        "control_action": "",
+        "control_params": {}
+      },
+      "correct": true,
+      "mismatch": ""
+    },
+    {
+      "id": "T03",
+      "group": "time",
+      "text": "今天星期几啊",
+      "expected": {
+        "tool": "get_current_datetime",
+        "args": {},
+        "kind": "direct"
+      },
+      "actual": {
+        "kind": "direct",
+        "reason": "get_current_datetime",
+        "tool": "get_current_datetime",
+        "arguments": {},
+        "plan_needs": null,
+        "control_decision": "chat",
+        "control_action": "",
+        "control_params": {}
+      },
+      "correct": true,
+      "mismatch": ""
+    },
+    {
+      "id": "T04",
+      "group": "time",
+      "text": "明天是星期几",
+      "expected": {
+        "tool": "get_current_datetime",
+        "args": {},
+        "kind": "direct"
+      },
+      "actual": {
+        "kind": "direct",
+        "reason": "get_current_datetime",
+        "tool": "get_current_datetime",
+        "arguments": {},
+        "plan_needs": null,
+        "control_decision": "chat",
+        "control_action": "",
+        "control_params": {}
+      },
+      "correct": true,
+      "mismatch": ""
+    },
+    {
+      "id": "T05",
+      "group": "time",
+      "text": "今天几号了",
+      "expected": {
+        "tool": "get_current_datetime",
+        "args": {},
+        "kind": "direct"
+      },
+      "actual": {
+        "kind": "direct",
+        "reason": "get_current_datetime",
+        "tool": "get_current_datetime",
+        "arguments": {},
+        "plan_needs": null,
+        "control_decision": "chat",
+        "control_action": "",
+        "control_params": {}
+      },
+      "correct": true,
+      "mismatch": ""
+    },
+    {
+      "id": "T06",
+      "group": "time",
+      "text": "今天周几",
+      "expected": {
+        "tool": "get_current_datetime",
+        "args": {},
+        "kind": "direct"
+      },
+      "actual": {
+        "kind": "direct",
+        "reason": "get_current_datetime",
+        "tool": "get_current_datetime",
+        "arguments": {},
+        "plan_needs": null,
+        "control_decision": "chat",
+        "control_action": "",
+        "control_params": {}
+      },
+      "correct": true,
+      "mismatch": ""
+    },
+    {
+      "id": "T07",
+      "group": "time",
+      "text": "现在日期是多少",
+      "expected": {
+        "tool": "get_current_datetime",
+        "args": {},
+        "kind": "direct"
+      },
+      "actual": {
+        "kind": "direct",
+        "reason": "get_current_datetime",
+        "tool": "get_current_datetime",
+        "arguments": {},
+        "plan_needs": null,
+        "control_decision": "chat",
+        "control_action": "",
+        "control_params": {}
+      },
+      "correct": true,
+      "mismatch": ""
+    },
+    {
+      "id": "T08",
+      "group": "time",
+      "text": "上海现在几点",
+      "expected": {
+        "tool": "get_current_datetime",
+        "args": {
+          "city": "上海"
+        },
+        "kind": "direct"
+      },
+      "actual": {
+        "kind": "direct",
+        "reason": "get_current_datetime",
+        "tool": "get_current_datetime",
+        "arguments": {
+          "city": "上海"
+        },
+        "plan_needs": null,
+        "control_decision": "chat",
+        "control_action": "",
+        "control_params": {}
+      },
+      "correct": true,
+      "mismatch": ""
+    },
+    {
+      "id": "T09",
+      "group": "time",
+      "text": "纽约现在是几点",
+      "expected": {
+        "tool": "get_current_datetime",
+        "args": {
+          "city": "纽约"
+        },
+        "kind": "direct"
+      },
+      "actual": {
+        "kind": "direct",
+        "reason": "get_current_datetime",
+        "tool": "get_current_datetime",
+        "arguments": {
+          "city": "纽约"
+        },
+        "plan_needs": null,
+        "control_decision": "chat",
+        "control_action": "",
+        "control_params": {}
+      },
+      "correct": true,
+      "mismatch": ""
+    },
+    {
+      "id": "T10",
+      "group": "time",
+      "text": "今天农历几月几号",
+      "expected": {
+        "tool": "get_lunar_date",
+        "args": {
+          "date": "今天"
+        },
+        "kind": "direct"
+      },
+      "actual": {
+        "kind": "direct",
+        "reason": "get_lunar_date",
+        "tool": "get_lunar_date",
+        "arguments": {
+          "date": "今天"
+        },
+        "plan_needs": null,
+        "control_decision": "chat",
+        "control_action": "",
+        "control_params": {}
+      },
+      "correct": true,
+      "mismatch": ""
+    },
+    {
+      "id": "T11",
+      "group": "time",
+      "text": "今天农历是什么日子",
+      "expected": {
+        "tool": "get_lunar_date",
+        "args": {
+          "date": "今天"
+        },
+        "kind": "direct"
+      },
+      "actual": {
+        "kind": "direct",
+        "reason": "get_lunar_date",
+        "tool": "get_lunar_date",
+        "arguments": {
+          "date": "今天"
+        },
+        "plan_needs": null,
+        "control_decision": "chat",
+        "control_action": "",
+        "control_params": {}
+      },
+      "correct": true,
+      "mismatch": ""
+    },
+    {
+      "id": "T12",
+      "group": "time",
+      "text": "2027年元旦放假几天",
+      "expected": {
+        "tool": "get_holiday",
+        "args": {
+          "year": 2027
+        },
+        "kind": "direct"
+      },
+      "actual": {
+        "kind": "direct",
+        "reason": "get_holiday",
+        "tool": "get_holiday",
+        "arguments": {
+          "year": 2027
+        },
+        "plan_needs": null,
+        "control_decision": "chat",
+        "control_action": "",
+        "control_params": {}
+      },
+      "correct": true,
+      "mismatch": ""
+    },
+    {
+      "id": "T13",
+      "group": "time",
+      "text": "今年过年放假几天",
+      "expected": {
+        "tool": "get_holiday",
+        "args": {},
+        "kind": "direct"
+      },
+      "actual": {
+        "kind": "direct",
+        "reason": "get_holiday",
+        "tool": "get_holiday",
+        "arguments": {},
+        "plan_needs": null,
+        "control_decision": "chat",
+        "control_action": "",
+        "control_params": {}
+      },
+      "correct": true,
+      "mismatch": ""
+    },
+    {
+      "id": "T14",
+      "group": "time",
+      "text": "今年春节放假安排",
+      "expected": {
+        "tool": "get_holiday",
+        "args": {},
+        "kind": "direct"
+      },
+      "actual": {
+        "kind": "direct",
+        "reason": "get_holiday",
+        "tool": "get_holiday",
+        "arguments": {},
+        "plan_needs": null,
+        "control_decision": "chat",
+        "control_action": "",
+        "control_params": {}
+      },
+      "correct": true,
+      "mismatch": ""
+    },
+    {
+      "id": "T15",
+      "group": "time",
+      "text": "今年放假安排怎么样",
+      "expected": {
+        "tool": "get_holiday",
+        "args": {},
+        "kind": "direct"
+      },
+      "actual": {
+        "kind": "direct",
+        "reason": "get_holiday",
+        "tool": "get_holiday",
+        "arguments": {},
+        "plan_needs": null,
+        "control_decision": "chat",
+        "control_action": "",
+        "control_params": {}
+      },
+      "correct": true,
+      "mismatch": ""
+    },
+    {
+      "id": "T16",
+      "group": "time",
+      "text": "2027年春节放假几天",
+      "expected": {
+        "tool": "get_holiday",
+        "args": {
+          "year": 2027
+        },
+        "kind": "direct"
+      },
+      "actual": {
+        "kind": "direct",
+        "reason": "get_holiday",
+        "tool": "get_holiday",
+        "arguments": {
+          "year": 2027
+        },
+        "plan_needs": null,
+        "control_decision": "chat",
+        "control_action": "",
+        "control_params": {}
+      },
+      "correct": true,
+      "mismatch": ""
+    },
+    {
+      "id": "T17",
+      "group": "time",
+      "text": "下一个节气是什么",
+      "expected": {
+        "tool": "get_solar_term",
+        "args": {},
+        "kind": "direct"
+      },
+      "actual": {
+        "kind": "direct",
+        "reason": "get_solar_term",
+        "tool": "get_solar_term",
+        "arguments": {},
+        "plan_needs": null,
+        "control_decision": "chat",
+        "control_action": "",
+        "control_params": {}
+      },
+      "correct": true,
+      "mismatch": ""
+    },
+    {
+      "id": "T18",
+      "group": "time",
+      "text": "今年冬至是哪一天",
+      "expected": {
+        "tool": "get_solar_term",
+        "args": {
+          "name": "冬至"
+        },
+        "kind": "direct"
+      },
+      "actual": {
+        "kind": "direct",
+        "reason": "get_solar_term",
+        "tool": "get_solar_term",
+        "arguments": {
+          "name": "冬至"
+        },
+        "plan_needs": null,
+        "control_decision": "chat",
+        "control_action": "",
+        "control_params": {}
+      },
+      "correct": true,
+      "mismatch": ""
+    },
+    {
+      "id": "T19",
+      "group": "time",
+      "text": "今天农历几号",
+      "expected": {
+        "tool": "get_lunar_date",
+        "args": {
+          "date": "今天"
+        },
+        "kind": "direct"
+      },
+      "actual": {
+        "kind": "direct",
+        "reason": "get_lunar_date",
+        "tool": "get_lunar_date",
+        "arguments": {
+          "date": "今天"
+        },
+        "plan_needs": null,
+        "control_decision": "chat",
+        "control_action": "",
+        "control_params": {}
+      },
+      "correct": true,
+      "mismatch": ""
+    },
+    {
+      "id": "T20",
+      "group": "time",
+      "text": "今天是几月几号",
+      "expected": {
+        "tool": "get_current_datetime",
+        "args": {},
+        "kind": "direct"
+      },
+      "actual": {
+        "kind": "chat",
+        "reason": "unmatched",
+        "tool": null,
+        "arguments": null,
+        "plan_needs": null,
+        "control_decision": "chat",
+        "control_action": "",
+        "control_params": {}
+      },
+      "correct": false,
+      "mismatch": "kind=chat/unmatched"
+    },
+    {
+      "id": "T21",
+      "group": "time",
+      "text": "现在北京时间几点",
+      "expected": {
+        "tool": "get_current_datetime",
+        "args": {},
+        "kind": "direct"
+      },
+      "actual": {
+        "kind": "chat",
+        "reason": "unmatched",
+        "tool": null,
+        "arguments": null,
+        "plan_needs": null,
+        "control_decision": "chat",
+        "control_action": "",
+        "control_params": {}
+      },
+      "correct": false,
+      "mismatch": "kind=chat/unmatched"
+    },
+    {
+      "id": "T22",
+      "group": "time",
+      "text": "现在巴黎几点",
+      "expected": {
+        "tool": "get_current_datetime",
+        "args": {
+          "city": "巴黎"
+        },
+        "kind": "direct"
+      },
+      "actual": {
+        "kind": "chat",
+        "reason": "unmatched",
+        "tool": null,
+        "arguments": null,
+        "plan_needs": null,
+        "control_decision": "chat",
+        "control_action": "",
+        "control_params": {}
+      },
+      "correct": false,
+      "mismatch": "kind=chat/unmatched"
+    },
+    {
+      "id": "T23",
+      "group": "time",
+      "text": "伦敦现在几点",
+      "expected": {
+        "tool": "get_current_datetime",
+        "args": {
+          "city": "伦敦"
+        },
+        "kind": "direct"
+      },
+      "actual": {
+        "kind": "direct",
+        "reason": "get_current_datetime",
+        "tool": "get_current_datetime",
+        "arguments": {
+          "city": "伦敦"
+        },
+        "plan_needs": null,
+        "control_decision": "chat",
+        "control_action": "",
+        "control_params": {}
+      },
+      "correct": true,
+      "mismatch": ""
+    },
+    {
+      "id": "T24",
+      "group": "time",
+      "text": "现在伦敦几点",
+      "expected": {
+        "tool": "get_current_datetime",
+        "args": {
+          "city": "伦敦"
+        },
+        "kind": "direct"
+      },
+      "actual": {
+        "kind": "chat",
+        "reason": "unmatched",
+        "tool": null,
+        "arguments": null,
+        "plan_needs": null,
+        "control_decision": "chat",
+        "control_action": "",
+        "control_params": {}
+      },
+      "correct": false,
+      "mismatch": "kind=chat/unmatched"
+    },
+    {
+      "id": "C01",
+      "group": "calculation",
+      "text": "1加1等于几",
+      "expected": {
+        "tool": "calculate",
+        "result": 2,
+        "kind": "direct"
+      },
+      "actual": {
+        "kind": "direct",
+        "reason": "calculate",
+        "tool": "calculate",
+        "arguments": {
+          "expression": "1+1"
+        },
+        "plan_needs": null,
+        "control_decision": "chat",
+        "control_action": "",
+        "control_params": {}
+      },
+      "correct": true,
+      "mismatch": ""
+    },
+    {
+      "id": "C02",
+      "group": "calculation",
+      "text": "十二乘以八是多少",
+      "expected": {
+        "tool": "calculate",
+        "result": 96,
+        "kind": "direct"
+      },
+      "actual": {
+        "kind": "direct",
+        "reason": "calculate",
+        "tool": "calculate",
+        "arguments": {
+          "expression": "12*8"
+        },
+        "plan_needs": null,
+        "control_decision": "chat",
+        "control_action": "",
+        "control_params": {}
+      },
+      "correct": true,
+      "mismatch": ""
+    },
+    {
+      "id": "C03",
+      "group": "calculation",
+      "text": "100除以4等于多少",
+      "expected": {
+        "tool": "calculate",
+        "result": 25,
+        "kind": "direct"
+      },
+      "actual": {
+        "kind": "direct",
+        "reason": "calculate",
+        "tool": "calculate",
+        "arguments": {
+          "expression": "100/4"
+        },
+        "plan_needs": null,
+        "control_decision": "chat",
+        "control_action": "",
+        "control_params": {}
+      },
+      "correct": true,
+      "mismatch": ""
+    },
+    {
+      "id": "C04",
+      "group": "calculation",
+      "text": "(12+8)*3等于多少",
+      "expected": {
+        "tool": "calculate",
+        "result": 60,
+        "kind": "direct"
+      },
+      "actual": {
+        "kind": "direct",
+        "reason": "calculate",
+        "tool": "calculate",
+        "arguments": {
+          "expression": "(12+8)*3"
+        },
+        "plan_needs": null,
+        "control_decision": "chat",
+        "control_action": "",
+        "control_params": {}
+      },
+      "correct": true,
+      "mismatch": ""
+    },
+    {
+      "id": "C05",
+      "group": "calculation",
+      "text": "十五加二十七等于多少",
+      "expected": {
+        "tool": "calculate",
+        "result": 42,
+        "kind": "direct"
+      },
+      "actual": {
+        "kind": "direct",
+        "reason": "calculate",
+        "tool": "calculate",
+        "arguments": {
+          "expression": "15+27"
+        },
+        "plan_needs": null,
+        "control_decision": "chat",
+        "control_action": "",
+        "control_params": {}
+      },
+      "correct": true,
+      "mismatch": ""
+    },
+    {
+      "id": "C06",
+      "group": "calculation",
+      "text": "100减37等于几",
+      "expected": {
+        "tool": "calculate",
+        "result": 63,
+        "kind": "direct"
+      },
+      "actual": {
+        "kind": "direct",
+        "reason": "calculate",
+        "tool": "calculate",
+        "arguments": {
+          "expression": "100-37"
+        },
+        "plan_needs": null,
+        "control_decision": "chat",
+        "control_action": "",
+        "control_params": {}
+      },
+      "correct": true,
+      "mismatch": ""
+    },
+    {
+      "id": "C07",
+      "group": "calculation",
+      "text": "48除以6等于几",
+      "expected": {
+        "tool": "calculate",
+        "result": 8,
+        "kind": "direct"
+      },
+      "actual": {
+        "kind": "direct",
+        "reason": "calculate",
+        "tool": "calculate",
+        "arguments": {
+          "expression": "48/6"
+        },
+        "plan_needs": null,
+        "control_decision": "chat",
+        "control_action": "",
+        "control_params": {}
+      },
+      "correct": true,
+      "mismatch": ""
+    },
+    {
+      "id": "C08",
+      "group": "calculation",
+      "text": "10加20再加30等于多少",
+      "expected": {
+        "tool": "calculate",
+        "result": 60,
+        "kind": "direct"
+      },
+      "actual": {
+        "kind": "direct",
+        "reason": "calculate",
+        "tool": "calculate",
+        "arguments": {
+          "expression": "10+20+30"
+        },
+        "plan_needs": null,
+        "control_decision": "chat",
+        "control_action": "",
+        "control_params": {}
+      },
+      "correct": true,
+      "mismatch": ""
+    },
+    {
+      "id": "C09",
+      "group": "calculation",
+      "text": "15的30%是多少",
+      "expected": {
+        "tool": "calculate",
+        "result": 4.5,
+        "kind": "direct"
+      },
+      "actual": {
+        "kind": "direct",
+        "reason": "calculate",
+        "tool": "calculate",
+        "arguments": {
+          "expression": "(1530/100)"
+        },
+        "plan_needs": null,
+        "control_decision": "chat",
+        "control_action": "",
+        "control_params": {}
+      },
+      "correct": false,
+      "mismatch": "result=15.3 expected=4.5"
+    },
+    {
+      "id": "C10",
+      "group": "calculation",
+      "text": "10的20%是多少",
+      "expected": {
+        "tool": "calculate",
+        "result": 2,
+        "kind": "direct"
+      },
+      "actual": {
+        "kind": "direct",
+        "reason": "calculate",
+        "tool": "calculate",
+        "arguments": {
+          "expression": "(1020/100)"
+        },
+        "plan_needs": null,
+        "control_decision": "chat",
+        "control_action": "",
+        "control_params": {}
+      },
+      "correct": false,
+      "mismatch": "result=10.2 expected=2"
+    },
+    {
+      "id": "C11",
+      "group": "calculation",
+      "text": "20%的80是多少",
+      "expected": {
+        "tool": "calculate",
+        "result": 16,
+        "kind": "direct"
+      },
+      "actual": {
+        "kind": "direct",
+        "reason": "calculate",
+        "tool": "calculate",
+        "arguments": {
+          "expression": "(20/100)80"
+        },
+        "plan_needs": null,
+        "control_decision": "chat",
+        "control_action": "",
+        "control_params": {}
+      },
+      "correct": false,
+      "mismatch": "no_result={\"ok\": false, \"error\": \"表达式语法错误\", \"code\": \"invalid_args\", \"retryable\": false, \"tool\": \"calculate\"}"
+    },
+    {
+      "id": "C12",
+      "group": "calculation",
+      "text": "百分之二十的80是多少",
+      "expected": {
+        "tool": "calculate",
+        "result": 16,
+        "kind": "direct"
+      },
+      "actual": {
+        "kind": "direct",
+        "reason": "calculate",
+        "tool": "calculate",
+        "arguments": {
+          "expression": "(20/100)80"
+        },
+        "plan_needs": null,
+        "control_decision": "chat",
+        "control_action": "",
+        "control_params": {}
+      },
+      "correct": false,
+      "mismatch": "no_result={\"ok\": false, \"error\": \"表达式语法错误\", \"code\": \"invalid_args\", \"retryable\": false, \"tool\": \"calculate\"}"
+    },
+    {
+      "id": "C13",
+      "group": "calculation",
+      "text": "16的平方根是多少",
+      "expected": {
+        "tool": "calculate",
+        "result": 4,
+        "kind": "direct"
+      },
+      "actual": {
+        "kind": "chat",
+        "reason": "unmatched",
+        "tool": null,
+        "arguments": null,
+        "plan_needs": null,
+        "control_decision": "chat",
+        "control_action": "",
+        "control_params": {}
+      },
+      "correct": false,
+      "mismatch": "kind=chat/unmatched"
+    },
+    {
+      "id": "C14",
+      "group": "calculation",
+      "text": "2的10次方是多少",
+      "expected": {
+        "tool": "calculate",
+        "result": 1024,
+        "kind": "direct"
+      },
+      "actual": {
+        "kind": "chat",
+        "reason": "unmatched",
+        "tool": null,
+        "arguments": null,
+        "plan_needs": null,
+        "control_decision": "chat",
+        "control_action": "",
+        "control_params": {}
+      },
+      "correct": false,
+      "mismatch": "kind=chat/unmatched"
+    },
+    {
+      "id": "C15",
+      "group": "calculation",
+      "text": "sin(pi/2)等于多少",
+      "expected": {
+        "tool": "calculate",
+        "result": 1,
+        "kind": "direct"
+      },
+      "actual": {
+        "kind": "chat",
+        "reason": "unmatched",
+        "tool": null,
+        "arguments": null,
+        "plan_needs": null,
+        "control_decision": "chat",
+        "control_action": "",
+        "control_params": {}
+      },
+      "correct": false,
+      "mismatch": "kind=chat/unmatched"
+    },
+    {
+      "id": "C16",
+      "group": "calculation",
+      "text": "9的平方是多少",
+      "expected": {
+        "tool": "calculate",
+        "result": 81,
+        "kind": "direct"
+      },
+      "actual": {
+        "kind": "chat",
+        "reason": "unmatched",
+        "tool": null,
+        "arguments": null,
+        "plan_needs": null,
+        "control_decision": "chat",
+        "control_action": "",
+        "control_params": {}
+      },
+      "correct": false,
+      "mismatch": "kind=chat/unmatched"
+    },
+    {
+      "id": "C17",
+      "group": "calculation",
+      "text": "10加20等于几",
+      "expected": {
+        "tool": "calculate",
+        "result": 30,
+        "kind": "direct"
+      },
+      "actual": {
+        "kind": "direct",
+        "reason": "calculate",
+        "tool": "calculate",
+        "arguments": {
+          "expression": "10+20"
+        },
+        "plan_needs": null,
+        "control_decision": "chat",
+        "control_action": "",
+        "control_params": {}
+      },
+      "correct": true,
+      "mismatch": ""
+    },
+    {
+      "id": "C18",
+      "group": "calculation",
+      "text": "3加5乘2等于多少",
+      "expected": {
+        "tool": "calculate",
+        "result": 13,
+        "kind": "direct"
+      },
+      "actual": {
+        "kind": "direct",
+        "reason": "calculate",
+        "tool": "calculate",
+        "arguments": {
+          "expression": "3+5*2"
+        },
+        "plan_needs": null,
+        "control_decision": "chat",
+        "control_action": "",
+        "control_params": {}
+      },
+      "correct": true,
+      "mismatch": ""
+    },
+    {
+      "id": "C19",
+      "group": "calculation",
+      "text": "1000除以8等于多少",
+      "expected": {
+        "tool": "calculate",
+        "result": 125,
+        "kind": "direct"
+      },
+      "actual": {
+        "kind": "direct",
+        "reason": "calculate",
+        "tool": "calculate",
+        "arguments": {
+          "expression": "1000/8"
+        },
+        "plan_needs": null,
+        "control_decision": "chat",
+        "control_action": "",
+        "control_params": {}
+      },
+      "correct": true,
+      "mismatch": ""
+    },
+    {
+      "id": "C20",
+      "group": "calculation",
+      "text": "一百减二十三等于多少",
+      "expected": {
+        "tool": "calculate",
+        "result": 77,
+        "kind": "direct"
+      },
+      "actual": {
+        "kind": "direct",
+        "reason": "calculate",
+        "tool": "calculate",
+        "arguments": {
+          "expression": "100-23"
+        },
+        "plan_needs": null,
+        "control_decision": "chat",
+        "control_action": "",
+        "control_params": {}
+      },
+      "correct": true,
+      "mismatch": ""
+    },
+    {
+      "id": "C21",
+      "group": "calculation",
+      "text": "7乘以8等于几",
+      "expected": {
+        "tool": "calculate",
+        "result": 56,
+        "kind": "direct"
+      },
+      "actual": {
+        "kind": "direct",
+        "reason": "calculate",
+        "tool": "calculate",
+        "arguments": {
+          "expression": "7*8"
+        },
+        "plan_needs": null,
+        "control_decision": "chat",
+        "control_action": "",
+        "control_params": {}
+      },
+      "correct": true,
+      "mismatch": ""
+    },
+    {
+      "id": "C22",
+      "group": "calculation",
+      "text": "6加6加6等于多少",
+      "expected": {
+        "tool": "calculate",
+        "result": 18,
+        "kind": "direct"
+      },
+      "actual": {
+        "kind": "direct",
+        "reason": "calculate",
+        "tool": "calculate",
+        "arguments": {
+          "expression": "6+6+6"
+        },
+        "plan_needs": null,
+        "control_decision": "chat",
+        "control_action": "",
+        "control_params": {}
+      },
+      "correct": true,
+      "mismatch": ""
+    },
+    {
+      "id": "C23",
+      "group": "calculation",
+      "text": "50的一半是多少",
+      "expected": {
+        "tool": "calculate",
+        "result": 25,
+        "kind": "direct"
+      },
+      "actual": {
+        "kind": "chat",
+        "reason": "unmatched",
+        "tool": null,
+        "arguments": null,
+        "plan_needs": null,
+        "control_decision": "chat",
+        "control_action": "",
+        "control_params": {}
+      },
+      "correct": false,
+      "mismatch": "kind=chat/unmatched"
+    },
+    {
+      "id": "C24",
+      "group": "calculation",
+      "text": "12的3倍是多少",
+      "expected": {
+        "tool": "calculate",
+        "result": 36,
+        "kind": "direct"
+      },
+      "actual": {
+        "kind": "chat",
+        "reason": "unmatched",
+        "tool": null,
+        "arguments": null,
+        "plan_needs": null,
+        "control_decision": "chat",
+        "control_action": "",
+        "control_params": {}
+      },
+      "correct": false,
+      "mismatch": "kind=chat/unmatched"
+    },
+    {
+      "id": "C25",
+      "group": "calculation",
+      "text": "9乘9等于几",
+      "expected": {
+        "tool": "calculate",
+        "result": 81,
+        "kind": "direct"
+      },
+      "actual": {
+        "kind": "direct",
+        "reason": "calculate",
+        "tool": "calculate",
+        "arguments": {
+          "expression": "9*9"
+        },
+        "plan_needs": null,
+        "control_decision": "chat",
+        "control_action": "",
+        "control_params": {}
+      },
+      "correct": true,
+      "mismatch": ""
+    },
+    {
+      "id": "C26",
+      "group": "calculation",
+      "text": "1加2等于几",
+      "expected": {
+        "tool": "calculate",
+        "result": 3,
+        "kind": "direct"
+      },
+      "actual": {
+        "kind": "direct",
+        "reason": "calculate",
+        "tool": "calculate",
+        "arguments": {
+          "expression": "1+2"
+        },
+        "plan_needs": null,
+        "control_decision": "chat",
+        "control_action": "",
+        "control_params": {}
+      },
+      "correct": true,
+      "mismatch": ""
+    },
+    {
+      "id": "C27",
+      "group": "calculation",
+      "text": "3摄氏度等于华氏几度",
+      "expected": {
+        "tool": "calculate",
+        "result": 37.4,
+        "kind": "direct"
+      },
+      "actual": {
+        "kind": "direct",
+        "reason": "unit_conversion",
+        "tool": "calculate",
+        "arguments": {
+          "value": 3.0,
+          "from_unit": "摄氏度",
+          "to_unit": "华氏度"
+        },
+        "plan_needs": null,
+        "control_decision": "chat",
+        "control_action": "",
+        "control_params": {}
+      },
+      "correct": true,
+      "mismatch": ""
+    },
+    {
+      "id": "C28",
+      "group": "calculation",
+      "text": "一公里等于多少米",
+      "expected": {
+        "tool": "calculate",
+        "result": 1000,
+        "kind": "direct"
+      },
+      "actual": {
+        "kind": "chat",
+        "reason": "unmatched",
+        "tool": null,
+        "arguments": null,
+        "plan_needs": null,
+        "control_decision": "chat",
+        "control_action": "",
+        "control_params": {}
+      },
+      "correct": false,
+      "mismatch": "kind=chat/unmatched"
+    },
+    {
+      "id": "C29",
+      "group": "calculation",
+      "text": "1.5小时等于多少分钟",
+      "expected": {
+        "tool": "calculate",
+        "result": 90,
+        "kind": "direct"
+      },
+      "actual": {
+        "kind": "chat",
+        "reason": "unmatched",
+        "tool": null,
+        "arguments": null,
+        "plan_needs": null,
+        "control_decision": "chat",
+        "control_action": "",
+        "control_params": {}
+      },
+      "correct": false,
+      "mismatch": "kind=chat/unmatched"
+    },
+    {
+      "id": "C30",
+      "group": "calculation",
+      "text": "10公斤等于多少斤",
+      "expected": {
+        "tool": "calculate",
+        "result": 20,
+        "kind": "direct"
+      },
+      "actual": {
+        "kind": "chat",
+        "reason": "unmatched",
+        "tool": null,
+        "arguments": null,
+        "plan_needs": null,
+        "control_decision": "chat",
+        "control_action": "",
+        "control_params": {}
+      },
+      "correct": false,
+      "mismatch": "kind=chat/unmatched"
+    },
+    {
+      "id": "C31",
+      "group": "calculation",
+      "text": "5英里是多少公里",
+      "expected": {
+        "tool": "calculate",
+        "result": 8.05,
+        "kind": "direct"
+      },
+      "actual": {
+        "kind": "chat",
+        "reason": "unmatched",
+        "tool": null,
+        "arguments": null,
+        "plan_needs": null,
+        "control_decision": "chat",
+        "control_action": "",
+        "control_params": {}
+      },
+      "correct": false,
+      "mismatch": "kind=chat/unmatched"
+    },
+    {
+      "id": "C32",
+      "group": "calculation",
+      "text": "1024MB等于多少GB",
+      "expected": {
+        "tool": "calculate",
+        "result": 1,
+        "kind": "direct"
+      },
+      "actual": {
+        "kind": "chat",
+        "reason": "unmatched",
+        "tool": null,
+        "arguments": null,
+        "plan_needs": null,
+        "control_decision": "chat",
+        "control_action": "",
+        "control_params": {}
+      },
+      "correct": false,
+      "mismatch": "kind=chat/unmatched"
+    },
+    {
+      "id": "C33",
+      "group": "calculation",
+      "text": "0.25吨等于多少千克",
+      "expected": {
+        "tool": "calculate",
+        "result": 250,
+        "kind": "direct"
+      },
+      "actual": {
+        "kind": "chat",
+        "reason": "unmatched",
+        "tool": null,
+        "arguments": null,
+        "plan_needs": null,
+        "control_decision": "chat",
+        "control_action": "",
+        "control_params": {}
+      },
+      "correct": false,
+      "mismatch": "kind=chat/unmatched"
+    },
+    {
+      "id": "Q01",
+      "group": "quiz",
+      "text": "开始口算",
+      "expected": {
+        "tool": "math_quiz",
+        "args": {
+          "action": "start"
+        },
+        "kind": "direct"
+      },
+      "actual": {
+        "kind": "direct",
+        "reason": "quiz_start",
+        "tool": "math_quiz",
+        "arguments": {
+          "action": "start"
+        },
+        "plan_needs": null,
+        "control_decision": "chat",
+        "control_action": "",
+        "control_params": {}
+      },
+      "correct": true,
+      "mismatch": ""
+    },
+    {
+      "id": "Q02",
+      "group": "quiz",
+      "text": "来五道二十以内的加法题",
+      "expected": {
+        "tool": "math_quiz",
+        "args": {
+          "action": "start",
+          "level": "easy",
+          "topic": "add",
+          "count": 5,
+          "max_result": 20
+        },
+        "kind": "direct"
+      },
+      "actual": {
+        "kind": "direct",
+        "reason": "quiz_start_specific",
+        "tool": "math_quiz",
+        "arguments": {
+          "action": "start",
+          "level": "easy",
+          "topic": "add",
+          "count": 5,
+          "max_result": 20
+        },
+        "plan_needs": null,
+        "control_decision": "chat",
+        "control_action": "",
+        "control_params": {}
+      },
+      "correct": true,
+      "mismatch": ""
+    },
+    {
+      "id": "Q03",
+      "group": "quiz",
+      "text": "出十道一百以内的减法题",
+      "expected": {
+        "tool": "math_quiz",
+        "args": {
+          "action": "start",
+          "level": "medium",
+          "topic": "sub",
+          "count": 10,
+          "max_result": 100
+        },
+        "kind": "direct"
+      },
+      "actual": {
+        "kind": "direct",
+        "reason": "quiz_start_specific",
+        "tool": "math_quiz",
+        "arguments": {
+          "action": "start",
+          "level": "medium",
+          "topic": "sub",
+          "count": 10,
+          "max_result": 100
+        },
+        "plan_needs": null,
+        "control_decision": "chat",
+        "control_action": "",
+        "control_params": {}
+      },
+      "correct": true,
+      "mismatch": ""
+    },
+    {
+      "id": "Q04",
+      "group": "quiz",
+      "text": "练几道除法",
+      "expected": {
+        "tool": "math_quiz",
+        "args": {
+          "action": "start",
+          "level": "easy",
+          "topic": "div",
+          "count": 5
+        },
+        "kind": "direct"
+      },
+      "actual": {
+        "kind": "direct",
+        "reason": "quiz_start_specific",
+        "tool": "math_quiz",
+        "arguments": {
+          "action": "start",
+          "level": "easy",
+          "topic": "div",
+          "count": 5
+        },
+        "plan_needs": null,
+        "control_decision": "chat",
+        "control_action": "",
+        "control_params": {}
+      },
+      "correct": true,
+      "mismatch": ""
+    },
+    {
+      "id": "Q05",
+      "group": "quiz",
+      "text": "开始五道不进位加法",
+      "expected": {
+        "tool": "math_quiz",
+        "args": {
+          "action": "start",
+          "level": "easy",
+          "topic": "add",
+          "count": 5,
+          "carry_policy": "forbid"
+        },
+        "kind": "direct"
+      },
+      "actual": {
+        "kind": "direct",
+        "reason": "quiz_start_specific",
+        "tool": "math_quiz",
+        "arguments": {
+          "action": "start",
+          "level": "easy",
+          "topic": "add",
+          "count": 5,
+          "carry_policy": "forbid"
+        },
+        "plan_needs": null,
+        "control_decision": "chat",
+        "control_action": "",
+        "control_params": {}
+      },
+      "correct": true,
+      "mismatch": ""
+    },
+    {
+      "id": "Q06",
+      "group": "quiz",
+      "text": "只考七的乘法口诀",
+      "expected": {
+        "tool": "math_quiz",
+        "args": {
+          "action": "start",
+          "level": "easy",
+          "topic": "mul",
+          "count": 5,
+          "fixed_factor": 7
+        },
+        "kind": "direct"
+      },
+      "actual": {
+        "kind": "direct",
+        "reason": "quiz_start_specific",
+        "tool": "math_quiz",
+        "arguments": {
+          "action": "start",
+          "level": "easy",
+          "topic": "mul",
+          "count": 5,
+          "fixed_factor": 7
+        },
+        "plan_needs": null,
+        "control_decision": "chat",
+        "control_action": "",
+        "control_params": {}
+      },
+      "correct": true,
+      "mismatch": ""
+    },
+    {
+      "id": "Q07",
+      "group": "quiz",
+      "text": "我要十道退位减法",
+      "expected": {
+        "tool": "math_quiz",
+        "args": {
+          "action": "start",
+          "level": "easy",
+          "topic": "sub",
+          "count": 10,
+          "borrow_policy": "require"
+        },
+        "kind": "direct"
+      },
+      "actual": {
+        "kind": "direct",
+        "reason": "quiz_start_specific",
+        "tool": "math_quiz",
+        "arguments": {
+          "action": "start",
+          "level": "easy",
+          "topic": "sub",
+          "count": 10,
+          "borrow_policy": "require"
+        },
+        "plan_needs": null,
+        "control_decision": "chat",
+        "control_action": "",
+        "control_params": {}
+      },
+      "correct": true,
+      "mismatch": ""
+    },
+    {
+      "id": "Q08",
+      "group": "quiz",
+      "text": "来五道应用题",
+      "expected": {
+        "tool": "math_quiz",
+        "args": {
+          "action": "start",
+          "level": "easy",
+          "topic": "mixed",
+          "count": 5,
+          "style": "word"
+        },
+        "kind": "direct"
+      },
+      "actual": {
+        "kind": "direct",
+        "reason": "quiz_start_specific",
+        "tool": "math_quiz",
+        "arguments": {
+          "action": "start",
+          "level": "easy",
+          "topic": "mixed",
+          "count": 5,
+          "style": "word"
+        },
+        "plan_needs": null,
+        "control_decision": "chat",
+        "control_action": "",
+        "control_params": {}
+      },
+      "correct": true,
+      "mismatch": ""
+    },
+    {
+      "id": "Q09",
+      "group": "quiz",
+      "text": "给我出三道混合运算",
+      "expected": {
+        "tool": "math_quiz",
+        "args": {
+          "action": "start",
+          "level": "easy",
+          "topic": "mixed",
+          "count": 3
+        },
+        "kind": "direct"
+      },
+      "actual": {
+        "kind": "direct",
+        "reason": "quiz_start_specific",
+        "tool": "math_quiz",
+        "arguments": {
+          "action": "start",
+          "level": "easy",
+          "topic": "mixed",
+          "count": 3
+        },
+        "plan_needs": null,
+        "control_decision": "chat",
+        "control_action": "",
+        "control_params": {}
+      },
+      "correct": true,
+      "mismatch": ""
+    },
+    {
+      "id": "Q10",
+      "group": "quiz",
+      "text": "来五道加法题",
+      "expected": {
+        "tool": "math_quiz",
+        "args": {
+          "action": "start",
+          "level": "easy",
+          "topic": "add",
+          "count": 5
+        },
+        "kind": "direct"
+      },
+      "actual": {
+        "kind": "direct",
+        "reason": "quiz_start_specific",
+        "tool": "math_quiz",
+        "arguments": {
+          "action": "start",
+          "level": "easy",
+          "topic": "add",
+          "count": 5
+        },
+        "plan_needs": null,
+        "control_decision": "chat",
+        "control_action": "",
+        "control_params": {}
+      },
+      "correct": true,
+      "mismatch": ""
+    },
+    {
+      "id": "Q11",
+      "group": "quiz",
+      "text": "来一道乘法题",
+      "expected": {
+        "kind": "clarify"
+      },
+      "actual": {
+        "kind": "clarify",
+        "reason": "quiz_count_out_of_range",
+        "tool": null,
+        "arguments": null,
+        "plan_needs": null,
+        "control_decision": "chat",
+        "control_action": "",
+        "control_params": {}
+      },
+      "correct": true,
+      "mismatch": "kind=clarify/quiz_count_out_of_range"
+    },
+    {
+      "id": "Q12",
+      "group": "quiz",
+      "text": "来20道题",
+      "expected": {
+        "kind": "clarify"
+      },
+      "actual": {
+        "kind": "clarify",
+        "reason": "quiz_count_out_of_range",
+        "tool": null,
+        "arguments": null,
+        "plan_needs": null,
+        "control_decision": "chat",
+        "control_action": "",
+        "control_params": {}
+      },
+      "correct": true,
+      "mismatch": "kind=clarify/quiz_count_out_of_range"
+    },
+    {
+      "id": "Q13",
+      "group": "quiz",
+      "text": "出五十道题",
+      "expected": {
+        "kind": "clarify"
+      },
+      "actual": {
+        "kind": "clarify",
+        "reason": "quiz_count_out_of_range",
+        "tool": null,
+        "arguments": null,
+        "plan_needs": null,
+        "control_decision": "chat",
+        "control_action": "",
+        "control_params": {}
+      },
+      "correct": true,
+      "mismatch": "kind=clarify/quiz_count_out_of_range"
+    },
+    {
+      "id": "Q14",
+      "group": "quiz",
+      "text": "来两道题",
+      "expected": {
+        "kind": "clarify"
+      },
+      "actual": {
+        "kind": "clarify",
+        "reason": "quiz_count_out_of_range",
+        "tool": null,
+        "arguments": null,
+        "plan_needs": null,
+        "control_decision": "chat",
+        "control_action": "",
+        "control_params": {}
+      },
+      "correct": true,
+      "mismatch": "kind=clarify/quiz_count_out_of_range"
+    },
+    {
+      "id": "Q15",
+      "group": "quiz",
+      "text": "口算练习",
+      "expected": {
+        "tool": "math_quiz",
+        "args": {
+          "action": "start"
+        },
+        "kind": "direct"
+      },
+      "actual": {
+        "kind": "chat",
+        "reason": "unmatched",
+        "tool": null,
+        "arguments": null,
+        "plan_needs": null,
+        "control_decision": "chat",
+        "control_action": "",
+        "control_params": {}
+      },
+      "correct": false,
+      "mismatch": "kind=chat/unmatched"
+    },
+    {
+      "id": "Q16",
+      "group": "quiz",
+      "text": "来五道两位数的加法",
+      "expected": {
+        "tool": "math_quiz",
+        "args": {
+          "action": "start",
+          "level": "easy",
+          "topic": "add",
+          "count": 5
+        },
+        "kind": "direct"
+      },
+      "actual": {
+        "kind": "direct",
+        "reason": "quiz_start_specific",
+        "tool": "math_quiz",
+        "arguments": {
+          "action": "start",
+          "level": "easy",
+          "topic": "add",
+          "count": 5
+        },
+        "plan_needs": null,
+        "control_decision": "chat",
+        "control_action": "",
+        "control_params": {}
+      },
+      "correct": true,
+      "mismatch": ""
+    },
+    {
+      "id": "Q17",
+      "group": "quiz",
+      "text": "开始口算，四则运算",
+      "expected": {
+        "tool": "math_quiz",
+        "args": {
+          "action": "start",
+          "topic": "mixed"
+        },
+        "kind": "direct"
+      },
+      "actual": {
+        "kind": "chat",
+        "reason": "unmatched",
+        "tool": null,
+        "arguments": null,
+        "plan_needs": null,
+        "control_decision": "chat",
+        "control_action": "",
+        "control_params": {}
+      },
+      "correct": false,
+      "mismatch": "kind=chat/unmatched"
+    },
+    {
+      "id": "Q18",
+      "group": "quiz",
+      "text": "来十道十以内的减法",
+      "expected": {
+        "kind": "clarify"
+      },
+      "actual": {
+        "kind": "clarify",
+        "reason": "quiz_range_unsupported",
+        "tool": null,
+        "arguments": null,
+        "plan_needs": null,
+        "control_decision": "chat",
+        "control_action": "",
+        "control_params": {}
+      },
+      "correct": true,
+      "mismatch": "kind=clarify/quiz_range_unsupported"
+    },
+    {
+      "id": "Q19",
+      "group": "quiz",
+      "text": "出五道乘法题",
+      "expected": {
+        "tool": "math_quiz",
+        "args": {
+          "action": "start",
+          "level": "easy",
+          "topic": "mul",
+          "count": 5
+        },
+        "kind": "direct"
+      },
+      "actual": {
+        "kind": "direct",
+        "reason": "quiz_start_specific",
+        "tool": "math_quiz",
+        "arguments": {
+          "action": "start",
+          "level": "easy",
+          "topic": "mul",
+          "count": 5
+        },
+        "plan_needs": null,
+        "control_decision": "chat",
+        "control_action": "",
+        "control_params": {}
+      },
+      "correct": true,
+      "mismatch": ""
+    },
+    {
+      "id": "Q20",
+      "group": "quiz",
+      "text": "考我五道除法",
+      "expected": {
+        "tool": "math_quiz",
+        "args": {
+          "action": "start",
+          "level": "easy",
+          "topic": "div",
+          "count": 5
+        },
+        "kind": "direct"
+      },
+      "actual": {
+        "kind": "direct",
+        "reason": "quiz_start_specific",
+        "tool": "math_quiz",
+        "arguments": {
+          "action": "start",
+          "level": "easy",
+          "topic": "div",
+          "count": 5
+        },
+        "plan_needs": null,
+        "control_decision": "chat",
+        "control_action": "",
+        "control_params": {}
+      },
+      "correct": true,
+      "mismatch": ""
+    },
+    {
+      "id": "C01",
+      "group": "culture",
+      "text": "背静夜思",
+      "expected": {
+        "tool": "poetry_recite",
+        "args": {
+          "action": "start",
+          "title": "静夜思"
+        },
+        "kind": "direct"
+      },
+      "actual": {
+        "kind": "direct",
+        "reason": "poetry_start",
+        "tool": "poetry_recite",
+        "arguments": {
+          "action": "start",
+          "title": "静夜思"
+        },
+        "plan_needs": null,
+        "control_decision": "chat",
+        "control_action": "",
+        "control_params": {}
+      },
+      "correct": true,
+      "mismatch": ""
+    },
+    {
+      "id": "C02",
+      "group": "culture",
+      "text": "我想背《春晓》",
+      "expected": {
+        "tool": "poetry_recite",
+        "args": {
+          "action": "start",
+          "title": "春晓"
+        },
+        "kind": "direct"
+      },
+      "actual": {
+        "kind": "direct",
+        "reason": "poetry_start",
+        "tool": "poetry_recite",
+        "arguments": {
+          "action": "start",
+          "title": "春晓"
+        },
+        "plan_needs": null,
+        "control_decision": "chat",
+        "control_action": "",
+        "control_params": {}
+      },
+      "correct": true,
+      "mismatch": ""
+    },
+    {
+      "id": "C03",
+      "group": "culture",
+      "text": "飞花令，要带花的句子",
+      "expected": {
+        "tool": "poetry_recite",
+        "args": {
+          "action": "start",
+          "mode": "feihua",
+          "char": "花"
+        },
+        "kind": "direct"
+      },
+      "actual": {
+        "kind": "direct",
+        "reason": "feihua_start",
+        "tool": "poetry_recite",
+        "arguments": {
+          "action": "start",
+          "mode": "feihua",
+          "char": "花"
+        },
+        "plan_needs": null,
+        "control_decision": "chat",
+        "control_action": "",
+        "control_params": {}
+      },
+      "correct": true,
+      "mismatch": ""
+    },
+    {
+      "id": "C04",
+      "group": "culture",
+      "text": "背《凉州词》",
+      "expected": {
+        "tool": "poetry_recite",
+        "args": {
+          "action": "start",
+          "title": "凉州词"
+        },
+        "kind": "direct"
+      },
+      "actual": {
+        "kind": "direct",
+        "reason": "poetry_start",
+        "tool": "poetry_recite",
+        "arguments": {
+          "action": "start",
+          "title": "凉州词"
+        },
+        "plan_needs": null,
+        "control_decision": "chat",
+        "control_action": "",
+        "control_params": {}
+      },
+      "correct": true,
+      "mismatch": ""
+    },
+    {
+      "id": "C05",
+      "group": "culture",
+      "text": "《静夜思》的下一句是什么",
+      "expected": {
+        "tool": "get_culture_content",
+        "args": {
+          "kind": "poem",
+          "title": "静夜思"
+        },
+        "kind": "direct"
+      },
+      "actual": {
+        "kind": "direct",
+        "reason": "poem_lookup",
+        "tool": "get_culture_content",
+        "arguments": {
+          "kind": "poem",
+          "title": "静夜思"
+        },
+        "plan_needs": null,
+        "control_decision": "chat",
+        "control_action": "",
+        "control_params": {}
+      },
+      "correct": true,
+      "mismatch": ""
+    },
+    {
+      "id": "C06",
+      "group": "culture",
+      "text": "《春晓》是谁写的",
+      "expected": {
+        "tool": "get_culture_content",
+        "args": {
+          "kind": "poem",
+          "title": "春晓"
+        },
+        "kind": "direct"
+      },
+      "actual": {
+        "kind": "direct",
+        "reason": "poem_lookup",
+        "tool": "get_culture_content",
+        "arguments": {
+          "kind": "poem",
+          "title": "春晓"
+        },
+        "plan_needs": null,
+        "control_decision": "chat",
+        "control_action": "",
+        "control_params": {}
+      },
+      "correct": true,
+      "mismatch": ""
+    },
+    {
+      "id": "C07",
+      "group": "culture",
+      "text": "查静夜思",
+      "expected": {
+        "tool": "get_culture_content",
+        "args": {
+          "kind": "poem",
+          "title": "静夜思"
+        },
+        "kind": "direct"
+      },
+      "actual": {
+        "kind": "direct",
+        "reason": "poem_lookup",
+        "tool": "get_culture_content",
+        "arguments": {
+          "kind": "poem",
+          "title": "静夜思"
+        },
+        "plan_needs": null,
+        "control_decision": "chat",
+        "control_action": "",
+        "control_params": {}
+      },
+      "correct": true,
+      "mismatch": ""
+    },
+    {
+      "id": "C08",
+      "group": "culture",
+      "text": "朗读《望庐山瀑布》",
+      "expected": {
+        "tool": "get_culture_content",
+        "args": {
+          "kind": "poem",
+          "title": "望庐山瀑布"
+        },
+        "kind": "direct"
+      },
+      "actual": {
+        "kind": "direct",
+        "reason": "poem_lookup",
+        "tool": "get_culture_content",
+        "arguments": {
+          "kind": "poem",
+          "title": "《望庐山瀑布》"
+        },
+        "plan_needs": null,
+        "control_decision": "chat",
+        "control_action": "",
+        "control_params": {}
+      },
+      "correct": true,
+      "mismatch": ""
+    },
+    {
+      "id": "C09",
+      "group": "culture",
+      "text": "讲个成语故事",
+      "expected": {
+        "tool": "get_culture_content",
+        "args": {
+          "kind": "idiom"
+        },
+        "kind": "direct"
+      },
+      "actual": {
+        "kind": "direct",
+        "reason": "idiom_story_random",
+        "tool": "get_culture_content",
+        "arguments": {
+          "kind": "idiom"
+        },
+        "plan_needs": null,
+        "control_decision": "chat",
+        "control_action": "",
+        "control_params": {}
+      },
+      "correct": true,
+      "mismatch": ""
+    },
+    {
+      "id": "C10",
+      "group": "culture",
+      "text": "讲守株待兔的故事",
+      "expected": {
+        "tool": "get_culture_content",
+        "args": {
+          "kind": "idiom",
+          "title": "守株待兔"
+        },
+        "kind": "direct"
+      },
+      "actual": {
+        "kind": "direct",
+        "reason": "idiom_lookup",
+        "tool": "get_culture_content",
+        "arguments": {
+          "kind": "idiom",
+          "title": "守株待兔"
+        },
+        "plan_needs": null,
+        "control_decision": "chat",
+        "control_action": "",
+        "control_params": {}
+      },
+      "correct": true,
+      "mismatch": ""
+    },
+    {
+      "id": "C11",
+      "group": "culture",
+      "text": "成语接龙",
+      "expected": {
+        "tool": "idiom_game",
+        "args": {
+          "action": "start",
+          "mode": "chain"
+        },
+        "kind": "direct"
+      },
+      "actual": {
+        "kind": "direct",
+        "reason": "idiom_start",
+        "tool": "idiom_game",
+        "arguments": {
+          "action": "start",
+          "mode": "chain"
+        },
+        "plan_needs": null,
+        "control_decision": "chat",
+        "control_action": "",
+        "control_params": {}
+      },
+      "correct": true,
+      "mismatch": ""
+    },
+    {
+      "id": "C12",
+      "group": "culture",
+      "text": "猜成语",
+      "expected": {
+        "tool": "idiom_game",
+        "args": {
+          "action": "start",
+          "mode": "guess"
+        },
+        "kind": "direct"
+      },
+      "actual": {
+        "kind": "direct",
+        "reason": "idiom_start",
+        "tool": "idiom_game",
+        "arguments": {
+          "action": "start",
+          "mode": "guess"
+        },
+        "plan_needs": null,
+        "control_decision": "chat",
+        "control_action": "",
+        "control_params": {}
+      },
+      "correct": true,
+      "mismatch": ""
+    },
+    {
+      "id": "C13",
+      "group": "culture",
+      "text": "玩同音接龙",
+      "expected": {
+        "tool": "idiom_game",
+        "args": {
+          "action": "start",
+          "mode": "chain",
+          "homophone": true
+        },
+        "kind": "direct"
+      },
+      "actual": {
+        "kind": "direct",
+        "reason": "idiom_start",
+        "tool": "idiom_game",
+        "arguments": {
+          "action": "start",
+          "mode": "chain",
+          "homophone": true
+        },
+        "plan_needs": null,
+        "control_decision": "chat",
+        "control_action": "",
+        "control_params": {}
+      },
+      "correct": true,
+      "mismatch": ""
+    },
+    {
+      "id": "C14",
+      "group": "culture",
+      "text": "日字怎么读",
+      "expected": {
+        "tool": "get_culture_content",
+        "args": {
+          "kind": "hanzi",
+          "title": "日"
+        },
+        "kind": "direct"
+      },
+      "actual": {
+        "kind": "direct",
+        "reason": "hanzi_lookup",
+        "tool": "get_culture_content",
+        "arguments": {
+          "kind": "hanzi",
+          "title": "日"
+        },
+        "plan_needs": null,
+        "control_decision": "chat",
+        "control_action": "",
+        "control_params": {}
+      },
+      "correct": true,
+      "mismatch": ""
+    },
+    {
+      "id": "C15",
+      "group": "culture",
+      "text": "山字可以组什么词",
+      "expected": {
+        "tool": "get_culture_content",
+        "args": {
+          "kind": "hanzi",
+          "title": "山"
+        },
+        "kind": "direct"
+      },
+      "actual": {
+        "kind": "direct",
+        "reason": "hanzi_lookup",
+        "tool": "get_culture_content",
+        "arguments": {
+          "kind": "hanzi",
+          "title": "山"
+        },
+        "plan_needs": null,
+        "control_decision": "chat",
+        "control_action": "",
+        "control_params": {}
+      },
+      "correct": true,
+      "mismatch": ""
+    },
+    {
+      "id": "C16",
+      "group": "culture",
+      "text": "火字什么意思",
+      "expected": {
+        "tool": "get_culture_content",
+        "args": {
+          "kind": "hanzi",
+          "title": "火"
+        },
+        "kind": "direct"
+      },
+      "actual": {
+        "kind": "direct",
+        "reason": "hanzi_lookup",
+        "tool": "get_culture_content",
+        "arguments": {
+          "kind": "hanzi",
+          "title": "火"
+        },
+        "plan_needs": null,
+        "control_decision": "chat",
+        "control_action": "",
+        "control_params": {}
+      },
+      "correct": true,
+      "mismatch": ""
+    },
+    {
+      "id": "C17",
+      "group": "culture",
+      "text": "来一个睡前故事",
+      "expected": {
+        "tool": "get_culture_content",
+        "args": {
+          "kind": "story"
+        },
+        "kind": "direct"
+      },
+      "actual": {
+        "kind": "direct",
+        "reason": "bedtime_story",
+        "tool": "get_culture_content",
+        "arguments": {
+          "kind": "story"
+        },
+        "plan_needs": null,
+        "control_decision": "chat",
+        "control_action": "",
+        "control_params": {}
+      },
+      "correct": true,
+      "mismatch": ""
+    },
+    {
+      "id": "C18",
+      "group": "culture",
+      "text": "讲个恐龙冒险故事",
+      "expected": {
+        "kind": "chat"
+      },
+      "actual": {
+        "kind": "chat",
+        "reason": "creative_story",
+        "tool": null,
+        "arguments": null,
+        "plan_needs": null,
+        "control_decision": "chat",
+        "control_action": "",
+        "control_params": {}
+      },
+      "correct": true,
+      "mismatch": "kind=chat/creative_story"
+    },
+    {
+      "id": "C19",
+      "group": "culture",
+      "text": "讲一个太空探险的故事",
+      "expected": {
+        "kind": "chat"
+      },
+      "actual": {
+        "kind": "chat",
+        "reason": "creative_story",
+        "tool": null,
+        "arguments": null,
+        "plan_needs": null,
+        "control_decision": "chat",
+        "control_action": "",
+        "control_params": {}
+      },
+      "correct": true,
+      "mismatch": "kind=chat/creative_story"
+    },
+    {
+      "id": "C20",
+      "group": "culture",
+      "text": "开始太空探险故事",
+      "expected": {
+        "tool": "story_adventure",
+        "args": {
+          "action": "start",
+          "theme": "太空探险"
+        },
+        "kind": "direct"
+      },
+      "actual": {
+        "kind": "direct",
+        "reason": "story_start",
+        "tool": "story_adventure",
+        "arguments": {
+          "action": "start",
+          "theme": "太空探险"
+        },
+        "plan_needs": null,
+        "control_decision": "chat",
+        "control_action": "",
+        "control_params": {}
+      },
+      "correct": true,
+      "mismatch": ""
+    },
+    {
+      "id": "C21",
+      "group": "culture",
+      "text": "开始互动故事",
+      "expected": {
+        "tool": "story_adventure",
+        "args": {
+          "action": "start",
+          "theme": "太空探险"
+        },
+        "kind": "direct"
+      },
+      "actual": {
+        "kind": "direct",
+        "reason": "story_start",
+        "tool": "story_adventure",
+        "arguments": {
+          "action": "start",
+          "theme": "太空探险"
+        },
+        "plan_needs": null,
+        "control_decision": "chat",
+        "control_action": "",
+        "control_params": {}
+      },
+      "correct": true,
+      "mismatch": ""
+    },
+    {
+      "id": "C22",
+      "group": "culture",
+      "text": "来一首李白的诗",
+      "expected": {
+        "tool": "get_culture_content",
+        "args": {
+          "kind": "poem",
+          "author": "李白"
+        },
+        "kind": "direct"
+      },
+      "actual": {
+        "kind": "chat",
+        "reason": "unmatched",
+        "tool": null,
+        "arguments": null,
+        "plan_needs": null,
+        "control_decision": "chat",
+        "control_action": "",
+        "control_params": {}
+      },
+      "correct": false,
+      "mismatch": "kind=chat/unmatched"
+    },
+    {
+      "id": "C23",
+      "group": "culture",
+      "text": "守株待兔是什么意思",
+      "expected": {
+        "tool": "get_culture_content",
+        "args": {
+          "kind": "idiom",
+          "title": "守株待兔"
+        },
+        "kind": "direct"
+      },
+      "actual": {
+        "kind": "chat",
+        "reason": "unmatched",
+        "tool": null,
+        "arguments": null,
+        "plan_needs": null,
+        "control_decision": "chat",
+        "control_action": "",
+        "control_params": {}
+      },
+      "correct": false,
+      "mismatch": "kind=chat/unmatched"
+    },
+    {
+      "id": "C24",
+      "group": "culture",
+      "text": "明的拼音是什么",
+      "expected": {
+        "tool": "get_culture_content",
+        "args": {
+          "kind": "hanzi",
+          "title": "明"
+        },
+        "kind": "direct"
+      },
+      "actual": {
+        "kind": "chat",
+        "reason": "unmatched",
+        "tool": null,
+        "arguments": null,
+        "plan_needs": null,
+        "control_decision": "chat",
+        "control_action": "",
+        "control_params": {}
+      },
+      "correct": false,
+      "mismatch": "kind=chat/unmatched"
+    },
+    {
+      "id": "C25",
+      "group": "culture",
+      "text": "再给我讲一个成语故事",
+      "expected": {
+        "tool": "get_culture_content",
+        "args": {
+          "kind": "idiom"
+        },
+        "kind": "direct"
+      },
+      "actual": {
+        "kind": "chat",
+        "reason": "unmatched",
+        "tool": null,
+        "arguments": null,
+        "plan_needs": null,
+        "control_decision": "chat",
+        "control_action": "",
+        "control_params": {}
+      },
+      "correct": false,
+      "mismatch": "kind=chat/unmatched"
+    },
+    {
+      "id": "C26",
+      "group": "culture",
+      "text": "开始背《静夜思》",
+      "expected": {
+        "tool": "poetry_recite",
+        "args": {
+          "action": "start",
+          "title": "静夜思"
+        },
+        "kind": "direct"
+      },
+      "actual": {
+        "kind": "direct",
+        "reason": "poetry_start",
+        "tool": "poetry_recite",
+        "arguments": {
+          "action": "start",
+          "title": "静夜思"
+        },
+        "plan_needs": null,
+        "control_decision": "chat",
+        "control_action": "",
+        "control_params": {}
+      },
+      "correct": true,
+      "mismatch": ""
+    },
+    {
+      "id": "C27",
+      "group": "culture",
+      "text": "给我讲一个睡前故事",
+      "expected": {
+        "tool": "get_culture_content",
+        "args": {
+          "kind": "story"
+        },
+        "kind": "direct"
+      },
+      "actual": {
+        "kind": "direct",
+        "reason": "bedtime_story",
+        "tool": "get_culture_content",
+        "arguments": {
+          "kind": "story"
+        },
+        "plan_needs": null,
+        "control_decision": "chat",
+        "control_action": "",
+        "control_params": {}
+      },
+      "correct": true,
+      "mismatch": ""
+    },
+    {
+      "id": "A01",
+      "group": "activities",
+      "text": "猜数字",
+      "expected": {
+        "tool": "riddle_game",
+        "args": {
+          "action": "start",
+          "mode": "number"
+        },
+        "kind": "direct"
+      },
+      "actual": {
+        "kind": "direct",
+        "reason": "riddle_start",
+        "tool": "riddle_game",
+        "arguments": {
+          "action": "start",
+          "mode": "number"
+        },
+        "plan_needs": null,
+        "control_decision": "chat",
+        "control_action": "",
+        "control_params": {}
+      },
+      "correct": true,
+      "mismatch": ""
+    },
+    {
+      "id": "A02",
+      "group": "activities",
+      "text": "我们来猜谜语",
+      "expected": {
+        "tool": "riddle_game",
+        "args": {
+          "action": "start",
+          "mode": "riddle"
+        },
+        "kind": "direct"
+      },
+      "actual": {
+        "kind": "direct",
+        "reason": "riddle_start",
+        "tool": "riddle_game",
+        "arguments": {
+          "action": "start",
+          "mode": "riddle"
+        },
+        "plan_needs": null,
+        "control_decision": "chat",
+        "control_action": "",
+        "control_params": {}
+      },
+      "correct": true,
+      "mismatch": ""
+    },
+    {
+      "id": "A03",
+      "group": "activities",
+      "text": "猜个谜语吧",
+      "expected": {
+        "tool": "riddle_game",
+        "args": {
+          "action": "start",
+          "mode": "riddle"
+        },
+        "kind": "direct"
+      },
+      "actual": {
+        "kind": "direct",
+        "reason": "riddle_start",
+        "tool": "riddle_game",
+        "arguments": {
+          "action": "start",
+          "mode": "riddle"
+        },
+        "plan_needs": null,
+        "control_decision": "chat",
+        "control_action": "",
+        "control_params": {}
+      },
+      "correct": true,
+      "mismatch": ""
+    },
+    {
+      "id": "A04",
+      "group": "activities",
+      "text": "玩猜数字游戏，一到五十",
+      "expected": {
+        "tool": "riddle_game",
+        "args": {
+          "action": "start",
+          "mode": "number"
+        },
+        "kind": "direct"
+      },
+      "actual": {
+        "kind": "direct",
+        "reason": "riddle_start",
+        "tool": "riddle_game",
+        "arguments": {
+          "action": "start",
+          "mode": "number"
+        },
+        "plan_needs": null,
+        "control_decision": "chat",
+        "control_action": "",
+        "control_params": {}
+      },
+      "correct": true,
+      "mismatch": ""
+    },
+    {
+      "id": "A05",
+      "group": "activities",
+      "text": "我想玩猜数字",
+      "expected": {
+        "tool": "riddle_game",
+        "args": {
+          "action": "start",
+          "mode": "number"
+        },
+        "kind": "direct"
+      },
+      "actual": {
+        "kind": "direct",
+        "reason": "riddle_start",
+        "tool": "riddle_game",
+        "arguments": {
+          "action": "start",
+          "mode": "number"
+        },
+        "plan_needs": null,
+        "control_decision": "chat",
+        "control_action": "",
+        "control_params": {}
+      },
+      "correct": true,
+      "mismatch": ""
+    },
+    {
+      "id": "A06",
+      "group": "activities",
+      "text": "来玩猜谜语",
+      "expected": {
+        "tool": "riddle_game",
+        "args": {
+          "action": "start",
+          "mode": "riddle"
+        },
+        "kind": "direct"
+      },
+      "actual": {
+        "kind": "direct",
+        "reason": "riddle_start",
+        "tool": "riddle_game",
+        "arguments": {
+          "action": "start",
+          "mode": "riddle"
+        },
+        "plan_needs": null,
+        "control_decision": "chat",
+        "control_action": "",
+        "control_params": {}
+      },
+      "correct": true,
+      "mismatch": ""
+    },
+    {
+      "id": "A07",
+      "group": "activities",
+      "text": "出个谜语",
+      "expected": {
+        "tool": "riddle_game",
+        "args": {
+          "action": "start",
+          "mode": "riddle"
+        },
+        "kind": "direct"
+      },
+      "actual": {
+        "kind": "direct",
+        "reason": "riddle_start",
+        "tool": "riddle_game",
+        "arguments": {
+          "action": "start",
+          "mode": "riddle"
+        },
+        "plan_needs": null,
+        "control_decision": "chat",
+        "control_action": "",
+        "control_params": {}
+      },
+      "correct": true,
+      "mismatch": ""
+    },
+    {
+      "id": "A08",
+      "group": "activities",
+      "text": "百科闯关",
+      "expected": {
+        "tool": "knowledge_quiz",
+        "args": {
+          "action": "start",
+          "topic": "mixed"
+        },
+        "kind": "direct"
+      },
+      "actual": {
+        "kind": "direct",
+        "reason": "knowledge_start",
+        "tool": "knowledge_quiz",
+        "arguments": {
+          "action": "start",
+          "topic": "mixed"
+        },
+        "plan_needs": null,
+        "control_decision": "chat",
+        "control_action": "",
+        "control_params": {}
+      },
+      "correct": true,
+      "mismatch": ""
+    },
+    {
+      "id": "A09",
+      "group": "activities",
+      "text": "开始知识闯关",
+      "expected": {
+        "tool": "knowledge_quiz",
+        "args": {
+          "action": "start",
+          "topic": "mixed"
+        },
+        "kind": "direct"
+      },
+      "actual": {
+        "kind": "direct",
+        "reason": "knowledge_start",
+        "tool": "knowledge_quiz",
+        "arguments": {
+          "action": "start",
+          "topic": "mixed"
+        },
+        "plan_needs": null,
+        "control_decision": "chat",
+        "control_action": "",
+        "control_params": {}
+      },
+      "correct": true,
+      "mismatch": ""
+    },
+    {
+      "id": "A10",
+      "group": "activities",
+      "text": "我们来玩知识问答",
+      "expected": {
+        "tool": "knowledge_quiz",
+        "args": {
+          "action": "start",
+          "topic": "mixed"
+        },
+        "kind": "direct"
+      },
+      "actual": {
+        "kind": "direct",
+        "reason": "knowledge_start",
+        "tool": "knowledge_quiz",
+        "arguments": {
+          "action": "start",
+          "topic": "mixed"
+        },
+        "plan_needs": null,
+        "control_decision": "chat",
+        "control_action": "",
+        "control_params": {}
+      },
+      "correct": true,
+      "mismatch": ""
+    },
+    {
+      "id": "A11",
+      "group": "activities",
+      "text": "开始英语点餐",
+      "expected": {
+        "tool": "english_roleplay",
+        "args": {
+          "action": "start",
+          "scenario": "restaurant"
+        },
+        "kind": "direct"
+      },
+      "actual": {
+        "kind": "direct",
+        "reason": "english_start",
+        "tool": "english_roleplay",
+        "arguments": {
+          "action": "start",
+          "scenario": "restaurant"
+        },
+        "plan_needs": null,
+        "control_decision": "chat",
+        "control_action": "",
+        "control_params": {}
+      },
+      "correct": true,
+      "mismatch": ""
+    },
+    {
+      "id": "A12",
+      "group": "activities",
+      "text": "陪我练英语购物",
+      "expected": {
+        "tool": "english_roleplay",
+        "args": {
+          "action": "start",
+          "scenario": "shopping"
+        },
+        "kind": "direct"
+      },
+      "actual": {
+        "kind": "direct",
+        "reason": "english_start",
+        "tool": "english_roleplay",
+        "arguments": {
+          "action": "start",
+          "scenario": "shopping"
+        },
+        "plan_needs": null,
+        "control_decision": "chat",
+        "control_action": "",
+        "control_params": {}
+      },
+      "correct": true,
+      "mismatch": ""
+    },
+    {
+      "id": "A13",
+      "group": "activities",
+      "text": "练单词",
+      "expected": {
+        "tool": "english_roleplay",
+        "args": {
+          "action": "start",
+          "scenario": "vocab"
+        },
+        "kind": "direct"
+      },
+      "actual": {
+        "kind": "direct",
+        "reason": "english_start",
+        "tool": "english_roleplay",
+        "arguments": {
+          "action": "start",
+          "scenario": "vocab"
+        },
+        "plan_needs": null,
+        "control_decision": "chat",
+        "control_action": "",
+        "control_params": {}
+      },
+      "correct": true,
+      "mismatch": ""
+    },
+    {
+      "id": "A14",
+      "group": "activities",
+      "text": "用英语自我介绍",
+      "expected": {
+        "tool": "english_roleplay",
+        "args": {
+          "action": "start",
+          "scenario": "self_intro"
+        },
+        "kind": "direct"
+      },
+      "actual": {
+        "kind": "direct",
+        "reason": "english_start",
+        "tool": "english_roleplay",
+        "arguments": {
+          "action": "start",
+          "scenario": "self_intro"
+        },
+        "plan_needs": null,
+        "control_decision": "chat",
+        "control_action": "",
+        "control_params": {}
+      },
+      "correct": true,
+      "mismatch": ""
+    },
+    {
+      "id": "A15",
+      "group": "activities",
+      "text": "英语面试",
+      "expected": {
+        "tool": "english_roleplay",
+        "args": {
+          "action": "start",
+          "scenario": "interview"
+        },
+        "kind": "direct"
+      },
+      "actual": {
+        "kind": "direct",
+        "reason": "english_start",
+        "tool": "english_roleplay",
+        "arguments": {
+          "action": "start",
+          "scenario": "interview"
+        },
+        "plan_needs": null,
+        "control_decision": "chat",
+        "control_action": "",
+        "control_params": {}
+      },
+      "correct": true,
+      "mismatch": ""
+    },
+    {
+      "id": "A16",
+      "group": "activities",
+      "text": "来练几道单词",
+      "expected": {
+        "tool": "english_roleplay",
+        "args": {
+          "action": "start",
+          "scenario": "vocab"
+        },
+        "kind": "direct"
+      },
+      "actual": {
+        "kind": "direct",
+        "reason": "english_start",
+        "tool": "english_roleplay",
+        "arguments": {
+          "action": "start",
+          "scenario": "vocab"
+        },
+        "plan_needs": null,
+        "control_decision": "chat",
+        "control_action": "",
+        "control_params": {}
+      },
+      "correct": true,
+      "mismatch": ""
+    },
+    {
+      "id": "A17",
+      "group": "activities",
+      "text": "我要玩成语接龙",
+      "expected": {
+        "tool": "idiom_game",
+        "args": {
+          "action": "start",
+          "mode": "chain"
+        },
+        "kind": "direct"
+      },
+      "actual": {
+        "kind": "direct",
+        "reason": "idiom_start",
+        "tool": "idiom_game",
+        "arguments": {
+          "action": "start",
+          "mode": "chain"
+        },
+        "plan_needs": null,
+        "control_decision": "chat",
+        "control_action": "",
+        "control_params": {}
+      },
+      "correct": true,
+      "mismatch": ""
+    },
+    {
+      "id": "A18",
+      "group": "activities",
+      "text": "我们来猜成语吧",
+      "expected": {
+        "tool": "idiom_game",
+        "args": {
+          "action": "start",
+          "mode": "guess"
+        },
+        "kind": "direct"
+      },
+      "actual": {
+        "kind": "direct",
+        "reason": "idiom_start",
+        "tool": "idiom_game",
+        "arguments": {
+          "action": "start",
+          "mode": "guess"
+        },
+        "plan_needs": null,
+        "control_decision": "chat",
+        "control_action": "",
+        "control_params": {}
+      },
+      "correct": true,
+      "mismatch": ""
+    },
+    {
+      "id": "A19",
+      "group": "activities",
+      "text": "来一道恐龙题",
+      "expected": {
+        "tool": "knowledge_quiz",
+        "args": {
+          "action": "start",
+          "topic": "dinosaur"
+        },
+        "kind": "direct"
+      },
+      "actual": {
+        "kind": "clarify",
+        "reason": "quiz_count_out_of_range",
+        "tool": null,
+        "arguments": null,
+        "plan_needs": null,
+        "control_decision": "chat",
+        "control_action": "",
+        "control_params": {}
+      },
+      "correct": false,
+      "mismatch": "kind=clarify/quiz_count_out_of_range"
+    },
+    {
+      "id": "A20",
+      "group": "activities",
+      "text": "来一道天文题",
+      "expected": {
+        "tool": "knowledge_quiz",
+        "args": {
+          "action": "start",
+          "topic": "astronomy"
+        },
+        "kind": "direct"
+      },
+      "actual": {
+        "kind": "clarify",
+        "reason": "quiz_count_out_of_range",
+        "tool": null,
+        "arguments": null,
+        "plan_needs": null,
+        "control_decision": "chat",
+        "control_action": "",
+        "control_params": {}
+      },
+      "correct": false,
+      "mismatch": "kind=clarify/quiz_count_out_of_range"
+    },
+    {
+      "id": "A21",
+      "group": "activities",
+      "text": "开始英语面试",
+      "expected": {
+        "tool": "english_roleplay",
+        "args": {
+          "action": "start",
+          "scenario": "interview"
+        },
+        "kind": "direct"
+      },
+      "actual": {
+        "kind": "direct",
+        "reason": "english_start",
+        "tool": "english_roleplay",
+        "arguments": {
+          "action": "start",
+          "scenario": "interview"
+        },
+        "plan_needs": null,
+        "control_decision": "chat",
+        "control_action": "",
+        "control_params": {}
+      },
+      "correct": true,
+      "mismatch": ""
+    },
+    {
+      "id": "A22",
+      "group": "activities",
+      "text": "开始英语问路",
+      "expected": {
+        "tool": "english_roleplay",
+        "args": {
+          "action": "start",
+          "scenario": "directions"
+        },
+        "kind": "direct"
+      },
+      "actual": {
+        "kind": "direct",
+        "reason": "english_start",
+        "tool": "english_roleplay",
+        "arguments": {
+          "action": "start",
+          "scenario": "directions"
+        },
+        "plan_needs": null,
+        "control_decision": "chat",
+        "control_action": "",
+        "control_params": {}
+      },
+      "correct": true,
+      "mismatch": ""
+    },
+    {
+      "id": "A23",
+      "group": "activities",
+      "text": "陪我练英语点餐",
+      "expected": {
+        "tool": "english_roleplay",
+        "args": {
+          "action": "start",
+          "scenario": "restaurant"
+        },
+        "kind": "direct"
+      },
+      "actual": {
+        "kind": "direct",
+        "reason": "english_start",
+        "tool": "english_roleplay",
+        "arguments": {
+          "action": "start",
+          "scenario": "restaurant"
+        },
+        "plan_needs": null,
+        "control_decision": "chat",
+        "control_action": "",
+        "control_params": {}
+      },
+      "correct": true,
+      "mismatch": ""
+    },
+    {
+      "id": "A24",
+      "group": "activities",
+      "text": "来玩猜谜语游戏",
+      "expected": {
+        "tool": "riddle_game",
+        "args": {
+          "action": "start",
+          "mode": "riddle"
+        },
+        "kind": "direct"
+      },
+      "actual": {
+        "kind": "direct",
+        "reason": "riddle_start",
+        "tool": "riddle_game",
+        "arguments": {
+          "action": "start",
+          "mode": "riddle"
+        },
+        "plan_needs": null,
+        "control_decision": "chat",
+        "control_action": "",
+        "control_params": {}
+      },
+      "correct": true,
+      "mismatch": ""
+    },
+    {
+      "id": "C01",
+      "group": "control",
+      "text": "音量调到三十",
+      "expected": {
+        "decision": "execute",
+        "action": "set_volume",
+        "params": {
+          "percent": 30
+        },
+        "kind": "control"
+      },
+      "actual": {
+        "kind": "chat",
+        "reason": "unmatched",
+        "tool": null,
+        "arguments": null,
+        "plan_needs": null,
+        "control_decision": "execute",
+        "control_action": "set_volume",
+        "control_params": {
+          "percent": 30
+        }
+      },
+      "correct": true,
+      "mismatch": ""
+    },
+    {
+      "id": "C02",
+      "group": "control",
+      "text": "声音小一点",
+      "expected": {
+        "decision": "execute",
+        "action": "adjust_volume",
+        "params": {
+          "delta": -10
+        },
+        "kind": "control"
+      },
+      "actual": {
+        "kind": "chat",
+        "reason": "unmatched",
+        "tool": null,
+        "arguments": null,
+        "plan_needs": null,
+        "control_decision": "execute",
+        "control_action": "adjust_volume",
+        "control_params": {
+          "delta": -10
+        }
+      },
+      "correct": true,
+      "mismatch": ""
+    },
+    {
+      "id": "C03",
+      "group": "control",
+      "text": "大点声",
+      "expected": {
+        "decision": "execute",
+        "action": "adjust_volume",
+        "params": {
+          "delta": 10
+        },
+        "kind": "control"
+      },
+      "actual": {
+        "kind": "chat",
+        "reason": "unmatched",
+        "tool": null,
+        "arguments": null,
+        "plan_needs": null,
+        "control_decision": "execute",
+        "control_action": "adjust_volume",
+        "control_params": {
+          "delta": 10
+        }
+      },
+      "correct": true,
+      "mismatch": ""
+    },
+    {
+      "id": "C04",
+      "group": "control",
+      "text": "静音",
+      "expected": {
+        "decision": "execute",
+        "action": "set_mute",
+        "params": {
+          "enabled": true
+        },
+        "kind": "control"
+      },
+      "actual": {
+        "kind": "chat",
+        "reason": "unmatched",
+        "tool": null,
+        "arguments": null,
+        "plan_needs": null,
+        "control_decision": "execute",
+        "control_action": "set_mute",
+        "control_params": {
+          "enabled": true
+        }
+      },
+      "correct": true,
+      "mismatch": ""
+    },
+    {
+      "id": "C05",
+      "group": "control",
+      "text": "取消静音",
+      "expected": {
+        "decision": "execute",
+        "action": "set_mute",
+        "params": {
+          "enabled": false
+        },
+        "kind": "control"
+      },
+      "actual": {
+        "kind": "chat",
+        "reason": "unmatched",
+        "tool": null,
+        "arguments": null,
+        "plan_needs": null,
+        "control_decision": "execute",
+        "control_action": "set_mute",
+        "control_params": {
+          "enabled": false
+        }
+      },
+      "correct": true,
+      "mismatch": ""
+    },
+    {
+      "id": "C06",
+      "group": "control",
+      "text": "屏幕亮度调到五十",
+      "expected": {
+        "decision": "execute",
+        "action": "set_brightness",
+        "params": {
+          "percent": 50
+        },
+        "kind": "control"
+      },
+      "actual": {
+        "kind": "chat",
+        "reason": "unmatched",
+        "tool": null,
+        "arguments": null,
+        "plan_needs": null,
+        "control_decision": "execute",
+        "control_action": "set_brightness",
+        "control_params": {
+          "percent": 50
+        }
+      },
+      "correct": true,
+      "mismatch": ""
+    },
+    {
+      "id": "C07",
+      "group": "control",
+      "text": "屏幕暗一点",
+      "expected": {
+        "decision": "execute",
+        "action": "adjust_brightness",
+        "params": {
+          "delta": -10
+        },
+        "kind": "control"
+      },
+      "actual": {
+        "kind": "chat",
+        "reason": "unmatched",
+        "tool": null,
+        "arguments": null,
+        "plan_needs": null,
+        "control_decision": "execute",
+        "control_action": "adjust_brightness",
+        "control_params": {
+          "delta": -10
+        }
+      },
+      "correct": true,
+      "mismatch": ""
+    },
+    {
+      "id": "C08",
+      "group": "control",
+      "text": "关屏",
+      "expected": {
+        "decision": "execute",
+        "action": "set_screen",
+        "params": {
+          "on": false
+        },
+        "kind": "control"
+      },
+      "actual": {
+        "kind": "chat",
+        "reason": "unmatched",
+        "tool": null,
+        "arguments": null,
+        "plan_needs": null,
+        "control_decision": "execute",
+        "control_action": "set_screen",
+        "control_params": {
+          "on": false
+        }
+      },
+      "correct": true,
+      "mismatch": ""
+    },
+    {
+      "id": "C09",
+      "group": "control",
+      "text": "开屏",
+      "expected": {
+        "decision": "execute",
+        "action": "set_screen",
+        "params": {
+          "on": true
+        },
+        "kind": "control"
+      },
+      "actual": {
+        "kind": "chat",
+        "reason": "unmatched",
+        "tool": null,
+        "arguments": null,
+        "plan_needs": null,
+        "control_decision": "execute",
+        "control_action": "set_screen",
+        "control_params": {
+          "on": true
+        }
+      },
+      "correct": true,
+      "mismatch": ""
+    },
+    {
+      "id": "C10",
+      "group": "control",
+      "text": "打开灯光",
+      "expected": {
+        "decision": "execute",
+        "action": "set_led",
+        "params": {
+          "mode": "solid"
+        },
+        "kind": "control"
+      },
+      "actual": {
+        "kind": "chat",
+        "reason": "unmatched",
+        "tool": null,
+        "arguments": null,
+        "plan_needs": null,
+        "control_decision": "execute",
+        "control_action": "set_led",
+        "control_params": {
+          "mode": "solid"
+        }
+      },
+      "correct": true,
+      "mismatch": ""
+    },
+    {
+      "id": "C11",
+      "group": "control",
+      "text": "把灯调成蓝色",
+      "expected": {
+        "decision": "execute",
+        "action": "set_led",
+        "params": {
+          "color": "blue"
+        },
+        "kind": "control"
+      },
+      "actual": {
+        "kind": "chat",
+        "reason": "unmatched",
+        "tool": null,
+        "arguments": null,
+        "plan_needs": null,
+        "control_decision": "execute",
+        "control_action": "set_led",
+        "control_params": {
+          "color": "blue"
+        }
+      },
+      "correct": true,
+      "mismatch": ""
+    },
+    {
+      "id": "C12",
+      "group": "control",
+      "text": "打开故事模式",
+      "expected": {
+        "decision": "execute",
+        "action": "set_scene",
+        "params": {
+          "name": "story"
+        },
+        "kind": "control"
+      },
+      "actual": {
+        "kind": "chat",
+        "reason": "unmatched",
+        "tool": null,
+        "arguments": null,
+        "plan_needs": null,
+        "control_decision": "execute",
+        "control_action": "set_scene",
+        "control_params": {
+          "name": "story"
+        }
+      },
+      "correct": true,
+      "mismatch": ""
+    },
+    {
+      "id": "C13",
+      "group": "control",
+      "text": "退出故事模式",
+      "expected": {
+        "decision": "execute",
+        "action": "set_scene",
+        "params": {
+          "name": "normal"
+        },
+        "kind": "control"
+      },
+      "actual": {
+        "kind": "chat",
+        "reason": "unmatched",
+        "tool": null,
+        "arguments": null,
+        "plan_needs": null,
+        "control_decision": "execute",
+        "control_action": "set_scene",
+        "control_params": {
+          "name": "normal"
+        }
+      },
+      "correct": true,
+      "mismatch": ""
+    },
+    {
+      "id": "C14",
+      "group": "control",
+      "text": "语速慢一点",
+      "expected": {
+        "decision": "execute",
+        "action": "change_speech_rate",
+        "params": {
+          "delta": -50
+        },
+        "kind": "control"
+      },
+      "actual": {
+        "kind": "chat",
+        "reason": "unmatched",
+        "tool": null,
+        "arguments": null,
+        "plan_needs": null,
+        "control_decision": "execute",
+        "control_action": "change_speech_rate",
+        "control_params": {
+          "delta": -50
+        }
+      },
+      "correct": true,
+      "mismatch": ""
+    },
+    {
+      "id": "C15",
+      "group": "control",
+      "text": "语速快一点",
+      "expected": {
+        "decision": "execute",
+        "action": "change_speech_rate",
+        "params": {
+          "delta": 50
+        },
+        "kind": "control"
+      },
+      "actual": {
+        "kind": "chat",
+        "reason": "unmatched",
+        "tool": null,
+        "arguments": null,
+        "plan_needs": null,
+        "control_decision": "execute",
+        "control_action": "change_speech_rate",
+        "control_params": {
+          "delta": 50
+        }
+      },
+      "correct": true,
+      "mismatch": ""
+    },
+    {
+      "id": "C16",
+      "group": "control",
+      "text": "查看电量",
+      "expected": {
+        "decision": "execute",
+        "action": "get_status",
+        "params": {
+          "section": "battery"
+        },
+        "kind": "control"
+      },
+      "actual": {
+        "kind": "chat",
+        "reason": "unmatched",
+        "tool": null,
+        "arguments": null,
+        "plan_needs": null,
+        "control_decision": "execute",
+        "control_action": "get_status",
+        "control_params": {
+          "section": "battery"
+        }
+      },
+      "correct": true,
+      "mismatch": ""
+    },
+    {
+      "id": "C17",
+      "group": "control",
+      "text": "打开字幕",
+      "expected": {
+        "decision": "execute",
+        "action": "set_captions",
+        "params": {
+          "enabled": true
+        },
+        "kind": "control"
+      },
+      "actual": {
+        "kind": "chat",
+        "reason": "unmatched",
+        "tool": null,
+        "arguments": null,
+        "plan_needs": null,
+        "control_decision": "execute",
+        "control_action": "set_captions",
+        "control_params": {
+          "enabled": true
+        }
+      },
+      "correct": true,
+      "mismatch": ""
+    },
+    {
+      "id": "C18",
+      "group": "control",
+      "text": "关闭字幕",
+      "expected": {
+        "decision": "execute",
+        "action": "set_captions",
+        "params": {
+          "enabled": false
+        },
+        "kind": "control"
+      },
+      "actual": {
+        "kind": "chat",
+        "reason": "unmatched",
+        "tool": null,
+        "arguments": null,
+        "plan_needs": null,
+        "control_decision": "execute",
+        "control_action": "set_captions",
+        "control_params": {
+          "enabled": false
+        }
+      },
+      "correct": true,
+      "mismatch": ""
+    },
+    {
+      "id": "C19",
+      "group": "control",
+      "text": "把音量调到一百",
+      "expected": {
+        "decision": "execute",
+        "action": "set_volume",
+        "params": {
+          "percent": 100
+        },
+        "kind": "control"
+      },
+      "actual": {
+        "kind": "chat",
+        "reason": "unmatched",
+        "tool": null,
+        "arguments": null,
+        "plan_needs": null,
+        "control_decision": "execute",
+        "control_action": "set_volume",
+        "control_params": {
+          "percent": 100
+        }
+      },
+      "correct": true,
+      "mismatch": ""
+    },
+    {
+      "id": "C20",
+      "group": "control",
+      "text": "屏幕亮一点",
+      "expected": {
+        "decision": "execute",
+        "action": "adjust_brightness",
+        "params": {
+          "delta": 10
+        },
+        "kind": "control"
+      },
+      "actual": {
+        "kind": "chat",
+        "reason": "unmatched",
+        "tool": null,
+        "arguments": null,
+        "plan_needs": null,
+        "control_decision": "execute",
+        "control_action": "adjust_brightness",
+        "control_params": {
+          "delta": 10
+        }
+      },
+      "correct": true,
+      "mismatch": ""
+    },
+    {
+      "id": "C21",
+      "group": "control",
+      "text": "现在音量多少",
+      "expected": {
+        "decision": "execute",
+        "action": "get_status",
+        "params": {
+          "section": "audio"
+        },
+        "kind": "control"
+      },
+      "actual": {
+        "kind": "chat",
+        "reason": "unmatched",
+        "tool": null,
+        "arguments": null,
+        "plan_needs": null,
+        "control_decision": "execute",
+        "control_action": "get_status",
+        "control_params": {
+          "section": "audio"
+        }
+      },
+      "correct": true,
+      "mismatch": ""
+    },
+    {
+      "id": "C22",
+      "group": "control",
+      "text": "音量调大一点",
+      "expected": {
+        "decision": "execute",
+        "action": "adjust_volume",
+        "params": {
+          "delta": 10
+        },
+        "kind": "control"
+      },
+      "actual": {
+        "kind": "chat",
+        "reason": "unmatched",
+        "tool": null,
+        "arguments": null,
+        "plan_needs": null,
+        "control_decision": "execute",
+        "control_action": "adjust_volume",
+        "control_params": {
+          "delta": 10
+        }
+      },
+      "correct": true,
+      "mismatch": ""
+    },
+    {
+      "id": "C23",
+      "group": "control",
+      "text": "音量调小一点",
+      "expected": {
+        "decision": "execute",
+        "action": "adjust_volume",
+        "params": {
+          "delta": -10
+        },
+        "kind": "control"
+      },
+      "actual": {
+        "kind": "chat",
+        "reason": "unmatched",
+        "tool": null,
+        "arguments": null,
+        "plan_needs": null,
+        "control_decision": "execute",
+        "control_action": "adjust_volume",
+        "control_params": {
+          "delta": -10
+        }
+      },
+      "correct": true,
+      "mismatch": ""
+    },
+    {
+      "id": "C24",
+      "group": "control",
+      "text": "调低亮度",
+      "expected": {
+        "decision": "execute",
+        "action": "adjust_brightness",
+        "params": {
+          "delta": -10
+        },
+        "kind": "control"
+      },
+      "actual": {
+        "kind": "chat",
+        "reason": "unmatched",
+        "tool": null,
+        "arguments": null,
+        "plan_needs": null,
+        "control_decision": "chat",
+        "control_action": "",
+        "control_params": {}
+      },
+      "correct": false,
+      "mismatch": "control.decision=chat"
+    },
+    {
+      "id": "C25",
+      "group": "control",
+      "text": "静音一下吧",
+      "expected": {
+        "decision": "execute",
+        "action": "set_mute",
+        "params": {
+          "enabled": true
+        },
+        "kind": "control"
+      },
+      "actual": {
+        "kind": "chat",
+        "reason": "unmatched",
+        "tool": null,
+        "arguments": null,
+        "plan_needs": null,
+        "control_decision": "chat",
+        "control_action": "",
+        "control_params": {}
+      },
+      "correct": false,
+      "mismatch": "control.decision=chat"
+    },
+    {
+      "id": "C26",
+      "group": "control",
+      "text": "调高音量",
+      "expected": {
+        "decision": "execute",
+        "action": "adjust_volume",
+        "params": {
+          "delta": 10
+        },
+        "kind": "control"
+      },
+      "actual": {
+        "kind": "chat",
+        "reason": "unmatched",
+        "tool": null,
+        "arguments": null,
+        "plan_needs": null,
+        "control_decision": "execute",
+        "control_action": "adjust_volume",
+        "control_params": {
+          "delta": 10
+        }
+      },
+      "correct": true,
+      "mismatch": ""
+    },
+    {
+      "id": "C01",
+      "group": "chat",
+      "text": "你好",
+      "expected": {
+        "kind": "chat"
+      },
+      "actual": {
+        "kind": "chat",
+        "reason": "unmatched",
+        "tool": null,
+        "arguments": null,
+        "plan_needs": null,
+        "control_decision": "chat",
+        "control_action": "",
+        "control_params": {}
+      },
+      "correct": true,
+      "mismatch": "kind=chat/unmatched"
+    },
+    {
+      "id": "C02",
+      "group": "chat",
+      "text": "我今天考试考得很好",
+      "expected": {
+        "kind": "chat"
+      },
+      "actual": {
+        "kind": "chat",
+        "reason": "unmatched",
+        "tool": null,
+        "arguments": null,
+        "plan_needs": null,
+        "control_decision": "chat",
+        "control_action": "",
+        "control_params": {}
+      },
+      "correct": true,
+      "mismatch": "kind=chat/unmatched"
+    },
+    {
+      "id": "C03",
+      "group": "chat",
+      "text": "你喜欢什么颜色",
+      "expected": {
+        "kind": "chat"
+      },
+      "actual": {
+        "kind": "chat",
+        "reason": "unmatched",
+        "tool": null,
+        "arguments": null,
+        "plan_needs": null,
+        "control_decision": "chat",
+        "control_action": "",
+        "control_params": {}
+      },
+      "correct": true,
+      "mismatch": "kind=chat/unmatched"
+    },
+    {
+      "id": "C04",
+      "group": "chat",
+      "text": "我们聊聊天吧",
+      "expected": {
+        "kind": "chat"
+      },
+      "actual": {
+        "kind": "chat",
+        "reason": "unmatched",
+        "tool": null,
+        "arguments": null,
+        "plan_needs": null,
+        "control_decision": "chat",
+        "control_action": "",
+        "control_params": {}
+      },
+      "correct": true,
+      "mismatch": "kind=chat/unmatched"
+    },
+    {
+      "id": "C05",
+      "group": "chat",
+      "text": "谢谢你",
+      "expected": {
+        "kind": "chat"
+      },
+      "actual": {
+        "kind": "chat",
+        "reason": "unmatched",
+        "tool": null,
+        "arguments": null,
+        "plan_needs": null,
+        "control_decision": "chat",
+        "control_action": "",
+        "control_params": {}
+      },
+      "correct": true,
+      "mismatch": "kind=chat/unmatched"
+    },
+    {
+      "id": "C06",
+      "group": "chat",
+      "text": "我不开心",
+      "expected": {
+        "kind": "chat"
+      },
+      "actual": {
+        "kind": "chat",
+        "reason": "unmatched",
+        "tool": null,
+        "arguments": null,
+        "plan_needs": null,
+        "control_decision": "chat",
+        "control_action": "",
+        "control_params": {}
+      },
+      "correct": true,
+      "mismatch": "kind=chat/unmatched"
+    },
+    {
+      "id": "C07",
+      "group": "chat",
+      "text": "晚安",
+      "expected": {
+        "kind": "chat"
+      },
+      "actual": {
+        "kind": "chat",
+        "reason": "unmatched",
+        "tool": null,
+        "arguments": null,
+        "plan_needs": null,
+        "control_decision": "chat",
+        "control_action": "",
+        "control_params": {}
+      },
+      "correct": true,
+      "mismatch": "kind=chat/unmatched"
+    },
+    {
+      "id": "C08",
+      "group": "chat",
+      "text": "你能做什么",
+      "expected": {
+        "kind": "chat"
+      },
+      "actual": {
+        "kind": "chat",
+        "reason": "unmatched",
+        "tool": null,
+        "arguments": null,
+        "plan_needs": null,
+        "control_decision": "chat",
+        "control_action": "",
+        "control_params": {}
+      },
+      "correct": true,
+      "mismatch": "kind=chat/unmatched"
+    },
+    {
+      "id": "C09",
+      "group": "chat",
+      "text": "什么是人工智能",
+      "expected": {
+        "kind": "chat"
+      },
+      "actual": {
+        "kind": "chat",
+        "reason": "unmatched",
+        "tool": null,
+        "arguments": null,
+        "plan_needs": null,
+        "control_decision": "chat",
+        "control_action": "",
+        "control_params": {}
+      },
+      "correct": true,
+      "mismatch": "kind=chat/unmatched"
+    },
+    {
+      "id": "C10",
+      "group": "chat",
+      "text": "帮我写一首诗",
+      "expected": {
+        "kind": "chat"
+      },
+      "actual": {
+        "kind": "chat",
+        "reason": "unmatched",
+        "tool": null,
+        "arguments": null,
+        "plan_needs": null,
+        "control_decision": "chat",
+        "control_action": "",
+        "control_params": {}
+      },
+      "correct": true,
+      "mismatch": "kind=chat/unmatched"
+    },
+    {
+      "id": "C11",
+      "group": "chat",
+      "text": "随便聊聊",
+      "expected": {
+        "kind": "chat"
+      },
+      "actual": {
+        "kind": "chat",
+        "reason": "unmatched",
+        "tool": null,
+        "arguments": null,
+        "plan_needs": null,
+        "control_decision": "chat",
+        "control_action": "",
+        "control_params": {}
+      },
+      "correct": true,
+      "mismatch": "kind=chat/unmatched"
+    },
+    {
+      "id": "C12",
+      "group": "chat",
+      "text": "今天心情不错",
+      "expected": {
+        "kind": "chat"
+      },
+      "actual": {
+        "kind": "chat",
+        "reason": "unmatched",
+        "tool": null,
+        "arguments": null,
+        "plan_needs": null,
+        "control_decision": "chat",
+        "control_action": "",
+        "control_params": {}
+      },
+      "correct": true,
+      "mismatch": "kind=chat/unmatched"
+    },
+    {
+      "id": "C13",
+      "group": "chat",
+      "text": "我有点累了",
+      "expected": {
+        "kind": "chat"
+      },
+      "actual": {
+        "kind": "chat",
+        "reason": "unmatched",
+        "tool": null,
+        "arguments": null,
+        "plan_needs": null,
+        "control_decision": "chat",
+        "control_action": "",
+        "control_params": {}
+      },
+      "correct": true,
+      "mismatch": "kind=chat/unmatched"
+    },
+    {
+      "id": "C14",
+      "group": "chat",
+      "text": "你叫什么名字",
+      "expected": {
+        "kind": "chat"
+      },
+      "actual": {
+        "kind": "chat",
+        "reason": "unmatched",
+        "tool": null,
+        "arguments": null,
+        "plan_needs": null,
+        "control_decision": "chat",
+        "control_action": "",
+        "control_params": {}
+      },
+      "correct": true,
+      "mismatch": "kind=chat/unmatched"
+    },
+    {
+      "id": "C15",
+      "group": "chat",
+      "text": "为什么天空是蓝色的",
+      "expected": {
+        "kind": "chat"
+      },
+      "actual": {
+        "kind": "chat",
+        "reason": "unmatched",
+        "tool": null,
+        "arguments": null,
+        "plan_needs": null,
+        "control_decision": "chat",
+        "control_action": "",
+        "control_params": {}
+      },
+      "correct": true,
+      "mismatch": "kind=chat/unmatched"
+    },
+    {
+      "id": "C16",
+      "group": "chat",
+      "text": "我最好的朋友今天没来上学",
+      "expected": {
+        "kind": "chat"
+      },
+      "actual": {
+        "kind": "chat",
+        "reason": "unmatched",
+        "tool": null,
+        "arguments": null,
+        "plan_needs": null,
+        "control_decision": "chat",
+        "control_action": "",
+        "control_params": {}
+      },
+      "correct": true,
+      "mismatch": "kind=chat/unmatched"
+    },
+    {
+      "id": "C17",
+      "group": "chat",
+      "text": "帮我起个名字",
+      "expected": {
+        "kind": "chat"
+      },
+      "actual": {
+        "kind": "chat",
+        "reason": "unmatched",
+        "tool": null,
+        "arguments": null,
+        "plan_needs": null,
+        "control_decision": "chat",
+        "control_action": "",
+        "control_params": {}
+      },
+      "correct": true,
+      "mismatch": "kind=chat/unmatched"
+    },
+    {
+      "id": "C18",
+      "group": "chat",
+      "text": "你会唱歌吗",
+      "expected": {
+        "kind": "chat"
+      },
+      "actual": {
+        "kind": "chat",
+        "reason": "unmatched",
+        "tool": null,
+        "arguments": null,
+        "plan_needs": null,
+        "control_decision": "chat",
+        "control_action": "",
+        "control_params": {}
+      },
+      "correct": true,
+      "mismatch": "kind=chat/unmatched"
+    },
+    {
+      "id": "C19",
+      "group": "chat",
+      "text": "今天有什么好玩的",
+      "expected": {
+        "kind": "chat"
+      },
+      "actual": {
+        "kind": "chat",
+        "reason": "unmatched",
+        "tool": null,
+        "arguments": null,
+        "plan_needs": null,
+        "control_decision": "chat",
+        "control_action": "",
+        "control_params": {}
+      },
+      "correct": true,
+      "mismatch": "kind=chat/unmatched"
+    },
+    {
+      "id": "C20",
+      "group": "chat",
+      "text": "我想听你说说话",
+      "expected": {
+        "kind": "chat"
+      },
+      "actual": {
+        "kind": "chat",
+        "reason": "unmatched",
+        "tool": null,
+        "arguments": null,
+        "plan_needs": null,
+        "control_decision": "chat",
+        "control_action": "",
+        "control_params": {}
+      },
+      "correct": true,
+      "mismatch": "kind=chat/unmatched"
+    },
+    {
+      "id": "C21",
+      "group": "chat",
+      "text": "我们班今天赢了比赛",
+      "expected": {
+        "kind": "chat"
+      },
+      "actual": {
+        "kind": "chat",
+        "reason": "unmatched",
+        "tool": null,
+        "arguments": null,
+        "plan_needs": null,
+        "control_decision": "chat",
+        "control_action": "",
+        "control_params": {}
+      },
+      "correct": true,
+      "mismatch": "kind=chat/unmatched"
+    },
+    {
+      "id": "C22",
+      "group": "chat",
+      "text": "下雨天可以做什么",
+      "expected": {
+        "kind": "chat"
+      },
+      "actual": {
+        "kind": "direct",
+        "reason": "weather",
+        "tool": "get_weather",
+        "arguments": {
+          "days": 1
+        },
+        "plan_needs": [
+          "rain"
+        ],
+        "control_decision": "chat",
+        "control_action": "",
+        "control_params": {}
+      },
+      "correct": false,
+      "mismatch": "kind=direct/weather"
+    },
+    {
+      "id": "C23",
+      "group": "chat",
+      "text": "你喜欢吃什么",
+      "expected": {
+        "kind": "chat"
+      },
+      "actual": {
+        "kind": "chat",
+        "reason": "unmatched",
+        "tool": null,
+        "arguments": null,
+        "plan_needs": null,
+        "control_decision": "chat",
+        "control_action": "",
+        "control_params": {}
+      },
+      "correct": true,
+      "mismatch": "kind=chat/unmatched"
+    },
+    {
+      "id": "C24",
+      "group": "chat",
+      "text": "你能陪我聊会儿吗",
+      "expected": {
+        "kind": "chat"
+      },
+      "actual": {
+        "kind": "chat",
+        "reason": "unmatched",
+        "tool": null,
+        "arguments": null,
+        "plan_needs": null,
+        "control_decision": "chat",
+        "control_action": "",
+        "control_params": {}
+      },
+      "correct": true,
+      "mismatch": "kind=chat/unmatched"
+    }
+  ]
+}

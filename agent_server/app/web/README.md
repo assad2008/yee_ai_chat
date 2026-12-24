@@ -1,6 +1,6 @@
 # Yee Agent Server 管理后台前端
 
-`/admin` 管理后台的前端源码（Yee Agent Server 2.2.0）。**无打包步骤**：FastAPI 直接托管 HTML/CSS/ES Module，浏览器原生加载，改完刷新页面即可生效。
+`/admin` 管理后台的前端源码（Yee Agent Server 2.3.0）。**无打包步骤**：FastAPI 直接托管 HTML/CSS/ES Module，浏览器原生加载，改完刷新页面即可生效。
 
 ## 目录结构
 

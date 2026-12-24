@@ -1,0 +1,687 @@
+{
+  "metric": "11.2 活动恢复",
+  "measured_at": "2026-12-24T16:15:41+08:00",
+  "scope": "固定回归脚本：7 种活动，真实会话管线 + 真实模型（模型只负责措辞，状态由活动引擎维护）；断点含提示/答题、暂停、报时插话、恢复、题面重播。",
+  "total": 7,
+  "passed": 7,
+  "all_passed": true,
+  "scenarios": [
+    {
+      "name": "math_quiz",
+      "kind": "quiz",
+      "ok": true,
+      "steps": [
+        {
+          "text": "来五道二十以内的加法题",
+          "route": "quiz_start_specific",
+          "state": {
+            "index": 1,
+            "total": 5,
+            "attempts": 0,
+            "correct_count": 0,
+            "paused": false,
+            "question": "12 加 5 等于多少？",
+            "version": 1
+          }
+        },
+        {
+          "text": "提示一下",
+          "route": "quiz_hint",
+          "state": {
+            "index": 1,
+            "total": 5,
+            "attempts": 0,
+            "correct_count": 0,
+            "paused": false,
+            "question": "12 加 5 等于多少？",
+            "version": 1
+          }
+        },
+        {
+          "text": "先暂停",
+          "route": "quiz_pause",
+          "state": {
+            "index": 1,
+            "total": 5,
+            "attempts": 0,
+            "correct_count": 0,
+            "paused": true,
+            "question": "12 加 5 等于多少？",
+            "version": 2
+          }
+        },
+        {
+          "text": "现在几点了",
+          "route": "get_current_datetime",
+          "state": {
+            "index": 1,
+            "total": 5,
+            "attempts": 0,
+            "correct_count": 0,
+            "paused": true,
+            "question": "12 加 5 等于多少？",
+            "version": 2
+          }
+        },
+        {
+          "text": "继续口算",
+          "route": "quiz_resume",
+          "state": {
+            "index": 1,
+            "total": 5,
+            "attempts": 0,
+            "correct_count": 0,
+            "paused": false,
+            "question": "12 加 5 等于多少？",
+            "version": 3
+          }
+        },
+        {
+          "text": "我没听清",
+          "route": "quiz_replay",
+          "state": {
+            "index": 1,
+            "total": 5,
+            "attempts": 0,
+            "correct_count": 0,
+            "paused": false,
+            "question": "12 加 5 等于多少？",
+            "version": 3
+          }
+        }
+      ]
+    },
+    {
+      "name": "poetry_recite",
+      "kind": "poetry",
+      "ok": true,
+      "steps": [
+        {
+          "text": "背《静夜思》",
+          "route": "poetry_start",
+          "state": {
+            "activity_id": "poetry:poem-001",
+            "title": "静夜思",
+            "author": "李白",
+            "cursor": 1,
+            "total_lines": 4,
+            "retries": {},
+            "paused": false
+          }
+        },
+        {
+          "text": "提示一下",
+          "route": "poetry_hint",
+          "state": {
+            "activity_id": "poetry:poem-001",
+            "title": "静夜思",
+            "author": "李白",
+            "cursor": 1,
+            "total_lines": 4,
+            "retries": {},
+            "paused": false
+          }
+        },
+        {
+          "text": "先暂停",
+          "route": "poetry_pause",
+          "state": {
+            "activity_id": "poetry:poem-001",
+            "title": "静夜思",
+            "author": "李白",
+            "cursor": 1,
+            "total_lines": 4,
+            "retries": {},
+            "paused": true
+          }
+        },
+        {
+          "text": "现在几点了",
+          "route": "get_current_datetime",
+          "state": {
+            "activity_id": "poetry:poem-001",
+            "title": "静夜思",
+            "author": "李白",
+            "cursor": 1,
+            "total_lines": 4,
+            "retries": {},
+            "paused": true
+          }
+        },
+        {
+          "text": "继续背诗",
+          "route": "poetry_resume",
+          "state": {
+            "activity_id": "poetry:poem-001",
+            "title": "静夜思",
+            "author": "李白",
+            "cursor": 1,
+            "total_lines": 4,
+            "retries": {},
+            "paused": false
+          }
+        },
+        {
+          "text": "我没听清",
+          "route": "poetry_replay",
+          "state": {
+            "activity_id": "poetry:poem-001",
+            "title": "静夜思",
+            "author": "李白",
+            "cursor": 1,
+            "total_lines": 4,
+            "retries": {},
+            "paused": false
+          }
+        }
+      ]
+    },
+    {
+      "name": "idiom_game",
+      "kind": "idiom",
+      "ok": true,
+      "steps": [
+        {
+          "text": "成语接龙",
+          "route": "idiom_start",
+          "state": {
+            "activity_id": "idiom:chain:谢天谢地",
+            "mode": "chain",
+            "current": "谢天谢地",
+            "expected_char": "地",
+            "score": 0,
+            "used_count": 1,
+            "paused": false
+          }
+        },
+        {
+          "text": "提示一下",
+          "route": "idiom_hint",
+          "state": {
+            "activity_id": "idiom:chain:谢天谢地",
+            "mode": "chain",
+            "current": "谢天谢地",
+            "expected_char": "地",
+            "score": 0,
+            "used_count": 1,
+            "paused": false
+          }
+        },
+        {
+          "text": "先暂停",
+          "route": "idiom_pause",
+          "state": {
+            "activity_id": "idiom:chain:谢天谢地",
+            "mode": "chain",
+            "current": "谢天谢地",
+            "expected_char": "地",
+            "score": 0,
+            "used_count": 1,
+            "paused": true
+          }
+        },
+        {
+          "text": "现在几点了",
+          "route": "get_current_datetime",
+          "state": {
+            "activity_id": "idiom:chain:谢天谢地",
+            "mode": "chain",
+            "current": "谢天谢地",
+            "expected_char": "地",
+            "score": 0,
+            "used_count": 1,
+            "paused": true
+          }
+        },
+        {
+          "text": "继续成语接龙",
+          "route": "idiom_resume",
+          "state": {
+            "activity_id": "idiom:chain:谢天谢地",
+            "mode": "chain",
+            "current": "谢天谢地",
+            "expected_char": "地",
+            "score": 0,
+            "used_count": 1,
+            "paused": false
+          }
+        },
+        {
+          "text": "我没听清",
+          "route": "idiom_replay",
+          "state": {
+            "activity_id": "idiom:chain:谢天谢地",
+            "mode": "chain",
+            "current": "谢天谢地",
+            "expected_char": "地",
+            "score": 0,
+            "used_count": 1,
+            "paused": false
+          }
+        }
+      ]
+    },
+    {
+      "name": "story_adventure",
+      "kind": "story",
+      "ok": true,
+      "steps": [
+        {
+          "text": "开始太空探险故事",
+          "route": "story_start",
+          "state": {
+            "activity_id": "story:太空探险",
+            "scene_id": "arrival",
+            "scene_text": "飞船降落在一颗蓝色星球上。森林里有一盏灯在闪，城堡门口留着一排脚印。你的背包里有手电筒、电池和急救包，机器人小星跟在你身边。队长，你想先去哪儿？可以说去森林、去城堡、查看脚印，或者把物品送给小星。",
+            "facts": [
+              "飞船降落在蓝色星球",
+              "森林里有一盏灯在闪",
+              "城堡门口有一排脚印",
+              "机器人小星跟着队长"
+            ],
+            "backpack": [
+              "手电筒",
+              "电池",
+              "急救包"
+            ],
+            "used_items": [],
+            "turn_count": 0,
+            "paused": false
+          }
+        },
+        {
+          "text": "把电池送给小星",
+          "route": "story_answer",
+          "state": {
+            "activity_id": "story:太空探险",
+            "scene_id": "robot_powered",
+            "scene_text": "机器人小星接过电池，胸口的灯亮了起来。它高兴地说：“谢谢你，队长！”现在小星电量充足。背包里只剩下手电筒和急救包。",
+            "facts": [
+              "飞船降落在蓝色星球",
+              "森林里有一盏灯在闪",
+              "城堡门口有一排脚印",
+              "机器人小星跟着队长",
+              "已把电池送给机器人小星"
+            ],
+            "backpack": [
+              "手电筒",
+              "急救包"
+            ],
+            "used_items": [
+              "电池"
+            ],
+            "turn_count": 1,
+            "paused": false
+          }
+        },
+        {
+          "text": "先暂停",
+          "route": "story_pause",
+          "state": {
+            "activity_id": "story:太空探险",
+            "scene_id": "robot_powered",
+            "scene_text": "机器人小星接过电池，胸口的灯亮了起来。它高兴地说：“谢谢你，队长！”现在小星电量充足。背包里只剩下手电筒和急救包。",
+            "facts": [
+              "飞船降落在蓝色星球",
+              "森林里有一盏灯在闪",
+              "城堡门口有一排脚印",
+              "机器人小星跟着队长",
+              "已把电池送给机器人小星"
+            ],
+            "backpack": [
+              "手电筒",
+              "急救包"
+            ],
+            "used_items": [
+              "电池"
+            ],
+            "turn_count": 1,
+            "paused": true
+          }
+        },
+        {
+          "text": "现在几点了",
+          "route": "get_current_datetime",
+          "state": {
+            "activity_id": "story:太空探险",
+            "scene_id": "robot_powered",
+            "scene_text": "机器人小星接过电池，胸口的灯亮了起来。它高兴地说：“谢谢你，队长！”现在小星电量充足。背包里只剩下手电筒和急救包。",
+            "facts": [
+              "飞船降落在蓝色星球",
+              "森林里有一盏灯在闪",
+              "城堡门口有一排脚印",
+              "机器人小星跟着队长",
+              "已把电池送给机器人小星"
+            ],
+            "backpack": [
+              "手电筒",
+              "急救包"
+            ],
+            "used_items": [
+              "电池"
+            ],
+            "turn_count": 1,
+            "paused": true
+          }
+        },
+        {
+          "text": "继续冒险",
+          "route": "story_resume",
+          "state": {
+            "activity_id": "story:太空探险",
+            "scene_id": "robot_powered",
+            "scene_text": "机器人小星接过电池，胸口的灯亮了起来。它高兴地说：“谢谢你，队长！”现在小星电量充足。背包里只剩下手电筒和急救包。",
+            "facts": [
+              "飞船降落在蓝色星球",
+              "森林里有一盏灯在闪",
+              "城堡门口有一排脚印",
+              "机器人小星跟着队长",
+              "已把电池送给机器人小星"
+            ],
+            "backpack": [
+              "手电筒",
+              "急救包"
+            ],
+            "used_items": [
+              "电池"
+            ],
+            "turn_count": 1,
+            "paused": false
+          }
+        },
+        {
+          "text": "我没听清",
+          "route": "story_replay",
+          "state": {
+            "activity_id": "story:太空探险",
+            "scene_id": "robot_powered",
+            "scene_text": "机器人小星接过电池，胸口的灯亮了起来。它高兴地说：“谢谢你，队长！”现在小星电量充足。背包里只剩下手电筒和急救包。",
+            "facts": [
+              "飞船降落在蓝色星球",
+              "森林里有一盏灯在闪",
+              "城堡门口有一排脚印",
+              "机器人小星跟着队长",
+              "已把电池送给机器人小星"
+            ],
+            "backpack": [
+              "手电筒",
+              "急救包"
+            ],
+            "used_items": [
+              "电池"
+            ],
+            "turn_count": 1,
+            "paused": false
+          }
+        }
+      ]
+    },
+    {
+      "name": "riddle_game",
+      "kind": "riddle",
+      "ok": true,
+      "steps": [
+        {
+          "text": "猜数字",
+          "route": "riddle_start",
+          "state": {
+            "activity_id": "riddle:number:1:100",
+            "mode": "number",
+            "low": 1,
+            "high": 100,
+            "attempts": 0,
+            "score": 0,
+            "paused": false
+          }
+        },
+        {
+          "text": "提示一下",
+          "route": "riddle_hint",
+          "state": {
+            "activity_id": "riddle:number:1:100",
+            "mode": "number",
+            "low": 1,
+            "high": 100,
+            "attempts": 0,
+            "score": 0,
+            "paused": false
+          }
+        },
+        {
+          "text": "先暂停",
+          "route": "riddle_pause",
+          "state": {
+            "activity_id": "riddle:number:1:100",
+            "mode": "number",
+            "low": 1,
+            "high": 100,
+            "attempts": 0,
+            "score": 0,
+            "paused": true
+          }
+        },
+        {
+          "text": "现在几点了",
+          "route": "get_current_datetime",
+          "state": {
+            "activity_id": "riddle:number:1:100",
+            "mode": "number",
+            "low": 1,
+            "high": 100,
+            "attempts": 0,
+            "score": 0,
+            "paused": true
+          }
+        },
+        {
+          "text": "继续猜数字",
+          "route": "riddle_resume",
+          "state": {
+            "activity_id": "riddle:number:1:100",
+            "mode": "number",
+            "low": 1,
+            "high": 100,
+            "attempts": 0,
+            "score": 0,
+            "paused": false
+          }
+        },
+        {
+          "text": "我没听清",
+          "route": "riddle_replay",
+          "state": {
+            "activity_id": "riddle:number:1:100",
+            "mode": "number",
+            "low": 1,
+            "high": 100,
+            "attempts": 0,
+            "score": 0,
+            "paused": false
+          }
+        }
+      ]
+    },
+    {
+      "name": "knowledge_quiz",
+      "kind": "knowledge",
+      "ok": true,
+      "steps": [
+        {
+          "text": "百科闯关",
+          "route": "knowledge_start",
+          "state": {
+            "activity_id": "knowledge:mixed",
+            "question_id": "kq-astro-004",
+            "question_number": 1,
+            "total": 5,
+            "score": 0,
+            "attempts": 0,
+            "answered": 0,
+            "revealed": false,
+            "paused": false
+          }
+        },
+        {
+          "text": "提示一下",
+          "route": "knowledge_hint",
+          "state": {
+            "activity_id": "knowledge:mixed",
+            "question_id": "kq-astro-004",
+            "question_number": 1,
+            "total": 5,
+            "score": 0,
+            "attempts": 0,
+            "answered": 0,
+            "revealed": false,
+            "paused": false
+          }
+        },
+        {
+          "text": "先暂停",
+          "route": "knowledge_pause",
+          "state": {
+            "activity_id": "knowledge:mixed",
+            "question_id": "kq-astro-004",
+            "question_number": 1,
+            "total": 5,
+            "score": 0,
+            "attempts": 0,
+            "answered": 0,
+            "revealed": false,
+            "paused": true
+          }
+        },
+        {
+          "text": "现在几点了",
+          "route": "get_current_datetime",
+          "state": {
+            "activity_id": "knowledge:mixed",
+            "question_id": "kq-astro-004",
+            "question_number": 1,
+            "total": 5,
+            "score": 0,
+            "attempts": 0,
+            "answered": 0,
+            "revealed": false,
+            "paused": true
+          }
+        },
+        {
+          "text": "继续闯关",
+          "route": "knowledge_resume",
+          "state": {
+            "activity_id": "knowledge:mixed",
+            "question_id": "kq-astro-004",
+            "question_number": 1,
+            "total": 5,
+            "score": 0,
+            "attempts": 0,
+            "answered": 0,
+            "revealed": false,
+            "paused": false
+          }
+        },
+        {
+          "text": "我没听清",
+          "route": "knowledge_replay",
+          "state": {
+            "activity_id": "knowledge:mixed",
+            "question_id": "kq-astro-004",
+            "question_number": 1,
+            "total": 5,
+            "score": 0,
+            "attempts": 0,
+            "answered": 0,
+            "revealed": false,
+            "paused": false
+          }
+        }
+      ]
+    },
+    {
+      "name": "english_roleplay",
+      "kind": "english",
+      "ok": true,
+      "steps": [
+        {
+          "text": "开始英语点餐",
+          "route": "english_start",
+          "state": {
+            "activity_id": "english:scenario:restaurant",
+            "scenario_id": "restaurant",
+            "index": 0,
+            "step_number": 1,
+            "steps_completed": 0,
+            "attempts": 0,
+            "paused": false
+          }
+        },
+        {
+          "text": "I'd like some noodles, please.",
+          "route": "english_answer",
+          "state": {
+            "activity_id": "english:scenario:restaurant",
+            "scenario_id": "restaurant",
+            "index": 1,
+            "step_number": 2,
+            "steps_completed": 1,
+            "attempts": 0,
+            "paused": false
+          }
+        },
+        {
+          "text": "先暂停",
+          "route": "english_pause",
+          "state": {
+            "activity_id": "english:scenario:restaurant",
+            "scenario_id": "restaurant",
+            "index": 1,
+            "step_number": 2,
+            "steps_completed": 1,
+            "attempts": 0,
+            "paused": true
+          }
+        },
+        {
+          "text": "现在几点了",
+          "route": "get_current_datetime",
+          "state": {
+            "activity_id": "english:scenario:restaurant",
+            "scenario_id": "restaurant",
+            "index": 1,
+            "step_number": 2,
+            "steps_completed": 1,
+            "attempts": 0,
+            "paused": true
+          }
+        },
+        {
+          "text": "继续英语",
+          "route": "english_resume",
+          "state": {
+            "activity_id": "english:scenario:restaurant",
+            "scenario_id": "restaurant",
+            "index": 1,
+            "step_number": 2,
+            "steps_completed": 1,
+            "attempts": 0,
+            "paused": false
+          }
+        },
+        {
+          "text": "我没听清",
+          "route": "english_replay",
+          "state": {
+            "activity_id": "english:scenario:restaurant",
+            "scenario_id": "restaurant",
+            "index": 1,
+            "step_number": 2,
+            "steps_completed": 1,
+            "attempts": 0,
+            "paused": false
+          }
+        }
+      ]
+    }
+  ]
+}

@@ -119,13 +119,35 @@ class TurnState:
     pending_assistant_text: str = ""
     pending_reasoning: str = ""
     pending_quiz_commit: tuple | None = None
+    pending_activity_commit: tuple | None = None
     pending_context_updates: dict | None = None
+    # Phase-three effects staged with a checked reply.  They become durable
+    # only after the activity/quiz state commit succeeds and the reply passes
+    # the normal audit path.
+    pending_practice: list[dict] = field(default_factory=list)
+    profile_id: int | None = None
+    commit_conflict: bool = False
+    conflict_tool: str = ""
     tool_task: asyncio.Task | None = None
+    # 一轮可能并发执行多项只读查询；父回合持有全部子任务，供取消时统一回收。
+    tool_tasks: set[asyncio.Task] = field(default_factory=set)
+    # 不透明逻辑调用编号只在回合内递增，不携带工具参数或用户原文。
+    tool_call_seq: int = 0
     tool_cache: dict = field(default_factory=dict)
     tool_inflight: dict = field(default_factory=dict)
+    query_started_at: float = 0.0
+    query_elapsed_ms: int = 0
+    query_dedup_hits: int = 0
+    query_incomplete: list[str] = field(default_factory=list)
+    plan_needs: list[dict] = field(default_factory=list)
     quiz_mutated: bool = False
     quiz_mutation_key: str = ""
     quiz_mutation_result: str = ""
+    activity_mutated: bool = False
+    activity_mutation_key: str = ""
+    activity_mutation_result: str = ""
+    activity_started: str = ""
+    dialogue_advice: bool = False
     last_tool_name: str = ""
     last_tool_status: str = ""
     tool_ms: int = 0

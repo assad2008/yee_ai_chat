@@ -1,6 +1,7 @@
 """FastAPI app: Beken WebSocket audio -> self-hosted ASR/LLM/TTS agent."""
 from __future__ import annotations
 
+import asyncio
 import logging
 import mimetypes
 import time
@@ -15,6 +16,8 @@ from .agent.tools import ToolRegistry
 from .api.routes import admin as admin_routes
 from .api.routes import admin_auth as admin_auth_routes
 from .api.routes import admin_devices as admin_device_routes
+from .api.routes import admin_content as admin_content_routes
+from .api.routes import admin_profiles as admin_profile_routes
 from .api.routes import device as device_routes
 from .api.routes import health as health_routes
 from .api.routes import websocket as websocket_routes
@@ -22,6 +25,8 @@ from .core.admin_auth import AdminAuthError, AdminStore
 from .core.devices import DeviceStore
 from .core.diagnostics import TurnDiagnosticsStore
 from .core.paths import WEB_DIR
+from .core.profile_store import ProfileStore
+from .knowledge.content_store import ContentResourceStore
 from .core.preflight import run_preflight
 from .core.prompt_presets import PromptPresetStore
 from .core.prompt_stages import PROMPT_POLICY_VERSION, get_stage
@@ -152,6 +157,28 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
         store = SessionStore(settings.db_path)
         store.init()
+        profiles = ProfileStore(settings.data_dir / "profiles.db")
+        app.state.profiles = profiles
+        content_store = ContentResourceStore(
+            settings.data_dir / "content_resources.json"
+        )
+        app.state.content_store = content_store
+        retention_task = None
+
+        async def _retention_worker() -> None:
+            while True:
+                try:
+                    await asyncio.to_thread(
+                        profiles.purge_expired,
+                        retention_days=int(settings.profile_retention_days or 0),
+                    )
+                except asyncio.CancelledError:
+                    raise
+                except Exception:
+                    logger.warning("profile retention cleanup failed", exc_info=True)
+                await asyncio.sleep(3600)
+
+        retention_task = asyncio.create_task(_retention_worker())
 
         admin_store = AdminStore(settings.data_dir / "admin.db")
         admin_store.init()
@@ -226,6 +253,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         # 运行期打开/关闭 tools_enabled 或 disabled_tools 可在下一轮立即生效。
         if not settings.mock_pipeline and settings.llm_provider != "mock":
             tools = ToolRegistry(settings)
+            tools.content_store = content_store
+            knowledge_manager = tools._activities.get("knowledge_quiz")
+            if knowledge_manager is not None:
+                knowledge_manager.content_store = content_store
             if settings.tools_enabled:
                 logger.info(
                     "agent tools enabled: %s",
@@ -255,6 +286,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             tools=tools,
             devices=devices,
             diagnostics=diagnostics,
+            profiles=profiles,
         )
         app.state.active_sessions = 0
         app.state.started_at = time.time()
@@ -288,6 +320,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         try:
             yield
         finally:
+            if retention_task is not None:
+                retention_task.cancel()
+                await asyncio.gather(retention_task, return_exceptions=True)
             if diagnostics is not None:
                 diagnostics.stop()
             if tools is not None:
@@ -364,6 +399,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(admin_auth_routes.router)
     app.include_router(admin_routes.router)
     app.include_router(admin_device_routes.router)
+    app.include_router(admin_profile_routes.router)
+    app.include_router(admin_content_routes.router)
     app.include_router(websocket_routes.router)
 
     @app.exception_handler(Exception)

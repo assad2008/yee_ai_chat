@@ -1,0 +1,3030 @@
+{
+  "metric": "11.2 组合请求覆盖率",
+  "measured_at": "2026-12-24T16:11:55+08:00",
+  "scope": "52 组多诉求样例；真实 QWeather（同一进程内按城市/日期缓存）；AgentServer 正式 plan->execute->evaluate 路径；每个样例独立会话",
+  "model_config": {
+    "llm_provider": "deepseek",
+    "llm_model": "deepseek-flash",
+    "default_city": "西安",
+    "timezone": "Asia/Shanghai",
+    "weather_host": "nn2pfwt5dn.re.qweatherapi.com"
+  },
+  "total_cases": 52,
+  "complete_cases": 52,
+  "coverage_rate": 1.0,
+  "target": 0.95,
+  "target_met": true,
+  "expected_need_count": 113,
+  "ok_need_count": 102,
+  "actual_query_success_rate": 0.9027,
+  "elapsed_s": 1.7,
+  "weather_calls": {
+    "live": 48,
+    "cached_hits": 35,
+    "live_ms_total": 2362,
+    "errors": [],
+    "keys": [
+      "air|西安",
+      "weather|西安|1",
+      "weather|西安|2",
+      "weather|西安|3",
+      "life|西安|[3]",
+      "air|北京",
+      "weather|北京|1",
+      "weather|北京|2",
+      "weather|北京|3",
+      "life|北京|[3]",
+      "air|上海",
+      "weather|上海|1",
+      "weather|上海|2",
+      "weather|上海|3",
+      "life|上海|[3]",
+      "air|成都",
+      "weather|成都|1",
+      "weather|成都|2",
+      "weather|成都|3",
+      "life|成都|[3]",
+      "air|杭州",
+      "weather|杭州|1",
+      "weather|杭州|2",
+      "weather|杭州|3",
+      "life|杭州|[3]",
+      "life|深圳|[3]",
+      "weather|深圳|1",
+      "weather|深圳|2",
+      "weather|深圳|3",
+      "life|南京|[3]",
+      "weather|南京|1",
+      "weather|南京|2",
+      "weather|南京|3",
+      "life|武汉|[3]",
+      "weather|武汉|1",
+      "weather|武汉|2",
+      "weather|武汉|3",
+      "life|天津|[3]",
+      "weather|天津|1",
+      "weather|天津|2",
+      "weather|天津|3",
+      "life|苏州|[3]",
+      "weather|苏州|1",
+      "weather|苏州|2",
+      "weather|苏州|3",
+      "air|深圳",
+      "air|广州",
+      "weather|广州|1"
+    ]
+  },
+  "cases": [
+    {
+      "id": "CB01",
+      "text": "今天西安天气和空气质量怎么样",
+      "expected": [
+        [
+          "西安",
+          "weather"
+        ],
+        [
+          "西安",
+          "air_quality"
+        ]
+      ],
+      "actual": [
+        {
+          "city": "",
+          "name": "weather",
+          "status": "ok",
+          "answer_source": "forecast_for_target_date"
+        },
+        {
+          "city": "",
+          "name": "air_quality",
+          "status": "ok",
+          "answer_source": "current_air"
+        }
+      ],
+      "pairs_match": true,
+      "statuses_ok": true,
+      "complete": true,
+      "reply": "今天（2026-12-24）西安天气多云，气温0到8℃。今天西安空气质量良，AQI为55，主要污染物是PM10。",
+      "ok_count": 2,
+      "expected_need_count": 2,
+      "route_kind": "plan",
+      "route_reason": "query_plan",
+      "tool_names": [
+        "get_weather",
+        "get_air_quality"
+      ],
+      "timing_ms": 178,
+      "turn": {
+        "route_kind": "plan",
+        "route_reason": "query_plan",
+        "tool_calls": [
+          {
+            "tool_name": "get_weather",
+            "status": "success",
+            "error_code": ""
+          },
+          {
+            "tool_name": "get_air_quality",
+            "status": "success",
+            "error_code": ""
+          }
+        ]
+      }
+    },
+    {
+      "id": "CB02",
+      "text": "明天西安下雨吗，穿什么衣服",
+      "expected": [
+        [
+          "西安",
+          "rain"
+        ],
+        [
+          "西安",
+          "clothing"
+        ]
+      ],
+      "actual": [
+        {
+          "city": "",
+          "name": "rain",
+          "status": "ok",
+          "answer_source": "forecast_for_target_date"
+        },
+        {
+          "city": "",
+          "name": "clothing",
+          "status": "ok",
+          "answer_source": "suggestion_from_temperature_wind_and_rain"
+        }
+      ],
+      "pairs_match": true,
+      "statuses_ok": true,
+      "complete": true,
+      "reply": "明天（2026-12-25）西安预计没有降水。根据明天预报气温-1到4℃，建议穿厚外套或棉服，注意保暖。",
+      "ok_count": 2,
+      "expected_need_count": 2,
+      "route_kind": "plan",
+      "route_reason": "query_plan",
+      "tool_names": [
+        "get_weather"
+      ],
+      "timing_ms": 36,
+      "turn": {
+        "route_kind": "plan",
+        "route_reason": "query_plan",
+        "tool_calls": [
+          {
+            "tool_name": "get_weather",
+            "status": "success",
+            "error_code": ""
+          }
+        ]
+      }
+    },
+    {
+      "id": "CB03",
+      "text": "后天西安天气怎么样，穿什么",
+      "expected": [
+        [
+          "西安",
+          "weather"
+        ],
+        [
+          "西安",
+          "clothing"
+        ]
+      ],
+      "actual": [
+        {
+          "city": "",
+          "name": "weather",
+          "status": "ok",
+          "answer_source": "forecast_for_target_date"
+        },
+        {
+          "city": "",
+          "name": "clothing",
+          "status": "ok",
+          "answer_source": "suggestion_from_temperature_wind_and_rain"
+        }
+      ],
+      "pairs_match": true,
+      "statuses_ok": true,
+      "complete": true,
+      "reply": "后天（2026-12-26）西安天气晴，气温-2到6℃。根据后天预报气温-2到6℃，建议穿厚外套或棉服，注意保暖。",
+      "ok_count": 2,
+      "expected_need_count": 2,
+      "route_kind": "plan",
+      "route_reason": "query_plan",
+      "tool_names": [
+        "get_weather"
+      ],
+      "timing_ms": 37,
+      "turn": {
+        "route_kind": "plan",
+        "route_reason": "query_plan",
+        "tool_calls": [
+          {
+            "tool_name": "get_weather",
+            "status": "success",
+            "error_code": ""
+          }
+        ]
+      }
+    },
+    {
+      "id": "CB04",
+      "text": "今天西安天气怎么样，空气质量怎么样，穿什么衣服",
+      "expected": [
+        [
+          "西安",
+          "weather"
+        ],
+        [
+          "西安",
+          "air_quality"
+        ],
+        [
+          "西安",
+          "clothing"
+        ]
+      ],
+      "actual": [
+        {
+          "city": "",
+          "name": "weather",
+          "status": "ok",
+          "answer_source": "forecast_for_target_date"
+        },
+        {
+          "city": "",
+          "name": "air_quality",
+          "status": "ok",
+          "answer_source": "current_air"
+        },
+        {
+          "city": "",
+          "name": "clothing",
+          "status": "ok",
+          "answer_source": "life_index_today"
+        }
+      ],
+      "pairs_match": true,
+      "statuses_ok": true,
+      "complete": true,
+      "reply": "今天（2026-12-24）西安天气多云，气温0到8℃。今天西安空气质量良，AQI为55，主要污染物是PM10。根据今天的穿衣指数，建议着厚外套加毛衣等服装。年老体弱者宜着大衣、呢外套加羊毛衫。",
+      "ok_count": 3,
+      "expected_need_count": 3,
+      "route_kind": "plan",
+      "route_reason": "query_plan",
+      "tool_names": [
+        "get_weather",
+        "get_life_index",
+        "get_air_quality"
+      ],
+      "timing_ms": 38,
+      "turn": {
+        "route_kind": "plan",
+        "route_reason": "query_plan",
+        "tool_calls": [
+          {
+            "tool_name": "get_weather",
+            "status": "success",
+            "error_code": ""
+          },
+          {
+            "tool_name": "get_life_index",
+            "status": "success",
+            "error_code": ""
+          },
+          {
+            "tool_name": "get_air_quality",
+            "status": "success",
+            "error_code": ""
+          }
+        ]
+      }
+    },
+    {
+      "id": "CB05",
+      "text": "明天西安下雨吗，空气质量怎么样",
+      "expected": [
+        [
+          "西安",
+          "rain"
+        ],
+        [
+          "西安",
+          "air_quality"
+        ]
+      ],
+      "actual": [
+        {
+          "city": "",
+          "name": "rain",
+          "status": "ok",
+          "answer_source": "forecast_for_target_date"
+        },
+        {
+          "city": "",
+          "name": "air_quality",
+          "status": "unsupported_future",
+          "answer_source": "unavailable_future"
+        }
+      ],
+      "pairs_match": true,
+      "statuses_ok": true,
+      "complete": true,
+      "reply": "明天（2026-12-25）西安预计没有降水。空气质量接口只能查询当前实况，无法确认明天（2026-12-25）的空气质量。",
+      "ok_count": 1,
+      "expected_need_count": 2,
+      "route_kind": "plan",
+      "route_reason": "query_plan",
+      "tool_names": [
+        "get_weather"
+      ],
+      "timing_ms": 1,
+      "turn": {
+        "route_kind": "plan",
+        "route_reason": "query_plan",
+        "tool_calls": [
+          {
+            "tool_name": "get_weather",
+            "status": "success",
+            "error_code": ""
+          }
+        ]
+      }
+    },
+    {
+      "id": "CB06",
+      "text": "今天北京天气和空气质量怎么样",
+      "expected": [
+        [
+          "北京",
+          "weather"
+        ],
+        [
+          "北京",
+          "air_quality"
+        ]
+      ],
+      "actual": [
+        {
+          "city": "",
+          "name": "weather",
+          "status": "ok",
+          "answer_source": "forecast_for_target_date"
+        },
+        {
+          "city": "",
+          "name": "air_quality",
+          "status": "ok",
+          "answer_source": "current_air"
+        }
+      ],
+      "pairs_match": true,
+      "statuses_ok": true,
+      "complete": true,
+      "reply": "今天（2026-12-24）北京天气阴，气温-4到2℃。今天北京空气质量良，AQI为96，主要污染物是PM2.5。",
+      "ok_count": 2,
+      "expected_need_count": 2,
+      "route_kind": "plan",
+      "route_reason": "query_plan",
+      "tool_names": [
+        "get_weather",
+        "get_air_quality"
+      ],
+      "timing_ms": 129,
+      "turn": {
+        "route_kind": "plan",
+        "route_reason": "query_plan",
+        "tool_calls": [
+          {
+            "tool_name": "get_weather",
+            "status": "success",
+            "error_code": ""
+          },
+          {
+            "tool_name": "get_air_quality",
+            "status": "success",
+            "error_code": ""
+          }
+        ]
+      }
+    },
+    {
+      "id": "CB07",
+      "text": "明天北京下雨吗，穿什么衣服",
+      "expected": [
+        [
+          "北京",
+          "rain"
+        ],
+        [
+          "北京",
+          "clothing"
+        ]
+      ],
+      "actual": [
+        {
+          "city": "",
+          "name": "rain",
+          "status": "ok",
+          "answer_source": "forecast_for_target_date"
+        },
+        {
+          "city": "",
+          "name": "clothing",
+          "status": "ok",
+          "answer_source": "suggestion_from_temperature_wind_and_rain"
+        }
+      ],
+      "pairs_match": true,
+      "statuses_ok": true,
+      "complete": true,
+      "reply": "明天（2026-12-25）北京预计没有降水。根据明天预报气温-11到-2℃，建议穿厚外套或棉服，注意保暖。",
+      "ok_count": 2,
+      "expected_need_count": 2,
+      "route_kind": "plan",
+      "route_reason": "query_plan",
+      "tool_names": [
+        "get_weather"
+      ],
+      "timing_ms": 32,
+      "turn": {
+        "route_kind": "plan",
+        "route_reason": "query_plan",
+        "tool_calls": [
+          {
+            "tool_name": "get_weather",
+            "status": "success",
+            "error_code": ""
+          }
+        ]
+      }
+    },
+    {
+      "id": "CB08",
+      "text": "后天北京天气怎么样，穿什么",
+      "expected": [
+        [
+          "北京",
+          "weather"
+        ],
+        [
+          "北京",
+          "clothing"
+        ]
+      ],
+      "actual": [
+        {
+          "city": "",
+          "name": "weather",
+          "status": "ok",
+          "answer_source": "forecast_for_target_date"
+        },
+        {
+          "city": "",
+          "name": "clothing",
+          "status": "ok",
+          "answer_source": "suggestion_from_temperature_wind_and_rain"
+        }
+      ],
+      "pairs_match": true,
+      "statuses_ok": true,
+      "complete": true,
+      "reply": "后天（2026-12-26）北京天气晴，气温-10到-2℃。根据后天预报气温-10到-2℃，建议穿厚外套或棉服，注意保暖。",
+      "ok_count": 2,
+      "expected_need_count": 2,
+      "route_kind": "plan",
+      "route_reason": "query_plan",
+      "tool_names": [
+        "get_weather"
+      ],
+      "timing_ms": 31,
+      "turn": {
+        "route_kind": "plan",
+        "route_reason": "query_plan",
+        "tool_calls": [
+          {
+            "tool_name": "get_weather",
+            "status": "success",
+            "error_code": ""
+          }
+        ]
+      }
+    },
+    {
+      "id": "CB09",
+      "text": "今天北京天气怎么样，空气质量怎么样，穿什么衣服",
+      "expected": [
+        [
+          "北京",
+          "weather"
+        ],
+        [
+          "北京",
+          "air_quality"
+        ],
+        [
+          "北京",
+          "clothing"
+        ]
+      ],
+      "actual": [
+        {
+          "city": "",
+          "name": "weather",
+          "status": "ok",
+          "answer_source": "forecast_for_target_date"
+        },
+        {
+          "city": "",
+          "name": "air_quality",
+          "status": "ok",
+          "answer_source": "current_air"
+        },
+        {
+          "city": "",
+          "name": "clothing",
+          "status": "ok",
+          "answer_source": "life_index_today"
+        }
+      ],
+      "pairs_match": true,
+      "statuses_ok": true,
+      "complete": true,
+      "reply": "今天（2026-12-24）北京天气阴，气温-4到2℃。今天北京空气质量良，AQI为96，主要污染物是PM2.5。根据今天的穿衣指数，天气冷，建议着棉服、羽绒服、皮夹克加羊毛衫等冬季服装。年老体弱者宜着厚棉衣、冬大衣或厚羽绒服。",
+      "ok_count": 3,
+      "expected_need_count": 3,
+      "route_kind": "plan",
+      "route_reason": "query_plan",
+      "tool_names": [
+        "get_weather",
+        "get_life_index",
+        "get_air_quality"
+      ],
+      "timing_ms": 33,
+      "turn": {
+        "route_kind": "plan",
+        "route_reason": "query_plan",
+        "tool_calls": [
+          {
+            "tool_name": "get_weather",
+            "status": "success",
+            "error_code": ""
+          },
+          {
+            "tool_name": "get_life_index",
+            "status": "success",
+            "error_code": ""
+          },
+          {
+            "tool_name": "get_air_quality",
+            "status": "success",
+            "error_code": ""
+          }
+        ]
+      }
+    },
+    {
+      "id": "CB10",
+      "text": "明天北京下雨吗，空气质量怎么样",
+      "expected": [
+        [
+          "北京",
+          "rain"
+        ],
+        [
+          "北京",
+          "air_quality"
+        ]
+      ],
+      "actual": [
+        {
+          "city": "",
+          "name": "rain",
+          "status": "ok",
+          "answer_source": "forecast_for_target_date"
+        },
+        {
+          "city": "",
+          "name": "air_quality",
+          "status": "unsupported_future",
+          "answer_source": "unavailable_future"
+        }
+      ],
+      "pairs_match": true,
+      "statuses_ok": true,
+      "complete": true,
+      "reply": "明天（2026-12-25）北京预计没有降水。空气质量接口只能查询当前实况，无法确认明天（2026-12-25）的空气质量。",
+      "ok_count": 1,
+      "expected_need_count": 2,
+      "route_kind": "plan",
+      "route_reason": "query_plan",
+      "tool_names": [
+        "get_weather"
+      ],
+      "timing_ms": 1,
+      "turn": {
+        "route_kind": "plan",
+        "route_reason": "query_plan",
+        "tool_calls": [
+          {
+            "tool_name": "get_weather",
+            "status": "success",
+            "error_code": ""
+          }
+        ]
+      }
+    },
+    {
+      "id": "CB11",
+      "text": "今天上海天气和空气质量怎么样",
+      "expected": [
+        [
+          "上海",
+          "weather"
+        ],
+        [
+          "上海",
+          "air_quality"
+        ]
+      ],
+      "actual": [
+        {
+          "city": "",
+          "name": "weather",
+          "status": "ok",
+          "answer_source": "forecast_for_target_date"
+        },
+        {
+          "city": "",
+          "name": "air_quality",
+          "status": "ok",
+          "answer_source": "current_air"
+        }
+      ],
+      "pairs_match": true,
+      "statuses_ok": true,
+      "complete": true,
+      "reply": "今天（2026-12-24）上海天气小雨，气温5到9℃。今天上海空气质量轻度污染，AQI为106，主要污染物是PM2.5。",
+      "ok_count": 2,
+      "expected_need_count": 2,
+      "route_kind": "plan",
+      "route_reason": "query_plan",
+      "tool_names": [
+        "get_weather",
+        "get_air_quality"
+      ],
+      "timing_ms": 59,
+      "turn": {
+        "route_kind": "plan",
+        "route_reason": "query_plan",
+        "tool_calls": [
+          {
+            "tool_name": "get_weather",
+            "status": "success",
+            "error_code": ""
+          },
+          {
+            "tool_name": "get_air_quality",
+            "status": "success",
+            "error_code": ""
+          }
+        ]
+      }
+    },
+    {
+      "id": "CB12",
+      "text": "明天上海下雨吗，穿什么衣服",
+      "expected": [
+        [
+          "上海",
+          "rain"
+        ],
+        [
+          "上海",
+          "clothing"
+        ]
+      ],
+      "actual": [
+        {
+          "city": "",
+          "name": "rain",
+          "status": "ok",
+          "answer_source": "forecast_for_target_date"
+        },
+        {
+          "city": "",
+          "name": "clothing",
+          "status": "ok",
+          "answer_source": "suggestion_from_temperature_wind_and_rain"
+        }
+      ],
+      "pairs_match": true,
+      "statuses_ok": true,
+      "complete": true,
+      "reply": "明天（2026-12-25）上海预计没有降水。根据明天预报气温0到8℃，建议穿厚外套或棉服，注意保暖。",
+      "ok_count": 2,
+      "expected_need_count": 2,
+      "route_kind": "plan",
+      "route_reason": "query_plan",
+      "tool_names": [
+        "get_weather"
+      ],
+      "timing_ms": 30,
+      "turn": {
+        "route_kind": "plan",
+        "route_reason": "query_plan",
+        "tool_calls": [
+          {
+            "tool_name": "get_weather",
+            "status": "success",
+            "error_code": ""
+          }
+        ]
+      }
+    },
+    {
+      "id": "CB13",
+      "text": "后天上海天气怎么样，穿什么",
+      "expected": [
+        [
+          "上海",
+          "weather"
+        ],
+        [
+          "上海",
+          "clothing"
+        ]
+      ],
+      "actual": [
+        {
+          "city": "",
+          "name": "weather",
+          "status": "ok",
+          "answer_source": "forecast_for_target_date"
+        },
+        {
+          "city": "",
+          "name": "clothing",
+          "status": "ok",
+          "answer_source": "suggestion_from_temperature_wind_and_rain"
+        }
+      ],
+      "pairs_match": true,
+      "statuses_ok": true,
+      "complete": true,
+      "reply": "后天（2026-12-26）上海天气晴，气温-1到2℃。根据后天预报气温-1到2℃，建议穿厚外套或棉服，注意保暖。",
+      "ok_count": 2,
+      "expected_need_count": 2,
+      "route_kind": "plan",
+      "route_reason": "query_plan",
+      "tool_names": [
+        "get_weather"
+      ],
+      "timing_ms": 31,
+      "turn": {
+        "route_kind": "plan",
+        "route_reason": "query_plan",
+        "tool_calls": [
+          {
+            "tool_name": "get_weather",
+            "status": "success",
+            "error_code": ""
+          }
+        ]
+      }
+    },
+    {
+      "id": "CB14",
+      "text": "今天上海天气怎么样，空气质量怎么样，穿什么衣服",
+      "expected": [
+        [
+          "上海",
+          "weather"
+        ],
+        [
+          "上海",
+          "air_quality"
+        ],
+        [
+          "上海",
+          "clothing"
+        ]
+      ],
+      "actual": [
+        {
+          "city": "",
+          "name": "weather",
+          "status": "ok",
+          "answer_source": "forecast_for_target_date"
+        },
+        {
+          "city": "",
+          "name": "air_quality",
+          "status": "ok",
+          "answer_source": "current_air"
+        },
+        {
+          "city": "",
+          "name": "clothing",
+          "status": "ok",
+          "answer_source": "life_index_today"
+        }
+      ],
+      "pairs_match": true,
+      "statuses_ok": true,
+      "complete": true,
+      "reply": "今天（2026-12-24）上海天气小雨，气温5到9℃。今天上海空气质量轻度污染，AQI为106，主要污染物是PM2.5。根据今天的穿衣指数，建议着厚外套加毛衣等服装。年老体弱者宜着大衣、呢外套加羊毛衫。",
+      "ok_count": 3,
+      "expected_need_count": 3,
+      "route_kind": "plan",
+      "route_reason": "query_plan",
+      "tool_names": [
+        "get_weather",
+        "get_life_index",
+        "get_air_quality"
+      ],
+      "timing_ms": 30,
+      "turn": {
+        "route_kind": "plan",
+        "route_reason": "query_plan",
+        "tool_calls": [
+          {
+            "tool_name": "get_weather",
+            "status": "success",
+            "error_code": ""
+          },
+          {
+            "tool_name": "get_life_index",
+            "status": "success",
+            "error_code": ""
+          },
+          {
+            "tool_name": "get_air_quality",
+            "status": "success",
+            "error_code": ""
+          }
+        ]
+      }
+    },
+    {
+      "id": "CB15",
+      "text": "明天上海下雨吗，空气质量怎么样",
+      "expected": [
+        [
+          "上海",
+          "rain"
+        ],
+        [
+          "上海",
+          "air_quality"
+        ]
+      ],
+      "actual": [
+        {
+          "city": "",
+          "name": "rain",
+          "status": "ok",
+          "answer_source": "forecast_for_target_date"
+        },
+        {
+          "city": "",
+          "name": "air_quality",
+          "status": "unsupported_future",
+          "answer_source": "unavailable_future"
+        }
+      ],
+      "pairs_match": true,
+      "statuses_ok": true,
+      "complete": true,
+      "reply": "明天（2026-12-25）上海预计没有降水。空气质量接口只能查询当前实况，无法确认明天（2026-12-25）的空气质量。",
+      "ok_count": 1,
+      "expected_need_count": 2,
+      "route_kind": "plan",
+      "route_reason": "query_plan",
+      "tool_names": [
+        "get_weather"
+      ],
+      "timing_ms": 1,
+      "turn": {
+        "route_kind": "plan",
+        "route_reason": "query_plan",
+        "tool_calls": [
+          {
+            "tool_name": "get_weather",
+            "status": "success",
+            "error_code": ""
+          }
+        ]
+      }
+    },
+    {
+      "id": "CB16",
+      "text": "今天成都天气和空气质量怎么样",
+      "expected": [
+        [
+          "成都",
+          "weather"
+        ],
+        [
+          "成都",
+          "air_quality"
+        ]
+      ],
+      "actual": [
+        {
+          "city": "",
+          "name": "weather",
+          "status": "ok",
+          "answer_source": "forecast_for_target_date"
+        },
+        {
+          "city": "",
+          "name": "air_quality",
+          "status": "ok",
+          "answer_source": "current_air"
+        }
+      ],
+      "pairs_match": true,
+      "statuses_ok": true,
+      "complete": true,
+      "reply": "今天（2026-12-24）成都天气多云，气温3到11℃。今天成都空气质量轻度污染，AQI为113，主要污染物是PM2.5。",
+      "ok_count": 2,
+      "expected_need_count": 2,
+      "route_kind": "plan",
+      "route_reason": "query_plan",
+      "tool_names": [
+        "get_weather",
+        "get_air_quality"
+      ],
+      "timing_ms": 60,
+      "turn": {
+        "route_kind": "plan",
+        "route_reason": "query_plan",
+        "tool_calls": [
+          {
+            "tool_name": "get_weather",
+            "status": "success",
+            "error_code": ""
+          },
+          {
+            "tool_name": "get_air_quality",
+            "status": "success",
+            "error_code": ""
+          }
+        ]
+      }
+    },
+    {
+      "id": "CB17",
+      "text": "明天成都下雨吗，穿什么衣服",
+      "expected": [
+        [
+          "成都",
+          "rain"
+        ],
+        [
+          "成都",
+          "clothing"
+        ]
+      ],
+      "actual": [
+        {
+          "city": "",
+          "name": "rain",
+          "status": "ok",
+          "answer_source": "forecast_for_target_date"
+        },
+        {
+          "city": "",
+          "name": "clothing",
+          "status": "ok",
+          "answer_source": "suggestion_from_temperature_wind_and_rain"
+        }
+      ],
+      "pairs_match": true,
+      "statuses_ok": true,
+      "complete": true,
+      "reply": "明天（2026-12-25）成都预计没有降水。根据明天预报气温1到10℃，建议穿毛衣或外套。",
+      "ok_count": 2,
+      "expected_need_count": 2,
+      "route_kind": "plan",
+      "route_reason": "query_plan",
+      "tool_names": [
+        "get_weather"
+      ],
+      "timing_ms": 29,
+      "turn": {
+        "route_kind": "plan",
+        "route_reason": "query_plan",
+        "tool_calls": [
+          {
+            "tool_name": "get_weather",
+            "status": "success",
+            "error_code": ""
+          }
+        ]
+      }
+    },
+    {
+      "id": "CB18",
+      "text": "后天成都天气怎么样，穿什么",
+      "expected": [
+        [
+          "成都",
+          "weather"
+        ],
+        [
+          "成都",
+          "clothing"
+        ]
+      ],
+      "actual": [
+        {
+          "city": "",
+          "name": "weather",
+          "status": "ok",
+          "answer_source": "forecast_for_target_date"
+        },
+        {
+          "city": "",
+          "name": "clothing",
+          "status": "ok",
+          "answer_source": "suggestion_from_temperature_wind_and_rain"
+        }
+      ],
+      "pairs_match": true,
+      "statuses_ok": true,
+      "complete": true,
+      "reply": "后天（2026-12-26）成都天气晴，气温0到10℃。根据后天预报气温0到10℃，建议穿厚外套或棉服，注意保暖。",
+      "ok_count": 2,
+      "expected_need_count": 2,
+      "route_kind": "plan",
+      "route_reason": "query_plan",
+      "tool_names": [
+        "get_weather"
+      ],
+      "timing_ms": 29,
+      "turn": {
+        "route_kind": "plan",
+        "route_reason": "query_plan",
+        "tool_calls": [
+          {
+            "tool_name": "get_weather",
+            "status": "success",
+            "error_code": ""
+          }
+        ]
+      }
+    },
+    {
+      "id": "CB19",
+      "text": "今天成都天气怎么样，空气质量怎么样，穿什么衣服",
+      "expected": [
+        [
+          "成都",
+          "weather"
+        ],
+        [
+          "成都",
+          "air_quality"
+        ],
+        [
+          "成都",
+          "clothing"
+        ]
+      ],
+      "actual": [
+        {
+          "city": "",
+          "name": "weather",
+          "status": "ok",
+          "answer_source": "forecast_for_target_date"
+        },
+        {
+          "city": "",
+          "name": "air_quality",
+          "status": "ok",
+          "answer_source": "current_air"
+        },
+        {
+          "city": "",
+          "name": "clothing",
+          "status": "ok",
+          "answer_source": "life_index_today"
+        }
+      ],
+      "pairs_match": true,
+      "statuses_ok": true,
+      "complete": true,
+      "reply": "今天（2026-12-24）成都天气多云，气温3到11℃。今天成都空气质量轻度污染，AQI为113，主要污染物是PM2.5。根据今天的穿衣指数，建议着厚外套加毛衣等服装。年老体弱者宜着大衣、呢外套加羊毛衫。",
+      "ok_count": 3,
+      "expected_need_count": 3,
+      "route_kind": "plan",
+      "route_reason": "query_plan",
+      "tool_names": [
+        "get_weather",
+        "get_life_index",
+        "get_air_quality"
+      ],
+      "timing_ms": 32,
+      "turn": {
+        "route_kind": "plan",
+        "route_reason": "query_plan",
+        "tool_calls": [
+          {
+            "tool_name": "get_weather",
+            "status": "success",
+            "error_code": ""
+          },
+          {
+            "tool_name": "get_life_index",
+            "status": "success",
+            "error_code": ""
+          },
+          {
+            "tool_name": "get_air_quality",
+            "status": "success",
+            "error_code": ""
+          }
+        ]
+      }
+    },
+    {
+      "id": "CB20",
+      "text": "明天成都下雨吗，空气质量怎么样",
+      "expected": [
+        [
+          "成都",
+          "rain"
+        ],
+        [
+          "成都",
+          "air_quality"
+        ]
+      ],
+      "actual": [
+        {
+          "city": "",
+          "name": "rain",
+          "status": "ok",
+          "answer_source": "forecast_for_target_date"
+        },
+        {
+          "city": "",
+          "name": "air_quality",
+          "status": "unsupported_future",
+          "answer_source": "unavailable_future"
+        }
+      ],
+      "pairs_match": true,
+      "statuses_ok": true,
+      "complete": true,
+      "reply": "明天（2026-12-25）成都预计没有降水。空气质量接口只能查询当前实况，无法确认明天（2026-12-25）的空气质量。",
+      "ok_count": 1,
+      "expected_need_count": 2,
+      "route_kind": "plan",
+      "route_reason": "query_plan",
+      "tool_names": [
+        "get_weather"
+      ],
+      "timing_ms": 1,
+      "turn": {
+        "route_kind": "plan",
+        "route_reason": "query_plan",
+        "tool_calls": [
+          {
+            "tool_name": "get_weather",
+            "status": "success",
+            "error_code": ""
+          }
+        ]
+      }
+    },
+    {
+      "id": "CB21",
+      "text": "今天杭州天气和空气质量怎么样",
+      "expected": [
+        [
+          "杭州",
+          "weather"
+        ],
+        [
+          "杭州",
+          "air_quality"
+        ]
+      ],
+      "actual": [
+        {
+          "city": "",
+          "name": "weather",
+          "status": "ok",
+          "answer_source": "forecast_for_target_date"
+        },
+        {
+          "city": "",
+          "name": "air_quality",
+          "status": "ok",
+          "answer_source": "current_air"
+        }
+      ],
+      "pairs_match": true,
+      "statuses_ok": true,
+      "complete": true,
+      "reply": "今天（2026-12-24）杭州天气小雨，气温5到8℃。今天杭州空气质量良，AQI为66，主要污染物是PM2.5。",
+      "ok_count": 2,
+      "expected_need_count": 2,
+      "route_kind": "plan",
+      "route_reason": "query_plan",
+      "tool_names": [
+        "get_weather",
+        "get_air_quality"
+      ],
+      "timing_ms": 58,
+      "turn": {
+        "route_kind": "plan",
+        "route_reason": "query_plan",
+        "tool_calls": [
+          {
+            "tool_name": "get_weather",
+            "status": "success",
+            "error_code": ""
+          },
+          {
+            "tool_name": "get_air_quality",
+            "status": "success",
+            "error_code": ""
+          }
+        ]
+      }
+    },
+    {
+      "id": "CB22",
+      "text": "明天杭州下雨吗，穿什么衣服",
+      "expected": [
+        [
+          "杭州",
+          "rain"
+        ],
+        [
+          "杭州",
+          "clothing"
+        ]
+      ],
+      "actual": [
+        {
+          "city": "",
+          "name": "rain",
+          "status": "ok",
+          "answer_source": "forecast_for_target_date"
+        },
+        {
+          "city": "",
+          "name": "clothing",
+          "status": "ok",
+          "answer_source": "suggestion_from_temperature_wind_and_rain"
+        }
+      ],
+      "pairs_match": true,
+      "statuses_ok": true,
+      "complete": true,
+      "reply": "明天（2026-12-25）杭州有降水，预计降水量约1.5毫米。根据明天预报气温0到9℃，建议穿厚外套或棉服，注意保暖，出门记得带伞。",
+      "ok_count": 2,
+      "expected_need_count": 2,
+      "route_kind": "plan",
+      "route_reason": "query_plan",
+      "tool_names": [
+        "get_weather"
+      ],
+      "timing_ms": 30,
+      "turn": {
+        "route_kind": "plan",
+        "route_reason": "query_plan",
+        "tool_calls": [
+          {
+            "tool_name": "get_weather",
+            "status": "success",
+            "error_code": ""
+          }
+        ]
+      }
+    },
+    {
+      "id": "CB23",
+      "text": "后天杭州天气怎么样，穿什么",
+      "expected": [
+        [
+          "杭州",
+          "weather"
+        ],
+        [
+          "杭州",
+          "clothing"
+        ]
+      ],
+      "actual": [
+        {
+          "city": "",
+          "name": "weather",
+          "status": "ok",
+          "answer_source": "forecast_for_target_date"
+        },
+        {
+          "city": "",
+          "name": "clothing",
+          "status": "ok",
+          "answer_source": "suggestion_from_temperature_wind_and_rain"
+        }
+      ],
+      "pairs_match": true,
+      "statuses_ok": true,
+      "complete": true,
+      "reply": "后天（2026-12-26）杭州天气晴，气温-2到4℃。根据后天预报气温-2到4℃，建议穿厚外套或棉服，注意保暖。",
+      "ok_count": 2,
+      "expected_need_count": 2,
+      "route_kind": "plan",
+      "route_reason": "query_plan",
+      "tool_names": [
+        "get_weather"
+      ],
+      "timing_ms": 31,
+      "turn": {
+        "route_kind": "plan",
+        "route_reason": "query_plan",
+        "tool_calls": [
+          {
+            "tool_name": "get_weather",
+            "status": "success",
+            "error_code": ""
+          }
+        ]
+      }
+    },
+    {
+      "id": "CB24",
+      "text": "今天杭州天气怎么样，空气质量怎么样，穿什么衣服",
+      "expected": [
+        [
+          "杭州",
+          "weather"
+        ],
+        [
+          "杭州",
+          "air_quality"
+        ],
+        [
+          "杭州",
+          "clothing"
+        ]
+      ],
+      "actual": [
+        {
+          "city": "",
+          "name": "weather",
+          "status": "ok",
+          "answer_source": "forecast_for_target_date"
+        },
+        {
+          "city": "",
+          "name": "air_quality",
+          "status": "ok",
+          "answer_source": "current_air"
+        },
+        {
+          "city": "",
+          "name": "clothing",
+          "status": "ok",
+          "answer_source": "life_index_today"
+        }
+      ],
+      "pairs_match": true,
+      "statuses_ok": true,
+      "complete": true,
+      "reply": "今天（2026-12-24）杭州天气小雨，气温5到8℃。今天杭州空气质量良，AQI为66，主要污染物是PM2.5。根据今天的穿衣指数，天气冷，建议着棉服、羽绒服、皮夹克加羊毛衫等冬季服装。年老体弱者宜着厚棉衣、冬大衣或厚羽绒服。",
+      "ok_count": 3,
+      "expected_need_count": 3,
+      "route_kind": "plan",
+      "route_reason": "query_plan",
+      "tool_names": [
+        "get_weather",
+        "get_life_index",
+        "get_air_quality"
+      ],
+      "timing_ms": 27,
+      "turn": {
+        "route_kind": "plan",
+        "route_reason": "query_plan",
+        "tool_calls": [
+          {
+            "tool_name": "get_weather",
+            "status": "success",
+            "error_code": ""
+          },
+          {
+            "tool_name": "get_life_index",
+            "status": "success",
+            "error_code": ""
+          },
+          {
+            "tool_name": "get_air_quality",
+            "status": "success",
+            "error_code": ""
+          }
+        ]
+      }
+    },
+    {
+      "id": "CB25",
+      "text": "明天杭州下雨吗，空气质量怎么样",
+      "expected": [
+        [
+          "杭州",
+          "rain"
+        ],
+        [
+          "杭州",
+          "air_quality"
+        ]
+      ],
+      "actual": [
+        {
+          "city": "",
+          "name": "rain",
+          "status": "ok",
+          "answer_source": "forecast_for_target_date"
+        },
+        {
+          "city": "",
+          "name": "air_quality",
+          "status": "unsupported_future",
+          "answer_source": "unavailable_future"
+        }
+      ],
+      "pairs_match": true,
+      "statuses_ok": true,
+      "complete": true,
+      "reply": "明天（2026-12-25）杭州有降水，预计降水量约1.5毫米。空气质量接口只能查询当前实况，无法确认明天（2026-12-25）的空气质量。",
+      "ok_count": 1,
+      "expected_need_count": 2,
+      "route_kind": "plan",
+      "route_reason": "query_plan",
+      "tool_names": [
+        "get_weather"
+      ],
+      "timing_ms": 1,
+      "turn": {
+        "route_kind": "plan",
+        "route_reason": "query_plan",
+        "tool_calls": [
+          {
+            "tool_name": "get_weather",
+            "status": "success",
+            "error_code": ""
+          }
+        ]
+      }
+    },
+    {
+      "id": "CB26",
+      "text": "今天深圳天气怎么样，穿什么衣服",
+      "expected": [
+        [
+          "深圳",
+          "weather"
+        ],
+        [
+          "深圳",
+          "clothing"
+        ]
+      ],
+      "actual": [
+        {
+          "city": "",
+          "name": "weather",
+          "status": "ok",
+          "answer_source": "forecast_for_target_date"
+        },
+        {
+          "city": "",
+          "name": "clothing",
+          "status": "ok",
+          "answer_source": "life_index_today"
+        }
+      ],
+      "pairs_match": true,
+      "statuses_ok": true,
+      "complete": true,
+      "reply": "今天（2026-12-24）深圳天气晴，气温15到26℃。根据今天的穿衣指数，建议着长袖T恤、衬衫加单裤等服装。年老体弱者宜着针织长袖衬衫、马甲和长裤。",
+      "ok_count": 2,
+      "expected_need_count": 2,
+      "route_kind": "plan",
+      "route_reason": "query_plan",
+      "tool_names": [
+        "get_weather",
+        "get_life_index"
+      ],
+      "timing_ms": 71,
+      "turn": {
+        "route_kind": "plan",
+        "route_reason": "query_plan",
+        "tool_calls": [
+          {
+            "tool_name": "get_weather",
+            "status": "success",
+            "error_code": ""
+          },
+          {
+            "tool_name": "get_life_index",
+            "status": "success",
+            "error_code": ""
+          }
+        ]
+      }
+    },
+    {
+      "id": "CB27",
+      "text": "明天深圳天气怎么样，空气质量怎么样",
+      "expected": [
+        [
+          "深圳",
+          "weather"
+        ],
+        [
+          "深圳",
+          "air_quality"
+        ]
+      ],
+      "actual": [
+        {
+          "city": "",
+          "name": "weather",
+          "status": "ok",
+          "answer_source": "forecast_for_target_date"
+        },
+        {
+          "city": "",
+          "name": "air_quality",
+          "status": "unsupported_future",
+          "answer_source": "unavailable_future"
+        }
+      ],
+      "pairs_match": true,
+      "statuses_ok": true,
+      "complete": true,
+      "reply": "明天（2026-12-25）深圳天气多云，气温10到18℃。空气质量接口只能查询当前实况，无法确认明天（2026-12-25）的空气质量。",
+      "ok_count": 1,
+      "expected_need_count": 2,
+      "route_kind": "plan",
+      "route_reason": "query_plan",
+      "tool_names": [
+        "get_weather"
+      ],
+      "timing_ms": 30,
+      "turn": {
+        "route_kind": "plan",
+        "route_reason": "query_plan",
+        "tool_calls": [
+          {
+            "tool_name": "get_weather",
+            "status": "success",
+            "error_code": ""
+          }
+        ]
+      }
+    },
+    {
+      "id": "CB28",
+      "text": "后天深圳天气怎么样，会下雨吗",
+      "expected": [
+        [
+          "深圳",
+          "weather"
+        ],
+        [
+          "深圳",
+          "rain"
+        ]
+      ],
+      "actual": [
+        {
+          "city": "",
+          "name": "weather",
+          "status": "ok",
+          "answer_source": "forecast_for_target_date"
+        },
+        {
+          "city": "",
+          "name": "rain",
+          "status": "ok",
+          "answer_source": "forecast_for_target_date"
+        }
+      ],
+      "pairs_match": true,
+      "statuses_ok": true,
+      "complete": true,
+      "reply": "后天（2026-12-26）深圳天气晴，气温7到13℃。后天（2026-12-26）深圳预计没有降水。",
+      "ok_count": 2,
+      "expected_need_count": 2,
+      "route_kind": "plan",
+      "route_reason": "query_plan",
+      "tool_names": [
+        "get_weather"
+      ],
+      "timing_ms": 31,
+      "turn": {
+        "route_kind": "plan",
+        "route_reason": "query_plan",
+        "tool_calls": [
+          {
+            "tool_name": "get_weather",
+            "status": "success",
+            "error_code": ""
+          }
+        ]
+      }
+    },
+    {
+      "id": "CB29",
+      "text": "今天南京天气怎么样，穿什么衣服",
+      "expected": [
+        [
+          "南京",
+          "weather"
+        ],
+        [
+          "南京",
+          "clothing"
+        ]
+      ],
+      "actual": [
+        {
+          "city": "",
+          "name": "weather",
+          "status": "ok",
+          "answer_source": "forecast_for_target_date"
+        },
+        {
+          "city": "",
+          "name": "clothing",
+          "status": "ok",
+          "answer_source": "life_index_today"
+        }
+      ],
+      "pairs_match": true,
+      "statuses_ok": true,
+      "complete": true,
+      "reply": "今天（2026-12-24）南京天气阴，气温1到8℃。根据今天的穿衣指数，天气冷，建议着棉服、羽绒服、皮夹克加羊毛衫等冬季服装。年老体弱者宜着厚棉衣、冬大衣或厚羽绒服。",
+      "ok_count": 2,
+      "expected_need_count": 2,
+      "route_kind": "plan",
+      "route_reason": "query_plan",
+      "tool_names": [
+        "get_weather",
+        "get_life_index"
+      ],
+      "timing_ms": 58,
+      "turn": {
+        "route_kind": "plan",
+        "route_reason": "query_plan",
+        "tool_calls": [
+          {
+            "tool_name": "get_weather",
+            "status": "success",
+            "error_code": ""
+          },
+          {
+            "tool_name": "get_life_index",
+            "status": "success",
+            "error_code": ""
+          }
+        ]
+      }
+    },
+    {
+      "id": "CB30",
+      "text": "明天南京天气怎么样，空气质量怎么样",
+      "expected": [
+        [
+          "南京",
+          "weather"
+        ],
+        [
+          "南京",
+          "air_quality"
+        ]
+      ],
+      "actual": [
+        {
+          "city": "",
+          "name": "weather",
+          "status": "ok",
+          "answer_source": "forecast_for_target_date"
+        },
+        {
+          "city": "",
+          "name": "air_quality",
+          "status": "unsupported_future",
+          "answer_source": "unavailable_future"
+        }
+      ],
+      "pairs_match": true,
+      "statuses_ok": true,
+      "complete": true,
+      "reply": "明天（2026-12-25）南京天气多云，气温-4到8℃。空气质量接口只能查询当前实况，无法确认明天（2026-12-25）的空气质量。",
+      "ok_count": 1,
+      "expected_need_count": 2,
+      "route_kind": "plan",
+      "route_reason": "query_plan",
+      "tool_names": [
+        "get_weather"
+      ],
+      "timing_ms": 31,
+      "turn": {
+        "route_kind": "plan",
+        "route_reason": "query_plan",
+        "tool_calls": [
+          {
+            "tool_name": "get_weather",
+            "status": "success",
+            "error_code": ""
+          }
+        ]
+      }
+    },
+    {
+      "id": "CB31",
+      "text": "后天南京天气怎么样，会下雨吗",
+      "expected": [
+        [
+          "南京",
+          "weather"
+        ],
+        [
+          "南京",
+          "rain"
+        ]
+      ],
+      "actual": [
+        {
+          "city": "",
+          "name": "weather",
+          "status": "ok",
+          "answer_source": "forecast_for_target_date"
+        },
+        {
+          "city": "",
+          "name": "rain",
+          "status": "ok",
+          "answer_source": "forecast_for_target_date"
+        }
+      ],
+      "pairs_match": true,
+      "statuses_ok": true,
+      "complete": true,
+      "reply": "后天（2026-12-26）南京天气多云，气温-4到2℃。后天（2026-12-26）南京预计没有降水。",
+      "ok_count": 2,
+      "expected_need_count": 2,
+      "route_kind": "plan",
+      "route_reason": "query_plan",
+      "tool_names": [
+        "get_weather"
+      ],
+      "timing_ms": 33,
+      "turn": {
+        "route_kind": "plan",
+        "route_reason": "query_plan",
+        "tool_calls": [
+          {
+            "tool_name": "get_weather",
+            "status": "success",
+            "error_code": ""
+          }
+        ]
+      }
+    },
+    {
+      "id": "CB32",
+      "text": "今天武汉天气怎么样，穿什么衣服",
+      "expected": [
+        [
+          "武汉",
+          "weather"
+        ],
+        [
+          "武汉",
+          "clothing"
+        ]
+      ],
+      "actual": [
+        {
+          "city": "",
+          "name": "weather",
+          "status": "ok",
+          "answer_source": "forecast_for_target_date"
+        },
+        {
+          "city": "",
+          "name": "clothing",
+          "status": "ok",
+          "answer_source": "life_index_today"
+        }
+      ],
+      "pairs_match": true,
+      "statuses_ok": true,
+      "complete": true,
+      "reply": "今天（2026-12-24）武汉天气阴，气温2到8℃。根据今天的穿衣指数，建议着厚外套加毛衣等服装。年老体弱者宜着大衣、呢外套加羊毛衫。",
+      "ok_count": 2,
+      "expected_need_count": 2,
+      "route_kind": "plan",
+      "route_reason": "query_plan",
+      "tool_names": [
+        "get_weather",
+        "get_life_index"
+      ],
+      "timing_ms": 60,
+      "turn": {
+        "route_kind": "plan",
+        "route_reason": "query_plan",
+        "tool_calls": [
+          {
+            "tool_name": "get_weather",
+            "status": "success",
+            "error_code": ""
+          },
+          {
+            "tool_name": "get_life_index",
+            "status": "success",
+            "error_code": ""
+          }
+        ]
+      }
+    },
+    {
+      "id": "CB33",
+      "text": "明天武汉天气怎么样，空气质量怎么样",
+      "expected": [
+        [
+          "武汉",
+          "weather"
+        ],
+        [
+          "武汉",
+          "air_quality"
+        ]
+      ],
+      "actual": [
+        {
+          "city": "",
+          "name": "weather",
+          "status": "ok",
+          "answer_source": "forecast_for_target_date"
+        },
+        {
+          "city": "",
+          "name": "air_quality",
+          "status": "unsupported_future",
+          "answer_source": "unavailable_future"
+        }
+      ],
+      "pairs_match": true,
+      "statuses_ok": true,
+      "complete": true,
+      "reply": "明天（2026-12-25）武汉天气晴，气温-2到9℃。空气质量接口只能查询当前实况，无法确认明天（2026-12-25）的空气质量。",
+      "ok_count": 1,
+      "expected_need_count": 2,
+      "route_kind": "plan",
+      "route_reason": "query_plan",
+      "tool_names": [
+        "get_weather"
+      ],
+      "timing_ms": 31,
+      "turn": {
+        "route_kind": "plan",
+        "route_reason": "query_plan",
+        "tool_calls": [
+          {
+            "tool_name": "get_weather",
+            "status": "success",
+            "error_code": ""
+          }
+        ]
+      }
+    },
+    {
+      "id": "CB34",
+      "text": "后天武汉天气怎么样，会下雨吗",
+      "expected": [
+        [
+          "武汉",
+          "weather"
+        ],
+        [
+          "武汉",
+          "rain"
+        ]
+      ],
+      "actual": [
+        {
+          "city": "",
+          "name": "weather",
+          "status": "ok",
+          "answer_source": "forecast_for_target_date"
+        },
+        {
+          "city": "",
+          "name": "rain",
+          "status": "ok",
+          "answer_source": "forecast_for_target_date"
+        }
+      ],
+      "pairs_match": true,
+      "statuses_ok": true,
+      "complete": true,
+      "reply": "后天（2026-12-26）武汉天气晴，气温-4到5℃。后天（2026-12-26）武汉预计没有降水。",
+      "ok_count": 2,
+      "expected_need_count": 2,
+      "route_kind": "plan",
+      "route_reason": "query_plan",
+      "tool_names": [
+        "get_weather"
+      ],
+      "timing_ms": 32,
+      "turn": {
+        "route_kind": "plan",
+        "route_reason": "query_plan",
+        "tool_calls": [
+          {
+            "tool_name": "get_weather",
+            "status": "success",
+            "error_code": ""
+          }
+        ]
+      }
+    },
+    {
+      "id": "CB35",
+      "text": "今天天津天气怎么样，穿什么衣服",
+      "expected": [
+        [
+          "天津",
+          "weather"
+        ],
+        [
+          "天津",
+          "clothing"
+        ]
+      ],
+      "actual": [
+        {
+          "city": "",
+          "name": "weather",
+          "status": "ok",
+          "answer_source": "forecast_for_target_date"
+        },
+        {
+          "city": "",
+          "name": "clothing",
+          "status": "ok",
+          "answer_source": "life_index_today"
+        }
+      ],
+      "pairs_match": true,
+      "statuses_ok": true,
+      "complete": true,
+      "reply": "今天（2026-12-24）天津天气多云，气温-3到4℃。根据今天的穿衣指数，天气冷，建议着棉服、羽绒服、皮夹克加羊毛衫等冬季服装。年老体弱者宜着厚棉衣、冬大衣或厚羽绒服。",
+      "ok_count": 2,
+      "expected_need_count": 2,
+      "route_kind": "plan",
+      "route_reason": "query_plan",
+      "tool_names": [
+        "get_weather",
+        "get_life_index"
+      ],
+      "timing_ms": 57,
+      "turn": {
+        "route_kind": "plan",
+        "route_reason": "query_plan",
+        "tool_calls": [
+          {
+            "tool_name": "get_weather",
+            "status": "success",
+            "error_code": ""
+          },
+          {
+            "tool_name": "get_life_index",
+            "status": "success",
+            "error_code": ""
+          }
+        ]
+      }
+    },
+    {
+      "id": "CB36",
+      "text": "明天天津天气怎么样，空气质量怎么样",
+      "expected": [
+        [
+          "天津",
+          "weather"
+        ],
+        [
+          "天津",
+          "air_quality"
+        ]
+      ],
+      "actual": [
+        {
+          "city": "",
+          "name": "weather",
+          "status": "ok",
+          "answer_source": "forecast_for_target_date"
+        },
+        {
+          "city": "",
+          "name": "air_quality",
+          "status": "unsupported_future",
+          "answer_source": "unavailable_future"
+        }
+      ],
+      "pairs_match": true,
+      "statuses_ok": true,
+      "complete": true,
+      "reply": "明天（2026-12-25）天津天气阴，气温-9到-2℃。空气质量接口只能查询当前实况，无法确认明天（2026-12-25）的空气质量。",
+      "ok_count": 1,
+      "expected_need_count": 2,
+      "route_kind": "plan",
+      "route_reason": "query_plan",
+      "tool_names": [
+        "get_weather"
+      ],
+      "timing_ms": 31,
+      "turn": {
+        "route_kind": "plan",
+        "route_reason": "query_plan",
+        "tool_calls": [
+          {
+            "tool_name": "get_weather",
+            "status": "success",
+            "error_code": ""
+          }
+        ]
+      }
+    },
+    {
+      "id": "CB37",
+      "text": "后天天津天气怎么样，会下雨吗",
+      "expected": [
+        [
+          "天津",
+          "weather"
+        ],
+        [
+          "天津",
+          "rain"
+        ]
+      ],
+      "actual": [
+        {
+          "city": "",
+          "name": "weather",
+          "status": "ok",
+          "answer_source": "forecast_for_target_date"
+        },
+        {
+          "city": "",
+          "name": "rain",
+          "status": "ok",
+          "answer_source": "forecast_for_target_date"
+        }
+      ],
+      "pairs_match": true,
+      "statuses_ok": true,
+      "complete": true,
+      "reply": "后天（2026-12-26）天津天气晴，气温-10到-2℃。后天（2026-12-26）天津预计没有降水。",
+      "ok_count": 2,
+      "expected_need_count": 2,
+      "route_kind": "plan",
+      "route_reason": "query_plan",
+      "tool_names": [
+        "get_weather"
+      ],
+      "timing_ms": 34,
+      "turn": {
+        "route_kind": "plan",
+        "route_reason": "query_plan",
+        "tool_calls": [
+          {
+            "tool_name": "get_weather",
+            "status": "success",
+            "error_code": ""
+          }
+        ]
+      }
+    },
+    {
+      "id": "CB38",
+      "text": "今天苏州天气怎么样，穿什么衣服",
+      "expected": [
+        [
+          "苏州",
+          "weather"
+        ],
+        [
+          "苏州",
+          "clothing"
+        ]
+      ],
+      "actual": [
+        {
+          "city": "",
+          "name": "weather",
+          "status": "ok",
+          "answer_source": "forecast_for_target_date"
+        },
+        {
+          "city": "",
+          "name": "clothing",
+          "status": "ok",
+          "answer_source": "life_index_today"
+        }
+      ],
+      "pairs_match": true,
+      "statuses_ok": true,
+      "complete": true,
+      "reply": "今天（2026-12-24）苏州天气小雨，气温3到8℃。根据今天的穿衣指数，天气冷，建议着棉服、羽绒服、皮夹克加羊毛衫等冬季服装。年老体弱者宜着厚棉衣、冬大衣或厚羽绒服。",
+      "ok_count": 2,
+      "expected_need_count": 2,
+      "route_kind": "plan",
+      "route_reason": "query_plan",
+      "tool_names": [
+        "get_weather",
+        "get_life_index"
+      ],
+      "timing_ms": 56,
+      "turn": {
+        "route_kind": "plan",
+        "route_reason": "query_plan",
+        "tool_calls": [
+          {
+            "tool_name": "get_weather",
+            "status": "success",
+            "error_code": ""
+          },
+          {
+            "tool_name": "get_life_index",
+            "status": "success",
+            "error_code": ""
+          }
+        ]
+      }
+    },
+    {
+      "id": "CB39",
+      "text": "明天苏州天气怎么样，空气质量怎么样",
+      "expected": [
+        [
+          "苏州",
+          "weather"
+        ],
+        [
+          "苏州",
+          "air_quality"
+        ]
+      ],
+      "actual": [
+        {
+          "city": "",
+          "name": "weather",
+          "status": "ok",
+          "answer_source": "forecast_for_target_date"
+        },
+        {
+          "city": "",
+          "name": "air_quality",
+          "status": "unsupported_future",
+          "answer_source": "unavailable_future"
+        }
+      ],
+      "pairs_match": true,
+      "statuses_ok": true,
+      "complete": true,
+      "reply": "明天（2026-12-25）苏州天气晴，气温-3到8℃。空气质量接口只能查询当前实况，无法确认明天（2026-12-25）的空气质量。",
+      "ok_count": 1,
+      "expected_need_count": 2,
+      "route_kind": "plan",
+      "route_reason": "query_plan",
+      "tool_names": [
+        "get_weather"
+      ],
+      "timing_ms": 31,
+      "turn": {
+        "route_kind": "plan",
+        "route_reason": "query_plan",
+        "tool_calls": [
+          {
+            "tool_name": "get_weather",
+            "status": "success",
+            "error_code": ""
+          }
+        ]
+      }
+    },
+    {
+      "id": "CB40",
+      "text": "后天苏州天气怎么样，会下雨吗",
+      "expected": [
+        [
+          "苏州",
+          "weather"
+        ],
+        [
+          "苏州",
+          "rain"
+        ]
+      ],
+      "actual": [
+        {
+          "city": "",
+          "name": "weather",
+          "status": "ok",
+          "answer_source": "forecast_for_target_date"
+        },
+        {
+          "city": "",
+          "name": "rain",
+          "status": "ok",
+          "answer_source": "forecast_for_target_date"
+        }
+      ],
+      "pairs_match": true,
+      "statuses_ok": true,
+      "complete": true,
+      "reply": "后天（2026-12-26）苏州天气多云，气温-4到0℃。后天（2026-12-26）苏州预计没有降水。",
+      "ok_count": 2,
+      "expected_need_count": 2,
+      "route_kind": "plan",
+      "route_reason": "query_plan",
+      "tool_names": [
+        "get_weather"
+      ],
+      "timing_ms": 30,
+      "turn": {
+        "route_kind": "plan",
+        "route_reason": "query_plan",
+        "tool_calls": [
+          {
+            "tool_name": "get_weather",
+            "status": "success",
+            "error_code": ""
+          }
+        ]
+      }
+    },
+    {
+      "id": "CB41",
+      "text": "查西安明天的天气，再算一下5加6",
+      "expected": [
+        [
+          "西安",
+          "weather"
+        ],
+        [
+          "西安",
+          "calculation"
+        ]
+      ],
+      "actual": [
+        {
+          "city": "",
+          "name": "weather",
+          "status": "ok",
+          "answer_source": "forecast_for_target_date"
+        },
+        {
+          "city": "",
+          "name": "calculation",
+          "status": "ok",
+          "answer_source": "calculate_result"
+        }
+      ],
+      "pairs_match": true,
+      "statuses_ok": true,
+      "complete": true,
+      "reply": "明天（2026-12-25）西安天气多云，气温-1到4℃。5+6等于11。",
+      "ok_count": 2,
+      "expected_need_count": 2,
+      "route_kind": "model",
+      "route_reason": "compound_request",
+      "tool_names": [
+        "get_weather",
+        "calculate"
+      ],
+      "timing_ms": 3,
+      "turn": {
+        "route_kind": "model",
+        "route_reason": "compound_request",
+        "tool_calls": [
+          {
+            "tool_name": "get_weather",
+            "status": "success",
+            "error_code": ""
+          },
+          {
+            "tool_name": "calculate",
+            "status": "success",
+            "error_code": ""
+          }
+        ]
+      }
+    },
+    {
+      "id": "CB42",
+      "text": "查北京明天的天气，再算一下5加6",
+      "expected": [
+        [
+          "北京",
+          "weather"
+        ],
+        [
+          "北京",
+          "calculation"
+        ]
+      ],
+      "actual": [
+        {
+          "city": "",
+          "name": "weather",
+          "status": "ok",
+          "answer_source": "forecast_for_target_date"
+        },
+        {
+          "city": "",
+          "name": "calculation",
+          "status": "ok",
+          "answer_source": "calculate_result"
+        }
+      ],
+      "pairs_match": true,
+      "statuses_ok": true,
+      "complete": true,
+      "reply": "明天（2026-12-25）北京天气晴，气温-11到-2℃。5+6等于11。",
+      "ok_count": 2,
+      "expected_need_count": 2,
+      "route_kind": "model",
+      "route_reason": "compound_request",
+      "tool_names": [
+        "get_weather",
+        "calculate"
+      ],
+      "timing_ms": 1,
+      "turn": {
+        "route_kind": "model",
+        "route_reason": "compound_request",
+        "tool_calls": [
+          {
+            "tool_name": "get_weather",
+            "status": "success",
+            "error_code": ""
+          },
+          {
+            "tool_name": "calculate",
+            "status": "success",
+            "error_code": ""
+          }
+        ]
+      }
+    },
+    {
+      "id": "CB43",
+      "text": "查上海明天的天气，再算一下5加6",
+      "expected": [
+        [
+          "上海",
+          "weather"
+        ],
+        [
+          "上海",
+          "calculation"
+        ]
+      ],
+      "actual": [
+        {
+          "city": "",
+          "name": "weather",
+          "status": "ok",
+          "answer_source": "forecast_for_target_date"
+        },
+        {
+          "city": "",
+          "name": "calculation",
+          "status": "ok",
+          "answer_source": "calculate_result"
+        }
+      ],
+      "pairs_match": true,
+      "statuses_ok": true,
+      "complete": true,
+      "reply": "明天（2026-12-25）上海天气多云，气温0到8℃。5+6等于11。",
+      "ok_count": 2,
+      "expected_need_count": 2,
+      "route_kind": "model",
+      "route_reason": "compound_request",
+      "tool_names": [
+        "get_weather",
+        "calculate"
+      ],
+      "timing_ms": 1,
+      "turn": {
+        "route_kind": "model",
+        "route_reason": "compound_request",
+        "tool_calls": [
+          {
+            "tool_name": "get_weather",
+            "status": "success",
+            "error_code": ""
+          },
+          {
+            "tool_name": "calculate",
+            "status": "success",
+            "error_code": ""
+          }
+        ]
+      }
+    },
+    {
+      "id": "CB44",
+      "text": "查成都明天的天气，再算一下5加6",
+      "expected": [
+        [
+          "成都",
+          "weather"
+        ],
+        [
+          "成都",
+          "calculation"
+        ]
+      ],
+      "actual": [
+        {
+          "city": "",
+          "name": "weather",
+          "status": "ok",
+          "answer_source": "forecast_for_target_date"
+        },
+        {
+          "city": "",
+          "name": "calculation",
+          "status": "ok",
+          "answer_source": "calculate_result"
+        }
+      ],
+      "pairs_match": true,
+      "statuses_ok": true,
+      "complete": true,
+      "reply": "明天（2026-12-25）成都天气晴，气温1到10℃。5+6等于11。",
+      "ok_count": 2,
+      "expected_need_count": 2,
+      "route_kind": "model",
+      "route_reason": "compound_request",
+      "tool_names": [
+        "get_weather",
+        "calculate"
+      ],
+      "timing_ms": 1,
+      "turn": {
+        "route_kind": "model",
+        "route_reason": "compound_request",
+        "tool_calls": [
+          {
+            "tool_name": "get_weather",
+            "status": "success",
+            "error_code": ""
+          },
+          {
+            "tool_name": "calculate",
+            "status": "success",
+            "error_code": ""
+          }
+        ]
+      }
+    },
+    {
+      "id": "CB45",
+      "text": "查杭州明天的天气，再算一下5加6",
+      "expected": [
+        [
+          "杭州",
+          "weather"
+        ],
+        [
+          "杭州",
+          "calculation"
+        ]
+      ],
+      "actual": [
+        {
+          "city": "",
+          "name": "weather",
+          "status": "ok",
+          "answer_source": "forecast_for_target_date"
+        },
+        {
+          "city": "",
+          "name": "calculation",
+          "status": "ok",
+          "answer_source": "calculate_result"
+        }
+      ],
+      "pairs_match": true,
+      "statuses_ok": true,
+      "complete": true,
+      "reply": "明天（2026-12-25）杭州天气晴，气温0到9℃。5+6等于11。",
+      "ok_count": 2,
+      "expected_need_count": 2,
+      "route_kind": "model",
+      "route_reason": "compound_request",
+      "tool_names": [
+        "get_weather",
+        "calculate"
+      ],
+      "timing_ms": 1,
+      "turn": {
+        "route_kind": "model",
+        "route_reason": "compound_request",
+        "tool_calls": [
+          {
+            "tool_name": "get_weather",
+            "status": "success",
+            "error_code": ""
+          },
+          {
+            "tool_name": "calculate",
+            "status": "success",
+            "error_code": ""
+          }
+        ]
+      }
+    },
+    {
+      "id": "CB46",
+      "text": "西安和成都明天天气怎么样",
+      "expected": [
+        [
+          "西安",
+          "weather"
+        ],
+        [
+          "成都",
+          "weather"
+        ]
+      ],
+      "actual": [
+        {
+          "city": "西安",
+          "name": "weather",
+          "status": "ok",
+          "answer_source": "forecast_for_target_date"
+        },
+        {
+          "city": "成都",
+          "name": "weather",
+          "status": "ok",
+          "answer_source": "forecast_for_target_date"
+        }
+      ],
+      "pairs_match": true,
+      "statuses_ok": true,
+      "complete": true,
+      "reply": "明天（2026-12-25）西安天气多云，气温-1到4℃。 明天（2026-12-25）成都天气晴，气温1到10℃。",
+      "ok_count": 2,
+      "expected_need_count": 2,
+      "route_kind": "model",
+      "route_reason": "multi_city",
+      "tool_names": [
+        "get_weather"
+      ],
+      "timing_ms": 1,
+      "turn": {
+        "route_kind": "model",
+        "route_reason": "multi_city",
+        "tool_calls": [
+          {
+            "tool_name": "get_weather",
+            "status": "success",
+            "error_code": ""
+          },
+          {
+            "tool_name": "get_weather",
+            "status": "success",
+            "error_code": ""
+          }
+        ]
+      }
+    },
+    {
+      "id": "CB47",
+      "text": "北京和上海今天下雨吗，穿什么衣服",
+      "expected": [
+        [
+          "北京",
+          "rain"
+        ],
+        [
+          "北京",
+          "clothing"
+        ],
+        [
+          "上海",
+          "rain"
+        ],
+        [
+          "上海",
+          "clothing"
+        ]
+      ],
+      "actual": [
+        {
+          "city": "北京",
+          "name": "rain",
+          "status": "ok",
+          "answer_source": "forecast_for_target_date"
+        },
+        {
+          "city": "北京",
+          "name": "clothing",
+          "status": "ok",
+          "answer_source": "life_index_today"
+        },
+        {
+          "city": "上海",
+          "name": "rain",
+          "status": "ok",
+          "answer_source": "forecast_for_target_date"
+        },
+        {
+          "city": "上海",
+          "name": "clothing",
+          "status": "ok",
+          "answer_source": "life_index_today"
+        }
+      ],
+      "pairs_match": true,
+      "statuses_ok": true,
+      "complete": true,
+      "reply": "今天（2026-12-24）北京预计没有降水。根据今天的穿衣指数，天气冷，建议着棉服、羽绒服、皮夹克加羊毛衫等冬季服装。年老体弱者宜着厚棉衣、冬大衣或厚羽绒服。 今天（2026-12-24）上海有降水，预计降水量约0.7毫米。根据今天的穿衣指数，建议着厚外套加毛衣等服装。年老体弱者宜着大衣、呢外套加羊毛衫。",
+      "ok_count": 4,
+      "expected_need_count": 4,
+      "route_kind": "model",
+      "route_reason": "multi_city",
+      "tool_names": [
+        "get_weather",
+        "get_life_index"
+      ],
+      "timing_ms": 1,
+      "turn": {
+        "route_kind": "model",
+        "route_reason": "multi_city",
+        "tool_calls": [
+          {
+            "tool_name": "get_weather",
+            "status": "success",
+            "error_code": ""
+          },
+          {
+            "tool_name": "get_life_index",
+            "status": "success",
+            "error_code": ""
+          },
+          {
+            "tool_name": "get_weather",
+            "status": "success",
+            "error_code": ""
+          },
+          {
+            "tool_name": "get_life_index",
+            "status": "success",
+            "error_code": ""
+          }
+        ]
+      }
+    },
+    {
+      "id": "CB48",
+      "text": "广州和深圳今天天气和空气质量怎么样",
+      "expected": [
+        [
+          "广州",
+          "weather"
+        ],
+        [
+          "广州",
+          "air_quality"
+        ],
+        [
+          "深圳",
+          "weather"
+        ],
+        [
+          "深圳",
+          "air_quality"
+        ]
+      ],
+      "actual": [
+        {
+          "city": "广州",
+          "name": "weather",
+          "status": "ok",
+          "answer_source": "forecast_for_target_date"
+        },
+        {
+          "city": "广州",
+          "name": "air_quality",
+          "status": "ok",
+          "answer_source": "current_air"
+        },
+        {
+          "city": "深圳",
+          "name": "weather",
+          "status": "ok",
+          "answer_source": "forecast_for_target_date"
+        },
+        {
+          "city": "深圳",
+          "name": "air_quality",
+          "status": "ok",
+          "answer_source": "current_air"
+        }
+      ],
+      "pairs_match": true,
+      "statuses_ok": true,
+      "complete": true,
+      "reply": "今天（2026-12-24）广州天气晴，气温12到23℃。今天广州空气质量优，AQI为42，主要污染物是NA。 今天（2026-12-24）深圳天气晴，气温15到26℃。今天深圳空气质量优，AQI为49，主要污染物是NA。",
+      "ok_count": 4,
+      "expected_need_count": 4,
+      "route_kind": "model",
+      "route_reason": "multi_city",
+      "tool_names": [
+        "get_weather",
+        "get_air_quality"
+      ],
+      "timing_ms": 126,
+      "turn": {
+        "route_kind": "model",
+        "route_reason": "multi_city",
+        "tool_calls": [
+          {
+            "tool_name": "get_weather",
+            "status": "success",
+            "error_code": ""
+          },
+          {
+            "tool_name": "get_air_quality",
+            "status": "success",
+            "error_code": ""
+          },
+          {
+            "tool_name": "get_weather",
+            "status": "success",
+            "error_code": ""
+          },
+          {
+            "tool_name": "get_air_quality",
+            "status": "success",
+            "error_code": ""
+          }
+        ]
+      }
+    },
+    {
+      "id": "CB49",
+      "text": "西安后天和北京明天天气怎么样",
+      "expected": [
+        [
+          "西安",
+          "weather"
+        ],
+        [
+          "北京",
+          "weather"
+        ]
+      ],
+      "actual": [
+        {
+          "city": "西安",
+          "name": "weather",
+          "status": "ok",
+          "answer_source": "forecast_for_target_date"
+        },
+        {
+          "city": "北京",
+          "name": "weather",
+          "status": "ok",
+          "answer_source": "forecast_for_target_date"
+        }
+      ],
+      "pairs_match": true,
+      "statuses_ok": true,
+      "complete": true,
+      "reply": "后天（2026-12-26）西安天气晴，气温-2到6℃。 明天（2026-12-25）北京天气晴，气温-11到-2℃。",
+      "ok_count": 2,
+      "expected_need_count": 2,
+      "route_kind": "model",
+      "route_reason": "multi_city",
+      "tool_names": [
+        "get_weather"
+      ],
+      "timing_ms": 1,
+      "turn": {
+        "route_kind": "model",
+        "route_reason": "multi_city",
+        "tool_calls": [
+          {
+            "tool_name": "get_weather",
+            "status": "success",
+            "error_code": ""
+          },
+          {
+            "tool_name": "get_weather",
+            "status": "success",
+            "error_code": ""
+          }
+        ]
+      }
+    },
+    {
+      "id": "CB50",
+      "text": "上海和广州今天空气质量怎么样",
+      "expected": [
+        [
+          "上海",
+          "air_quality"
+        ],
+        [
+          "广州",
+          "air_quality"
+        ]
+      ],
+      "actual": [
+        {
+          "city": "上海",
+          "name": "air_quality",
+          "status": "ok",
+          "answer_source": "current_air"
+        },
+        {
+          "city": "广州",
+          "name": "air_quality",
+          "status": "ok",
+          "answer_source": "current_air"
+        }
+      ],
+      "pairs_match": true,
+      "statuses_ok": true,
+      "complete": true,
+      "reply": "今天上海空气质量轻度污染，AQI为106，主要污染物是PM2.5。 今天广州空气质量优，AQI为42，主要污染物是NA。",
+      "ok_count": 2,
+      "expected_need_count": 2,
+      "route_kind": "model",
+      "route_reason": "multi_city",
+      "tool_names": [
+        "get_air_quality"
+      ],
+      "timing_ms": 1,
+      "turn": {
+        "route_kind": "model",
+        "route_reason": "multi_city",
+        "tool_calls": [
+          {
+            "tool_name": "get_air_quality",
+            "status": "success",
+            "error_code": ""
+          },
+          {
+            "tool_name": "get_air_quality",
+            "status": "success",
+            "error_code": ""
+          }
+        ]
+      }
+    },
+    {
+      "id": "CB51",
+      "text": "今天西安空气质量怎么样，适合穿什么",
+      "expected": [
+        [
+          "西安",
+          "air_quality"
+        ],
+        [
+          "西安",
+          "clothing"
+        ]
+      ],
+      "actual": [
+        {
+          "city": "",
+          "name": "air_quality",
+          "status": "ok",
+          "answer_source": "current_air"
+        },
+        {
+          "city": "",
+          "name": "clothing",
+          "status": "ok",
+          "answer_source": "life_index_today"
+        }
+      ],
+      "pairs_match": true,
+      "statuses_ok": true,
+      "complete": true,
+      "reply": "今天西安空气质量良，AQI为55，主要污染物是PM10。根据今天的穿衣指数，建议着厚外套加毛衣等服装。年老体弱者宜着大衣、呢外套加羊毛衫。",
+      "ok_count": 2,
+      "expected_need_count": 2,
+      "route_kind": "plan",
+      "route_reason": "query_plan",
+      "tool_names": [
+        "get_weather",
+        "get_life_index",
+        "get_air_quality"
+      ],
+      "timing_ms": 1,
+      "turn": {
+        "route_kind": "plan",
+        "route_reason": "query_plan",
+        "tool_calls": [
+          {
+            "tool_name": "get_weather",
+            "status": "success",
+            "error_code": ""
+          },
+          {
+            "tool_name": "get_life_index",
+            "status": "success",
+            "error_code": ""
+          },
+          {
+            "tool_name": "get_air_quality",
+            "status": "success",
+            "error_code": ""
+          }
+        ]
+      }
+    },
+    {
+      "id": "CB52",
+      "text": "明天西安下雨吗，空气质量怎么样",
+      "expected": [
+        [
+          "西安",
+          "rain"
+        ],
+        [
+          "西安",
+          "air_quality"
+        ]
+      ],
+      "actual": [
+        {
+          "city": "",
+          "name": "rain",
+          "status": "ok",
+          "answer_source": "forecast_for_target_date"
+        },
+        {
+          "city": "",
+          "name": "air_quality",
+          "status": "unsupported_future",
+          "answer_source": "unavailable_future"
+        }
+      ],
+      "pairs_match": true,
+      "statuses_ok": true,
+      "complete": true,
+      "reply": "明天（2026-12-25）西安预计没有降水。空气质量接口只能查询当前实况，无法确认明天（2026-12-25）的空气质量。",
+      "ok_count": 1,
+      "expected_need_count": 2,
+      "route_kind": "plan",
+      "route_reason": "query_plan",
+      "tool_names": [
+        "get_weather"
+      ],
+      "timing_ms": 1,
+      "turn": {
+        "route_kind": "plan",
+        "route_reason": "query_plan",
+        "tool_calls": [
+          {
+            "tool_name": "get_weather",
+            "status": "success",
+            "error_code": ""
+          }
+        ]
+      }
+    }
+  ]
+}

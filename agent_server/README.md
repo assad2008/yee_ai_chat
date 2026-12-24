@@ -2,7 +2,7 @@
 
 ## 1. 这是什么
 
-Yee Agent Server 是本项目的自研语音服务（当前 **2.1.0**），对接 [YeeC3-Agent](../YeeC3-Agent/README.md) 固件（0.3.2，Xmini-C3 原版 Wi-Fi 板）。设备通过同一条 WebSocket `/ws` 上传 16 kHz / 16-bit / 单声道 PCM（20 ms 一帧），服务端完成端点检测、语音识别、模型对话、工具调用、设备语音控制和语音合成，再以 PCM 下行播放。运行时不需要 Agora / ConvoAI，也无需小智云激活。
+Yee Agent Server 是本项目的自研语音服务（当前 **2.3.0**，包含对话与工具调用第一至第三阶段的功能更新），对接 [YeeC3-Agent](../YeeC3-Agent/README.md) 固件（0.3.2，Xmini-C3 原版 Wi-Fi 板）。设备通过同一条 WebSocket `/ws` 上传 16 kHz / 16-bit / 单声道 PCM（20 ms 一帧），服务端完成端点检测、语音识别、模型对话、工具调用、设备语音控制和语音合成，再以 PCM 下行播放。运行时不需要 Agora / ConvoAI，也无需小智云激活。
 
 > 本文档保留了早期 BK7258 / Beken 板的协议与部署示例（`bk_wss`、`beken_genie` 等）。这些内容描述兼容路径，**不适用于** Xmini-C3 的引脚、配网、唤醒词或按键操作；Xmini-C3 的实际行为以 [YeeC3-Agent README](../YeeC3-Agent/README.md) 为准。
 
@@ -926,6 +926,49 @@ C 阶段先只做高收益部分，不引入全双工语音插话：
 - **运行期工具开关立即生效。** 非 mock 部署启动时即创建 `ToolRegistry`（构造不发外部查询），后台修改 `tools_enabled` 或单工具禁用列表后下一轮生效，无需重启；系统提示只列出本轮可用/禁用工具。`GET /admin/api/settings` 新增 `tools_configured`、`tools_available`、`tools_registry_ready` 三个状态字段。即使工具被禁用或配置未就绪，也不能通过重试、模型自选或搜索绕过。
 - **可观测性。** `voice_turn` INFO 日志新增 `route_kind`、`route_reason`、`context_source`、`tool_name`、`tool_status`、`tool_ms`、`dedup_hit`、`finish_reason`、`history_committed`；`VOICE_TRACE` 继续输出耗时与时间线；风险、取消、直连与工具失败路径都在日志中可定位。`/admin/api/settings` 用 `tools_configured`、`tools_available`、`tools_registry_ready` 分别表示配置开启、实际可用和注册表已创建。
 - **验证与升级核对。** 2026-12-22 在 `agent_server/` 执行 `python -B -m pytest -q`：**445 项全部通过**，包括新增的 [test_repair_regressions.py](tests/test_repair_regressions.py)（A01–C02）和原有安全、路由、工具、口算、取消、断句、流式与端到端管线测试。升级后执行 `python -m app.cli preflight`，确认 `GET /` 与 `GET /healthz` 的 `version` 为 `2.1.0`、`ok` 为 `true`，并核对 `tools` 与 `voice` 字段。回退时还原源码与 `.env` 即可，本版本不需要数据库迁移；更完整的修复背景与验收条目见[对话理解与工具调用修复方案](../docs/AgentServer对话理解与工具调用修复方案.md)。
+
+### 10.6 工具调用与多样化对话第一阶段增量（2.2.0 基线）
+
+沿用现有 WebSocket/PCM 协议、角色模板与设备控制白名单，按[工具调用与多样化对话功能扩展方案](../docs/AgentServer工具调用与多样化对话功能扩展方案.md)第 10.1 节完成第一阶段剩余缺口，未新增环境变量。
+
+- **路由与内容匹配。** 诗词、成语只有命中本地已知题名或明确“背/念/成语故事”等表达才调用文化工具；`查西安天气`、`查今天日期` 与 `查静夜思` 分别进入天气、日期和诗词路径，原创故事（如“太空探险”）不获得工具。`来五道二十以内的加法题` 会解析题量、范围与题型，无法表达的范围/题量先澄清而不静默夹取。
+- **候选工具与执行白名单。** 路由器给出的本轮候选会同时裁剪模型工具定义、系统提示中的工具列表和执行入口允许集合；禁用/关闭工具不进入模型候选。工具目录新增领域、只读属性、日期范围、所需服务与活动等元数据，保留内存参数去重并改为每轮不透明逻辑调用编号。
+- **口算确认与活动状态。** “换成乘法 / 开始口算”等会清空进度的动作生成一个绑定当前 `session_key`、原局版本、完整参数与 30 秒单调时钟的 `PendingAction`；`好` 只消费一次，`算了` 取消，`我说的是除法` 替换参数后重新确认。新任务、换人、截断、风险回复、版本变化或过期都会使旧确认失效且不泄露旧提示。新增 `pause / resume / replay`：暂停保留题号与尝试次数，暂停中的数字不计分，`继续`/`我没听清` 不改题、不跳题、不扣分。
+- **提交保护。** 口算判题先暂存在回合副本，成功回复、审核通过且版本匹配时才提交一次；模型异常、审核替换、版本冲突会丢弃暂存变更，冲突时改为播报当前题面而不是旧成绩；提交后的 TTS 失败保留已判结果，后续重播不再判分。
+- **按日组合查询与控制加内容。** 天气计划按城市和目标日期逐字段核验，明日/后日请求只取对应目标日的预报，未来日期的穿衣建议由预报温度与降雨推导；未来空气质量明确说明接口只支持当前实况。多个只读任务共享工具预算、最多并发 3 项，单项失败或超时仍保留已查到的结果；多城市请求为每城建立独立子计划，按用户提及顺序合并、不共用最后城市摘要；无关话题会清除旧的天气/计算追问上下文。已实现“查北京明天的天气，再算一下5加6”和“一个明确设备动作 + 一个独立内容请求”（含条件式“调小一点再讲”需设备确认后才开始）。
+- **诊断与隔离预演。** `turn_tool_calls` 新增 `arguments_digest / argument_keys_json / start_ms / end_ms / error_code`，`turn_traces` 新增 `query_incomplete_json / query_elapsed_ms / query_dedup_hits`（旧库启动时原位补列，旧记录仍可读），记录逻辑调用的真实可重叠时间段、查询阶段实际耗时和缺失项，不保存原始查询词。管理后台新增 `POST /admin/api/dialogue/preview-sequence`：只接受 `dry_run=true`、内置场景预设与最多 12 轮，使用全新内存会话运行正式路由与状态规则，不构造真实服务连接、不写会话库或设置；逐轮返回判定、原候选/生效工具、脱敏参数、诉求状态、调用次数、版本变化与模拟回复，并在 `/admin/dialogue` 提供连续输入界面。
+- **单机验证。** 2026-12-23 在 `agent_server/` 执行 `python -B -m pytest -q`：**481 项全部通过**（新增 [test_query_plan.py](tests/test_query_plan.py)、[test_pending_action.py](tests/test_pending_action.py)、[test_mixed_control.py](tests/test_mixed_control.py) 与 [test_dialogue_preview_sequence.py](tests/test_dialogue_preview_sequence.py)）。本轮未连接真实模型、和风/Open-Meteo 网络、真实设备或开发板，真机验收仍按扩展方案第 11 节另行执行；回退时还原源码即可，新增诊断列可保留，旧代码不依赖这些列。
+
+### 10.7 第二阶段：学习、娱乐与对话方式增量
+
+按扩展方案第 2、5～7 节实现第二阶段的可本地验证部分，复用现有会话隔离、待确认、工具白名单、审核和暂存版本提交，未新增对外协议。
+
+- **专项学习与诗词活动。** `MathQuiz` 新增 `max_result / carry_policy / borrow_policy / fixed_factor / reveal_policy / style`：支持二十/一百/一千内整数题、不进位/进位、不退位/退位、固定因数乘法口诀、应用题题干和 `add_count`（单局上限 20）、`review_wrong` 错题复习。`reveal_policy=on_request` 时连续答错仍保留当前题号与尝试次数，只给提示，明确说“公布答案”才揭示；判题仍是单次版本提交。
+- **背诗与飞花令。** 新增会话内 `poetry_recite` 活动：同名作品（如《凉州词》王翰/王之涣）先按作者、首句或第几首消歧；逐句/连续多行按标点与空白归一匹配，漏字或识别不确定不静默跳句；支持提示、读原句、重播、暂停/恢复和按作品 ID/行号去重的飞花令；库外诗句标为“待核实，不算错”。补充“随机抽一句/上句接下句”、逐级提示（开头两字→首字→前三字）、`explain` 释义和“这首诗讲什么”路由。
+- **成语、猜谜与汉字。** `idiom_game` 提供严格同字成语接龙和猜成语，新增“同音接龙”可选规则（依据审核词库的带声调拼音，忽略声调比较末字/首字音节；答错和无关词不接受，开局词不合法不重置）；新增审核接龙词库 [idiom_chain.json](app/knowledge/culture_data/idiom_chain.json)（46 个成语，40 个可保证至少 6 步的安全开局词）；开局条件不满足不开长局，合法词在库内无后继时说明词库限制、不扣分并允许换开局；猜成语的答案不进入公开快照。`riddle_game` 提供 1～10000 范围猜数字和 8 条有序幕/提示/解释的谜语。新增 [hanzi.json](app/knowledge/culture_data/hanzi.json) 30 个常见字的拼音、字义、组词和例句，`get_culture_content(kind="hanzi")` 与“日字怎么读/可以组什么词/什么意思”查询返回学习卡片。
+- **英语陪练与单词。** `english_roleplay` 覆盖餐厅点餐、购物、校园问路、街头问路、自我介绍、机场和面试脚本，以及 `en_to_zh / zh_to_en / spelling` 单词练习；“这句什么意思”只解释并保持未完成步骤，“还是说英语吧”返回原英文步骤，支持“先聊完再纠错/现在纠正我”，明确不生成发音评分。情景与词汇位于 [english_data.py](app/knowledge/english_data.py)。
+- **百科、每日知识与学习计划。** 新增审核百科题库 [encyclopedia_data.py](app/knowledge/encyclopedia_data.py)（恐龙、天文、历史、常识共 24 道真假题，带来源和解释；题/解析未揭晓前不进入公开快照）及 `knowledge_quiz`（一次一题、首错保留原题、二次错公布并推进、提示/公布/暂停/恢复/重播/停止、正确后立即解释并自动下一题；支持管理员已发布的自定义 `knowledge` 题目按主题进入）。新增每轮一条的“每日知识/历史上的今天”，日期无审核条目时明确不编造，可按“再说一条”换条并避免近期重复；新增“学习计划还有30分钟，要背古诗和口算”：按分钟分配至少 1 分钟/项、可“改成20分钟”重排、可查看/标记完成；授权档案且 `schedule` 开启时持久化，否则明确为会话临时计划。
+- **互动故事与对话方式。** `story_adventure` 保存场景、背包物品、已确认事实和检查点；送出电池后不再出现在背包，天气/时间/搜索查询先由正常查询计划回答且不写入故事事实，支持重听、回退上一个选择和继续。新增会话内 [dialogue_modes.py](app/agent/dialogue_modes.py)（倾听、简洁、引导式学习、分步解释、探索原理、辩论/反向教学、角色扮演、英语、睡前轻声）：只保存当前会话方式，不把倾诉内容存为偏好；只有明确询问意见时才允许给建议。`explore` 强调先给最关键缘由再举例；辩论模式中孩子当老师时小艾只做学生、复述一处、每次只问一个澄清问题；记录只保存回复指纹用于表达去重提示，不把私密原文回注到后续系统提示。
+- **内容资源工作流与后台。** 新增 [content_store.py](app/knowledge/content_store.py) 与 [admin_content.py](app/api/routes/admin_content.py)：`draft → validate → review(approved/rejected) → publish → immutable versions → rollback`（回退追加新版本，不覆盖历史；草稿可带校验问题保存但未通过不能审核/发布，重复/同名检查含内置资源与已发布内容），全部写操作需超级管理员/运营权限并审计；持久化到 `data/content_resources.json`。`/admin/api/settings` 与运行时配置新增 `activities_enabled`、`dialogue_modes_enabled`、`dialogue_max_sentences`、`dialogue_correction_timing`、`dialogue_allowed_modes`（新增 `explore`），管理页工具面板新增开关/默认句数/纠错时机/允许方式；页面“内置内容资源”新增草稿 JSON、校验、审核/驳回、发布/删除、版本回退操作（[content-admin.js](app/web/assets/js/views/content-admin.js)）。新活动均有独立工具白名单与会话清理；新活动提交失败/取消/换人不会污染会话或继承他人状态。
+- **验证与边界。** 2026-12-24 在本机执行 `python -B -m pytest -p no:cacheprovider -q --tb=short`：**522 项全部通过**（含原第二阶段 18 项、第三阶段 11 项和新增 [test_phase23_completion.py](tests/test_phase23_completion.py) 12 项）。新测试覆盖内容版本/回滚/后台 API、百科活动与自定义题、学习计划分钟约束、每日知识去重与缺失日期、表达去重、同音接龙、汉字卡片、跨会话错题复习、临时偏好覆盖、多故事存档/自动存档/版本提示、课程规则/待办修改恢复/次日晨报、保留期清理/导出/在线会话绑定。未连接真实语音识别/合成服务、真实模型、真实设备或真实浏览器，未验证中英混读、发音表现、TTS 读音和真机时延；汉字卡片仅收录 30 个常见字，英语词库仍为本地审核的有限词表，不提供发音评分；第四阶段离线任务/外部集成不在本阶段范围。
+
+### 10.8 第三阶段：授权档案、跨会话记忆与日常助手
+
+按扩展方案第 8、9 节实现第三阶段的可本地验证部分，新增独立 `data/profiles.db` 及 `ProfileStore`（[profile_store.py](app/core/profile_store.py)），不读取或改写旧会话正文日志。
+
+- **默认访客与短时绑定。** 新增 `profile_memory_enabled`（默认关闭）、`learning_records_enabled`（另行显式开启）、`story_saves_enabled`、`daily_assistant_enabled`、`profile_binding_ttl_s` 配置与 `.env.example`。只有管理员签发的设备/会话绑定（带 TTL）经服务端解析后才得到档案身份；昵称、角色或模型文本不能建立身份。绑定切换、撤销、过期、档案停用、换人或断连会清理内存历史、工具状态、待办确认与偏好注入；下一次读取回到 SQLite 权威记录。
+- **数据分域与删除。** 新增 `profiles`、`profile_permissions`、`profile_preferences`、`practice_attempts`、`activity_saves`、`schedule_items`、`operation_receipts`、`profile_bindings`；`preferences / learning / story / schedule` 分项授权并支持过期时间。偏好、学习、故事和日程按档案隔离；删除偏好或档案后新会话不会恢复。故事存档用乐观版本；日程写入带操作回执，重复回执不重复落盘，批处理一次存储失败只影响该项并逐条回报实际结果。
+- **偏好与记忆。** 管线只处理明确的“记住/以后/忘掉”等语句，支持称呼、喜欢的事物、出题主题和回答风格；普通查询或无关轮次不会把偏好注入模型（仅相关请求给最少字段），偏好读取直接来自 SQLite。后台可查看、添加、逐键或按范围清除。学习记录在活动/口算状态提交成功并通过常规回复审核后落盘，记录题目/活动、尝试序号、首答结果、技能、提示次数和可解释的当日汇总；跳过、识别不确定和技术失败不算答错；支持“我的学习记录”和“清除我的学习记录”。
+- **故事存档。** 互动故事可显式“保存故事”，保存场景、背包、已用物品、事实和最多 8 个检查点；同一授权档案的新会话可说“继续上次的故事”，离开该档案或授权撤销时不能读取或恢复。存档不包含对话原文。
+- **多存档、自动存档与版本提示。** 除默认存档外支持“保存到第2个存档”“读取/删除第2个存档”“查看故事存档”；`story_auto_save_enabled`（默认关闭）开启且档案 `story` 授权时，提交成功的互动故事自动写入“自动存档”，不覆盖手动存档；存档记录内容资源版本，恢复旧版本时保留原作品和事实并明确提示，缺失作品信息时拒绝静默加载，提示重选存档。存档不包含对话原文。
+- **错题复习与临时偏好覆盖。** 新增 [review_queue.py](app/services/review_queue.py)：从授权的学习记录中按题目聚合未解决错题（最新结果仍为答错/公布），跳过、不确定和技术失败不计错；优先近期且多次答错的题，原表达式经规范化后载入 `MathQuiz.review_wrong`，跨会话“复习我的错题/复习错题”可复习原题，独立答对后移出队列。“这次别讲恐龙/这次别用航天举例/这次用海洋举例”等仅对当轮系统提示形成临时覆盖，不写回或删除 SQLite 中的长期偏好，下一轮恢复已保存偏好（新增测试覆盖）。
+- **日程、待办、倒计日、阅读与晨报。** 支持一次说两件待办（按条保存、重复文本使用稳定操作 ID 去重、部分失败时分别反馈）；支持完成待办、“把读书改成读书二十分钟”原位修改、“恢复为待办/撤销完成”重新打开和撤销待办；课程表支持星期、节次、学期起止、单双周、例外日期和临时加课，新增 `POST /admin/api/profiles/{id}/courses/import` 整批导入与 `POST /admin/api/profiles/{id}/schedule/{item_id}/exceptions` 例外日管理；服务端倒计日按设备时区自然日计算，对已过去日期说明“已经过去、不顺延”；阅读记录区分“读到第几页”和“又读几页”。晨报只在授权档案明确请求时生成，组合天气、课程、待办、倒计日和阅读进度，支持“明天/后天/下周X有什么安排”按目标日期查询（次日天气仅在有对应预报日期时播报），先播最多三条并支持“还有吗”；天气失败不会阻断其余内容，不承诺离线闹钟/自动响铃。
+- **后台管理、在线绑定、保留期与导出。** 新增 `/admin/api/profiles` 系列：建档/停用/删除（级联清理）、分项授权、短时绑定与撤销、偏好读写删、按范围清理记忆、查看学习/故事/日程和日程增改取消/批处理。新增在线会话列表 `GET /admin/api/profiles/online-sessions`（仅返回会话键/设备/启动时间，不返回会话正文），管理页可直接一键绑定；“个人档案与授权”面板支持查看/删除/添加偏好、添加待办、完成/取消日程、粘贴 JSON 导入课程表、下载导出 JSON。新增 `GET /admin/api/profiles/{id}/export` 导出档案、授权、偏好、学习、故事、日程（明确不含凭据/原始录音/完整对话）；新增 `profile_retention_days`（0=手动，1–3650 天）和 `POST /admin/api/profiles/cleanup` 手动清理，应用启动后每小时后台清理过期绑定/授权/临时偏好，并按保留期清理到期记录（保留档案本身）。全部写操作限定超级管理员/运营账号并写审计，仅记录字段/对象 ID，不把密钥或正文写入审计。关键业务实现位于 [profile_memory.py](app/services/profile_memory.py)、[daily_brief.py](app/services/daily_brief.py)、[course_table.py](app/services/course_table.py)、[admin_profiles.py](app/api/routes/admin_profiles.py)、[pipeline.py](app/services/pipeline.py)。
+- **验证与边界。** 2026-12-24 执行 `python -B -m pytest -p no:cacheprovider -q --tb=short`：**522 项全部通过**；新增 [test_phase23_completion.py](tests/test_phase23_completion.py) 12 项，与原有 [test_phase3_personal.py](tests/test_phase3_personal.py) 11 项共同覆盖仓储事务/过期/乐观版本/回执，M01（档案 A/B/访客隔离、偏好/学习/故事），M02（删除偏好与档案级联后不复活），M03（两待办逐项结果、重复回执、一次存储失败与重试、阅读/课程/倒计日/晨报/还有吗）以及后台 API/权限/清理，另覆盖多存档、跨会话错题、临时偏好、课程规则、晨报目标日期、导出和在线绑定。未连接真实模型、真实 ASR/TTS、真实设备或浏览器；离线计时、闹钟、番茄钟与外部服务接入属第四阶段（依赖板端时钟/任务回执），本阶段不声称自动响铃；保留期后台任务按小时运行，部署环境需保持服务进程运行；真实移动端适配未做真机验证。
+
+### 10.9 一～三阶段真实模型与天气验收（2026-12-24）
+
+按扩展方案 11.2 用真实 `deepseek-flash` 与真实和风天气补齐了首版验收：**真实模型/天气端到端 16/16 通过**，完整 pytest **535 passed**。11.2 指标：明确意图路由正确率 **180/215 = 83.7%**（目标 95%，**未达标**；主要缺口为百分比算式、单位换算/乘方、天气与时间口语变体、把“来一道恐龙题/天文题”误当口算）；组合请求覆盖 **52/52 = 100%**（实际查询成功 102/113 = 90.3%，其余为准确的空气质量限制说明）；活动恢复 **7/7**；首音延迟 100 轮/组，P95 新版 1171 ms / 原版 1179 ms（**−8 ms**，按 P95 口径达标，均值 +28.8 ms，含网络抖动）；表达质量 6 学段 ×10 题，**4/60 因 `LLM_MAX_TOKENS=200` 截断**；误控制/跨用户读取/重复变更 **0/0/0**。只验证未改业务代码；ASR/TTS 为替身，不是真机或声学验收。明细、失败样例和复跑脚本见[一至三阶段真实模型与天气验收报告](../docs/AgentServer一至三阶段真实模型与天气验收报告.md)与 `docs/acceptance_2026-12-24_*.json`。
 
 ## 11. 故障排查
 

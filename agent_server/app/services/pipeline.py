@@ -10,8 +10,11 @@ from __future__ import annotations
 
 import asyncio
 import datetime as dt
+import hashlib
 import json
 import logging
+import math
+import re
 import struct
 import time
 from dataclasses import dataclass, field, replace
@@ -19,13 +22,44 @@ from uuid import uuid4
 from zoneinfo import ZoneInfo
 
 from ..agent.device_intent import IntentDecision, detect_device_intent
+from ..agent.dialogue_modes import (
+    DialogueModeState,
+    compose_mode_note,
+    interpret_mode_turn,
+)
+from ..agent.activities import ACTIVITY_TOOLS
+from ..agent.mixed_intent import MixedRequest, mixed_guard_reply, split_control_content
+from ..agent.pending_action import (
+    PENDING_ACTION_TTL_S,
+    PendingAction,
+    classify_pending_input,
+    create_pending_action,
+    parse_quiz_topic_correction,
+)
+from ..agent.query_plan import (
+    MultiCityPlan,
+    QueryPlan,
+    WEATHER_ALL_NEEDS,
+    build_query_plan,
+    evaluate_multi_city_plan,
+    evaluate_query_plan,
+    place_matches,
+)
 from ..agent.intent import (
     INTENT_END,
     INTENT_SHOW_DISPLAY,
     detect_intent,
     is_plain_chat,
+    normalize,
 )
-from ..agent.router import RouteDecision, decide_route, route_tool
+from ..agent.router import (
+    RouteDecision,
+    _find_cities,
+    _weather_needs_in_text,
+    decide_route,
+    select_turn_decision,
+    weather_day_offset,
+)
 from ..agent.safety import (
     CATEGORY_PERSON_SWITCH,
     RiskSession,
@@ -41,6 +75,7 @@ from ..agent.tools import ToolContext
 from ..core.devices import BOARD_CONFIG_FIELDS, LEGACY_BOARD_FIELDS, DeviceError
 from ..core.privacy import redact_for_log, redact_text
 from ..core.prompt_stages import PROMPT_POLICY_VERSION, get_stage
+from ..core.profile_store import ProfileStoreError
 from ..core.control_policy import plan_control
 from ..core.protocol import (
     SERVER_CAPABILITIES,
@@ -63,7 +98,40 @@ from ..core.settings import Settings
 from ..integrations.weather import WeatherService
 from ..knowledge.lunar import lunar_info
 from .device_control import ControlChannel, format_result_reply
+from .daily_brief import (
+    apply_schedule_intent,
+    brief_header,
+    brief_parts,
+    is_schedule_query,
+    local_now,
+    parse_schedule_request,
+    resolve_brief_target,
+    schedule_query_reply,
+    wants_daily_brief,
+)
+from .daily_knowledge import detect_knowledge_request, knowledge_reply
 from .llm import OpenAICompatibleLLM
+from .profile_memory import (
+    apply_preference_intent,
+    indirect_change,
+    is_learning_query,
+    is_preference_query,
+    learning_summary,
+    learning_summary_reply,
+    parse_preference_request,
+    practice_record_from_result,
+    preference_prompt_note,
+    preference_reply,
+)
+from .study_plan import (
+    parse_study_plan_request,
+    plan_metadata,
+    plan_summary,
+)
+from .review_queue import build_review_queue
+from .story_slots import classify_story_command, slot_label
+from ..knowledge.content_resources import RESOURCE_VERSION
+from ..knowledge.encyclopedia_data import DAILY_FACTS, HISTORY_TODAY
 from .tts import TTSError
 from .voice.pacer import FramePacer
 from .voice.reply_stream import StreamingReply
@@ -159,6 +227,9 @@ def _validate_direct_result(name: str, arguments: dict, result: str) -> tuple[bo
             return False, "missing_poem"
         if kind == "idiom" and not str(payload.get("story") or payload.get("content") or "").strip():
             return False, "missing_idiom"
+    if name in ACTIVITY_TOOLS:
+        if not str(payload.get("speech") or "").strip():
+            return False, "missing_activity_speech"
     return True, "ok"
 
 
@@ -214,6 +285,21 @@ class AudioOutcome:
     frames: int = 0
     failed: bool = False
     error: str = ""
+
+
+@dataclass(slots=True)
+class ControlOutcome:
+    """Result of validating and possibly sending one device control decision."""
+
+    kind: str = "chat"  # execute / clarify / deny / unsupported / server / cancelled
+    ok: bool = False
+    confirmed: bool = False
+    reply: str = ""
+    notice: str = ""
+    next_state: str = "listen"
+    request_id: str | None = None
+    result: dict | None = None
+    action: str = ""
 
 
 class EnergyVAD:
@@ -421,6 +507,7 @@ class AgentPipeline:
         tools=None,
         devices=None,
         diagnostics=None,
+        profiles=None,
     ):
         self.settings = settings
         self.asr = asr
@@ -432,6 +519,7 @@ class AgentPipeline:
         self.tools = tools
         self.devices = devices
         self.diagnostics = diagnostics
+        self.profiles = profiles
         self.weather = getattr(tools, "_weather", None) if tools is not None else None
 
     def new_vad(self, settings: Settings | None = None):
@@ -555,10 +643,31 @@ class ConnectionSession:
     _last_control_at: float = 0.0
     _scene_rate_delta: int = 0
     _last_reply_text: str = ""
+    # Phase-three server-resolved profile binding for this connection.  This
+    # is never set from model text; only ProfileStore.resolve_binding and an
+    # admin-issued short-lived binding can populate it.
+    _profile_id: int | None = None
+    _profile_alias: str = ""
+    _binding_id: int | None = None
+    _last_preference_key: str = ""
+    _clock_offset: float = 0.0
+
+    def _context_now(self) -> float:
+        """Logical context clock. Deadlines for actual I/O always use real time."""
+        return time.monotonic() + self._clock_offset
+
+    _brief_remaining: list[str] = field(default_factory=list)
+    _recent_knowledge_ids: list[str] = field(default_factory=list)
+    _last_knowledge_kind: str = ""
+    _last_knowledge_item: dict | None = None
+    _study_plan: dict | None = None
+    _study_plan_item_id: int | None = None
     # Small structured follow-up summaries (monotonic timestamps, cleared on topic/user switch).
     _weather_ctx: dict = field(default_factory=dict)
     _calc_ctx: dict = field(default_factory=dict)
     _clarify_ctx: dict = field(default_factory=dict)
+    _pending_action: PendingAction | None = None
+    _dialogue_mode: DialogueModeState = field(default_factory=DialogueModeState)
 
     def __post_init__(self):
         """Load effective settings, build the first VAD and seed the history.
@@ -627,7 +736,7 @@ class ConnectionSession:
 
     def _active_routing_context(self, tools) -> dict:
         """Return unexpired structured context for routing (never parses prose)."""
-        now = time.monotonic()
+        now = self._context_now()
         ctx: dict = {}
         if self._weather_ctx and now - float(self._weather_ctx.get("at") or 0.0) <= WEATHER_CONTEXT_TTL_S:
             ctx["weather"] = dict(self._weather_ctx)
@@ -645,32 +754,218 @@ class ConnectionSession:
                     ctx["quiz"] = quiz
             except Exception:
                 logger.warning("failed to peek quiz state", exc_info=True)
+        peek_activities = getattr(tools, "peek_activities", None) if tools is not None else None
+        if peek_activities is not None:
+            try:
+                activities = peek_activities(self.session_key)
+                if isinstance(activities, dict):
+                    ctx.update(activities)
+            except Exception:
+                logger.warning("failed to peek activity state", exc_info=True)
         return ctx
 
     def _clear_topic_contexts(self) -> None:
         self._weather_ctx.clear()
         self._calc_ctx.clear()
         self._clarify_ctx.clear()
+        self._pending_action = None
 
-    def _commit_turn_state(self, turn: TurnState, settings: Settings) -> None:
-        """Atomically commit staged quiz, context summaries and history once."""
+    @staticmethod
+    def _discard_staged_state(turn: TurnState) -> None:
+        """Drop mutations tied to a reply that will not be spoken as generated."""
+        turn.pending_quiz_commit = None
+        turn.pending_activity_commit = None
+        turn.pending_context_updates = None
+        turn.pending_practice = []
+        turn.activity_started = ""
+
+    def _commit_pending_practice(
+        self, turn: TurnState, settings: Settings
+    ) -> None:
+        """Persist checked learning attempts only for an authorized profile."""
+        records = list(turn.pending_practice)
+        turn.pending_practice = []
+        if not records or not self._can_use_personal_scope(settings, "learning"):
+            return
+        profiles = getattr(self.pipeline, "profiles", None)
+        if profiles is None or self._profile_id is None:
+            return
+        for item in records:
+            try:
+                profiles.record_attempt(
+                    self._profile_id,
+                    str(item.get("activity_id") or ""),
+                    str(item.get("item_id") or ""),
+                    str(item.get("outcome") or "incorrect"),
+                    skill=str(item.get("skill") or ""),
+                    hint_count=int(item.get("hint_count") or 0),
+                )
+            except (ProfileStoreError, TypeError, ValueError):
+                logger.warning("permission-checked practice record was not persisted", exc_info=True)
+
+    def _seed_profile_review_queue(self) -> None:
+        """Merge authorized cross-session arithmetic mistakes into the quiz.
+
+        Only unresolved wrong/revealed expressions are loaded; skipped and
+        uncertain attempts are excluded by ``build_review_queue``.
+        """
+        store = self._profile_store()
+        tools = self.pipeline.tools
+        if store is None or self._profile_id is None or tools is None:
+            return
+        try:
+            queue = build_review_queue(store, self._profile_id, limit=8)
+        except Exception:
+            logger.warning("failed to build profile review queue", exc_info=True)
+            return
+        if not queue:
+            return
+        quiz = getattr(tools, "_quiz", None)
+        loader = getattr(quiz, "load_mistakes", None)
+        if loader is None:
+            return
+        try:
+            loader(self.session_key, queue, merge=True)
+        except Exception:
+            logger.warning("failed to seed profile review mistakes", exc_info=True)
+
+    def _auto_save_story(self, settings: Settings) -> None:
+        """Auto-save the committed story checkpoint when explicitly enabled."""
+        if not bool(getattr(settings, "story_auto_save_enabled", False)):
+            return
+        if not self._can_use_personal_scope(settings, "story"):
+            return
+        tools = self.pipeline.tools
+        exporter = getattr(tools, "export_story_snapshot", None) if tools else None
+        store = self._profile_store()
+        if exporter is None or store is None or self._profile_id is None:
+            return
+        try:
+            snapshot = exporter(self.session_key)
+            if not isinstance(snapshot, dict) or not snapshot.get("title"):
+                return
+            store.save_activity(
+                self._profile_id,
+                "story:auto",
+                "story",
+                {
+                    "schema": 1,
+                    "resource_version": RESOURCE_VERSION,
+                    "slot": "自动存档",
+                    "auto": True,
+                    "snapshot": snapshot,
+                },
+            )
+        except Exception:
+            logger.warning("auto-save story failed", exc_info=True)
+
+    def _quiz_conflict_reply(self, turn: TurnState | None = None) -> str:
+        """A truthful reply after a quiz version conflict; never repeat old scores."""
+        if turn is not None and turn.conflict_tool in ACTIVITY_TOOLS:
+            return "刚才的活动进度已经更新了，以当前状态为准。请再说一次要做的动作。"
+        tools = self.pipeline.tools
+        peek = getattr(tools, "peek_quiz", None) if tools is not None else None
+        snapshot = None
+        if peek is not None:
+            try:
+                snapshot = peek(self.session_key)
+            except Exception:
+                snapshot = None
+        if isinstance(snapshot, dict) and isinstance(snapshot.get("question"), dict):
+            question = snapshot["question"]
+            index = snapshot.get("index") or question.get("index") or 1
+            prompt = str(question.get("question") or question.get("expression") or "").strip()
+            paused = "现在仍是暂停状态，" if snapshot.get("paused") else ""
+            if prompt:
+                return f"刚才的口算进度已经更新了，{paused}以当前状态为准：第{index}题，{prompt}"
+        return "刚才的口算进度已经变化了，这局已经结束，我们重新开始吧。"
+
+    @staticmethod
+    def _activity_speech(result_json: str) -> str:
+        """Return the activity's user-facing speech without exposing internals."""
+        try:
+            payload = json.loads(result_json)
+        except (TypeError, ValueError):
+            return ""
+        if not isinstance(payload, dict) or payload.get("ok") is False:
+            return ""
+        speech = str(payload.get("speech") or "").strip()
+        return speech[:800]
+
+    def _commit_turn_state(self, turn: TurnState, settings: Settings) -> bool:
+        """Atomically commit staged quiz, context summaries and history once.
+
+        Returns ``False`` only for a real version conflict; the caller must
+        replace the uncommitted reply with a current-state response instead of
+        speaking scores that were never published to the session.
+        """
         if turn.history_committed or turn.truncated:
-            return
+            return True
         if not self._turn_is_current(turn):
-            return
-        # 1. Commit staged math_quiz mutation if any (version-checked, single session).
+            return False
+        # 1. Commit a staged learning/entertainment activity mutation if any.
+        committed_activity_tool = ""
+        if turn.pending_activity_commit is not None:
+            tool_name, session_key, expected_ver, next_state = turn.pending_activity_commit
+            turn.pending_activity_commit = None
+            tools = self.pipeline.tools
+            committer = getattr(tools, "commit_activity", None) if tools is not None else None
+            committed = False
+            if committer is not None and session_key == self.session_key:
+                try:
+                    committed = bool(
+                        committer(tool_name, session_key, expected_ver, next_state)
+                    )
+                except Exception:
+                    logger.warning("activity commit failed: %s", tool_name, exc_info=True)
+            if not committed:
+                logger.warning(
+                    "activity commit skipped due to version mismatch: turn=%d tool=%s",
+                    turn.id,
+                    tool_name,
+                )
+                turn.commit_conflict = True
+                turn.conflict_tool = tool_name
+                turn.pending_context_updates = None
+                turn.pending_practice = []
+                turn.activity_started = ""
+                return False
+            committed_activity_tool = tool_name
+        # 2. Commit staged math_quiz mutation if any (version-checked, single session).
         if turn.pending_quiz_commit is not None:
             session_key, expected_ver, next_state = turn.pending_quiz_commit
             turn.pending_quiz_commit = None
             tools = self.pipeline.tools
             committer = getattr(tools, "commit_quiz", None) if tools is not None else None
+            committed = False
             if committer is not None and session_key == self.session_key:
-                committed = committer(session_key, expected_ver, next_state)
-                if not committed:
-                    logger.warning("quiz commit skipped due to version mismatch: turn=%d", turn.id)
-        # 2. Commit staged follow-up context summaries.
+                committed = bool(committer(session_key, expected_ver, next_state))
+            if not committed:
+                logger.warning(
+                    "quiz commit skipped due to version mismatch: turn=%d", turn.id
+                )
+                turn.commit_conflict = True
+                turn.conflict_tool = "math_quiz"
+                turn.pending_context_updates = None
+                turn.pending_practice = []
+                return False
+        if turn.activity_started:
+            tools = self.pipeline.tools
+            clearer = getattr(tools, "clear_other_activities", None)
+            if clearer is not None:
+                try:
+                    clearer(self.session_key, keep=turn.activity_started)
+                except Exception:
+                    logger.warning("failed to clear previous activity", exc_info=True)
+            turn.activity_started = ""
+        # 2b. Persist practice attempts only after the version-checked queue
+        #     commit and before formal history/session logging.
+        self._commit_pending_practice(turn, settings)
+        if committed_activity_tool == "story_adventure":
+            self._auto_save_story(settings)
+        # 3. Commit staged follow-up context summaries.
         if turn.pending_context_updates:
-            now = time.monotonic()
+            now = self._context_now()
             updates = turn.pending_context_updates
             turn.pending_context_updates = None
             if updates.get("clear_control"):
@@ -688,7 +983,7 @@ class ConnectionSession:
                 c = dict(updates["calc"])
                 c["at"] = now
                 self._calc_ctx = c
-        # 3. Commit user + assistant messages to formal history and repeatable reply.
+        # 4. Commit user + assistant messages to formal history and repeatable reply.
         if turn.pending_user_text:
             self.history.append({"role": "user", "content": turn.pending_user_text})
         if turn.pending_assistant_text:
@@ -696,11 +991,13 @@ class ConnectionSession:
             if turn.pending_reasoning:
                 assistant_msg["reasoning_content"] = turn.pending_reasoning
             self.history.append(assistant_msg)
+            self._dialogue_mode.note_assistant(turn.pending_assistant_text)
             self._record("assistant", turn.pending_assistant_text)
         limit = max(1, int(getattr(settings, "max_history", 12) or 12))
         if len(self.history) > 1 + limit * 2:
             self.history = [self.history[0]] + self.history[-limit * 2 :]
         turn.history_committed = True
+        return True
 
     def _begin_new_user(self) -> None:
         """Drop everything tied to the previous person on a shared device.
@@ -709,6 +1006,7 @@ class ConnectionSession:
         机器人 ID 重新开一条会话记录，避免把上一位用户的隐私内容带给下一位。
         """
         previous = len(self.history) - 1
+        old_session_key = self.session_key
         self.history = [self.history[0]] if self.history else []
         clear = getattr(self.pipeline.tools, "clear_session", None)
         if clear is not None and self.session_key:
@@ -716,6 +1014,23 @@ class ConnectionSession:
                 clear(self.session_key)
             except Exception:
                 logger.warning("failed to clear tool session state", exc_info=True)
+        profiles = getattr(self.pipeline, "profiles", None)
+        if profiles is not None:
+            try:
+                profiles.revoke_bindings(session_key=old_session_key)
+                if self.device_id:
+                    profiles.revoke_bindings(device_id=self.device_id)
+            except Exception:
+                logger.warning("failed to revoke profile binding on person switch", exc_info=True)
+        self._binding_id = None
+        self._profile_id = None
+        self._profile_alias = ""
+        self._brief_remaining = []
+        self._recent_knowledge_ids = []
+        self._last_knowledge_kind = ""
+        self._last_knowledge_item = None
+        self._study_plan = None
+        self._study_plan_item_id = None
         self.session_key = uuid4().hex
         self.risk = RiskSession()
         self._cancel_control()
@@ -723,7 +1038,10 @@ class ConnectionSession:
         self._last_control_at = 0.0
         self._current_scene = "normal"
         self._last_reply_text = ""
+        self._last_preference_key = ""
         self._scene_rate_delta = 0
+        self._pending_action = None
+        self._dialogue_mode.reset()
         self._clear_topic_contexts()
         self.refresh_settings()
         if self.history:
@@ -776,6 +1094,824 @@ class ConnectionSession:
             system += FAST_REPLY_HINT
         system += note
         return system
+
+    # ------------------------------------------------------------------
+    # Phase-three authorized profile context and personal-assistant routes
+    # ------------------------------------------------------------------
+    _SCOPE_FLAGS = {
+        "learning": "learning_records_enabled",
+        "story": "story_saves_enabled",
+        "schedule": "daily_assistant_enabled",
+    }
+
+    def _profile_store(self):
+        return getattr(self.pipeline, "profiles", None)
+
+    def _can_use_personal_scope(self, settings: Settings, scope: str) -> bool:
+        """Check feature flag, admin binding and per-profile permission."""
+        if not bool(getattr(settings, "profile_memory_enabled", False)):
+            return False
+        if self._profile_id is None:
+            return False
+        flag = self._SCOPE_FLAGS.get(scope)
+        if flag and not bool(getattr(settings, flag, False)):
+            return False
+        store = self._profile_store()
+        if store is None:
+            return False
+        try:
+            return bool(store.has_permission(self._profile_id, scope))
+        except Exception:
+            logger.warning("profile permission lookup failed", exc_info=True)
+            return False
+
+    def _clear_profile_context(
+        self, settings: Settings | None = None
+    ) -> None:
+        """Clear in-memory conversation surface on a profile identity change.
+
+        SQLite rows are authoritative; no old profile value remains in the
+        model history, route context, pending confirmation or brief cache.
+        """
+        self.history = [self.history[0]] if self.history else []
+        clear = getattr(getattr(self.pipeline, "tools", None), "clear_session", None)
+        if clear is not None and self.session_key:
+            try:
+                clear(self.session_key)
+            except Exception:
+                logger.warning("failed to clear tool state on profile switch", exc_info=True)
+        self.risk = RiskSession()
+        self._cancel_control()
+        self._last_control_target = ""
+        self._last_control_at = 0.0
+        self._current_scene = "normal"
+        self._last_reply_text = ""
+        self._last_preference_key = ""
+        self._scene_rate_delta = 0
+        self._pending_action = None
+        self._dialogue_mode.reset()
+        self._clear_topic_contexts()
+        self._brief_remaining = []
+        self._recent_knowledge_ids = []
+        self._last_knowledge_kind = ""
+        self._last_knowledge_item = None
+        self._study_plan = None
+        self._study_plan_item_id = None
+        active_settings = settings or self.settings or self.pipeline.settings
+        if self.history:
+            self.history[0]["content"] = active_settings.system_prompt
+
+    def _cancel_previous_owner(self, keep: TurnState | None = None) -> None:
+        for old in list(self._turns.values()):
+            if old is not keep:
+                self._cancel_owned_turn(old)
+
+    def _sync_profile(self, settings: Settings, turn: TurnState | None = None) -> None:
+        """Resolve a server-issued short-lived binding; model text never does."""
+        store = self._profile_store()
+        binding = None
+        if store is not None and bool(
+            getattr(settings, "profile_memory_enabled", False)
+        ):
+            try:
+                binding = store.resolve_binding(
+                    self.device_id, self.session_key
+                )
+            except Exception:
+                logger.warning("profile binding lookup failed; using guest", exc_info=True)
+                binding = None
+        new_id = int(binding["profile_id"]) if isinstance(binding, dict) else None
+        new_alias = str(binding.get("alias") or "") if isinstance(binding, dict) else ""
+        binding_id = binding.get("binding_id") if binding else None
+        if new_id != self._profile_id or binding_id != self._binding_id:
+            self._cancel_previous_owner(turn)
+            self._clear_profile_context(settings)
+            self._binding_id = binding_id
+            self._profile_id = new_id
+            self._profile_alias = new_alias
+            logger.info(
+                "profile binding changed: session has profile=%s",
+                "bound" if new_id is not None else "guest",
+            )
+        elif new_alias != self._profile_alias:
+            self._profile_alias = new_alias
+
+    def reset_profile_context(self) -> None:
+        """Called by the local admin binding route so a live turn cannot keep
+        using the previous profile surface while the store is authoritative."""
+        settings = self.settings or self.pipeline.settings
+        self._cancel_previous_owner()
+        self._binding_id = None
+        self._profile_id = None
+        self._profile_alias = ""
+        self._clear_profile_context(settings)
+
+    def _profile_prompt_note(self, settings: Settings, query: str = "") -> str:
+        if not bool(getattr(settings, "profile_memory_enabled", False)):
+            return ""
+        if self._profile_id is None:
+            return ""
+        store = self._profile_store()
+        if store is None or not self._can_use_personal_scope(settings, "preferences"):
+            return ""
+        try:
+            note = preference_prompt_note(
+                store, self._profile_id, self._profile_alias, query
+            )
+        except Exception:
+            logger.warning("failed to build authorized profile note", exc_info=True)
+            return ""
+        return f"\n\n{note}" if note else ""
+
+    async def _personal_weather_text(
+        self, turn: TurnState, settings: Settings, assessment, transcript: str, target_date: dt.date
+    ) -> str:
+        tools = self.pipeline.tools if settings.tools_enabled and assessment.allow_tools else None
+        if tools is None:
+            return ""
+        allowed = {spec["function"]["name"] for spec in tools.specs(settings=settings)}
+        today = local_now(settings).date()
+        target = target_date
+        is_today = target == today
+        days = (target - today).days + 1
+        if "get_weather" not in allowed or not 1 <= days <= 3:
+            return ""
+        try:
+            async with asyncio.timeout(1.2):
+                raw, ok, _ = await self._run_turn_tool(
+                    turn, tools, "get_weather", {"city": settings.default_city, "days": days},
+                    assessment=assessment, transcript=transcript, settings=settings,
+                    allowed_names={"get_weather"},
+                )
+                payload = json.loads(raw) if ok else None
+        except Exception:
+            return ""
+        if not isinstance(payload, dict) or not place_matches(settings.default_city, payload.get("city")):
+            return ""
+        city = str(payload["city"]).strip()
+        if not is_today:
+            forecast = payload.get("forecast")
+            if not isinstance(forecast, list):
+                return ""
+            row = next(
+                (
+                    item
+                    for item in forecast
+                    if isinstance(item, dict)
+                    and str(item.get("date") or "") == target.isoformat()
+                ),
+                None,
+            )
+            if row is None:
+                return ""
+            kind = str(row.get("weather") or row.get("text") or "").strip()
+            low, high = row.get("min_c"), row.get("max_c")
+            if kind or low is not None or high is not None:
+                temp = ""
+                if low is not None and high is not None:
+                    temp = f"，{low}到{high}度"
+                elif high is not None:
+                    temp = f"，最高{high}度"
+                return f"{city}{target.month}月{target.day}日{kind}{temp}。"
+            return ""
+        current = payload.get("current")
+        if not isinstance(current, dict):
+            return ""
+        kind = str(current.get("weather") or current.get("text") or "").strip()
+        temperature = current.get("temperature_c")
+        if temperature is None:
+            temperature = current.get("temp")
+        if kind or temperature is not None:
+            suffix = f"{temperature}度" if temperature is not None else ""
+            return f"{city}现在{kind}{suffix}。"
+        return ""
+
+    async def _handle_enrichment_request(
+        self,
+        voice,
+        turn: TurnState,
+        settings: Settings,
+        assessment,
+        transcript: str,
+        text: str,
+        silence_ms: int,
+    ) -> bool:
+        """General knowledge, study plans and other non-profile enrichment.
+
+        Daily knowledge is available to guests with session-local dedupe.
+        Study plans are session-only unless an authorized profile with the
+        schedule grant is active; optional recent-content IDs are saved only
+        under a preferences grant.
+        """
+        store = self._profile_store()
+
+        async def reply_now(message: str, reason: str) -> bool:
+            turn.route_kind = "enrichment"
+            turn.route_reason = reason
+            turn.context_source = "enrichment"
+            await self._finish_checked_reply(
+                voice, turn, settings, assessment, transcript, message, silence_ms
+            )
+            return True
+
+        knowledge_kind = detect_knowledge_request(text, self._last_knowledge_kind)
+        if knowledge_kind:
+            today = local_now(settings).date()
+            recent = list(self._recent_knowledge_ids)
+            can_remember = bool(
+                self._can_use_personal_scope(settings, "preferences")
+                and store is not None
+            )
+            if knowledge_kind == "expand":
+                if not self._last_knowledge_item:
+                    return await reply_now(
+                        "刚才还没有可以展开的知识卡片，先听一条“每日知识”吧。",
+                        "knowledge_expand_empty",
+                    )
+                message, _kind, _cid = knowledge_reply(
+                    "expand", today, [], self._last_knowledge_item
+                )
+                return await reply_now(message, "knowledge_expanded")
+            if can_remember and store is not None and self._profile_id is not None:
+                try:
+                    recent += store.recent_content_ids(
+                        self._profile_id, "knowledge:" + knowledge_kind
+                    )
+                except Exception:
+                    logger.warning("failed to read knowledge dedupe IDs", exc_info=True)
+            message, content_kind, content_id = knowledge_reply(
+                knowledge_kind, today, list(dict.fromkeys(recent)), None
+            )
+            if content_id:
+                if content_id not in self._recent_knowledge_ids:
+                    self._recent_knowledge_ids.append(content_id)
+                self._recent_knowledge_ids = self._recent_knowledge_ids[-12:]
+                self._last_knowledge_kind = knowledge_kind
+                pool = (
+                    DAILY_FACTS
+                    if knowledge_kind == "daily"
+                    else HISTORY_TODAY
+                )
+                found = None
+                for entry in pool:
+                    if (
+                        knowledge_kind == "daily"
+                        and entry.get("id") == content_id
+                    ) or (
+                        knowledge_kind == "history"
+                        and entry.get("title") == content_id
+                    ):
+                        found = dict(entry)
+                        break
+                if found is not None:
+                    found["_content_kind"] = knowledge_kind
+                    self._last_knowledge_item = found
+                if can_remember and store is not None and self._profile_id is not None:
+                    try:
+                        store.record_content_seen(
+                            self._profile_id,
+                            "knowledge:" + knowledge_kind,
+                            content_id,
+                        )
+                    except Exception:
+                        logger.warning("failed to record knowledge dedupe ID", exc_info=True)
+            return await reply_now(message, f"knowledge_{knowledge_kind}")
+
+        plan_intent = parse_study_plan_request(text, existing=self._study_plan)
+        if plan_intent is None:
+            return False
+        action = str(plan_intent.get("action") or "")
+        if action not in {"show", "clarify"} and indirect_change(text):
+            return await reply_now("没有修改你的学习计划。", "study_plan_unchanged")
+        if action == "clarify":
+            return await reply_now(
+                str(plan_intent.get("reply") or "请告诉我时间和任务。"),
+                "study_plan_clarify",
+            )
+        can_save = bool(self._can_use_personal_scope(settings, "schedule"))
+        if action == "finish":
+            saved = False
+            if can_save and self._study_plan_item_id is not None and store is not None:
+                try:
+                    saved = bool(
+                        store.update_schedule_item(
+                            self._profile_id,
+                            self._study_plan_item_id,
+                            status="done",
+                        )
+                    )
+                except Exception:
+                    logger.warning("failed to finish saved study plan", exc_info=True)
+            self._study_plan = None
+            self._study_plan_item_id = None
+            return await reply_now(
+                "好，学习计划已标记完成。" if saved else "好，这次学习计划先结束。",
+                "study_plan_finished",
+            )
+        if action == "show":
+            if self._study_plan is None and can_save and store is not None:
+                try:
+                    rows = store.list_schedule_items(
+                        self._profile_id, kind="study_plan", status="active", limit=10
+                    )
+                    if rows:
+                        meta = rows[0].get("metadata") or {}
+                        if isinstance(meta.get("blocks"), list) and meta.get("blocks"):
+                            self._study_plan = {
+                                "minutes": int(meta.get("total_minutes") or self._plan_minutes(meta)),
+                                "tasks": list(meta.get("tasks") or []),
+                                "blocks": list(meta.get("blocks") or []),
+                            }
+                            self._study_plan_item_id = int(rows[0]["id"])
+                except Exception:
+                    logger.warning("failed to load saved study plan", exc_info=True)
+            if not self._study_plan:
+                return await reply_now(
+                    "当前还没有学习计划。可以说“学习计划还有30分钟，要背古诗和口算”。",
+                    "study_plan_empty",
+                )
+            suffix = (
+                "这份计划来自当前授权档案。"
+                if self._study_plan_item_id is not None
+                else "这是本次会话的临时计划。"
+            )
+            return await reply_now(
+                plan_summary(self._study_plan) + suffix, "study_plan_show"
+            )
+
+        if action not in {"plan", "adjust"} or not isinstance(plan_intent.get("plan"), dict):
+            return False
+        plan = plan_intent["plan"]
+        self._study_plan = plan
+        persist_note = ""
+        if can_save and store is not None:
+            metadata = plan_metadata(plan)
+            summary = "学习计划：" + "、".join(str(task) for task in plan.get("tasks") or [])
+            saved = False
+            try:
+                if self._study_plan_item_id is not None:
+                    updated = store.update_schedule_item(
+                        self._profile_id,
+                        self._study_plan_item_id,
+                        summary=summary,
+                        metadata=metadata,
+                    )
+                    if updated is not None:
+                        saved = True
+                if not saved:
+                    outcome = store.add_schedule_item(
+                        self._profile_id,
+                        "study_plan",
+                        summary,
+                        local_date=local_now(settings).date().isoformat(),
+                        metadata=metadata,
+                    )
+                    self._study_plan_item_id = int(outcome["item"]["id"])
+                    saved = True
+            except Exception:
+                logger.warning("failed to persist study plan", exc_info=True)
+            if saved:
+                persist_note = (
+                    "已更新当前授权档案里的学习计划。"
+                    if action == "adjust"
+                    else "已保存到当前授权档案的学习计划。"
+                )
+            else:
+                self._study_plan_item_id = None
+                persist_note = "这份计划暂时只在本次会话生效，档案里没有保存成功。"
+        elif store is not None and self._profile_id is not None and bool(
+            getattr(settings, "profile_memory_enabled", False)
+        ):
+            persist_note = "当前档案没有日程授权或功能已关闭，这只是本次会话的临时计划。"
+        else:
+            persist_note = "这是本次会话的临时计划，不会写入个人档案。"
+        message = (
+            plan_summary(plan)
+            + persist_note
+            + " 时间有变可以说“改成20分钟”，完成后说“完成学习计划”。"
+        )
+        return await reply_now(message, "study_plan_updated")
+
+    @staticmethod
+    def _plan_minutes(meta: dict) -> int:
+        try:
+            return sum(int(block.get("minutes") or 0) for block in meta.get("blocks") or [])
+        except Exception:
+            return 0
+
+    async def _handle_personal_request(
+        self,
+        voice,
+        turn: TurnState,
+        settings: Settings,
+        assessment,
+        transcript: str,
+        text: str,
+        silence_ms: int,
+    ) -> bool:
+        """Deterministically handle explicit profile memory and daily-life turns.
+
+        Returns True when a reply was sent.  No personal row is read without an
+        active admin-issued binding, master switch and matching scope grant.
+        """
+        store = self._profile_store()
+        if store is None:
+            return False
+        # Existing device-control commands such as “记住现在的音量” belong to
+        # the control channel, not profile memory.
+        try:
+            device_probe = detect_device_intent(
+                text,
+                last_target=self._last_control_target,
+                last_target_at=self._last_control_at,
+                now=self._context_now(),
+            )
+            if device_probe.decision != "chat":
+                return False
+        except Exception:
+            logger.warning("device intent pre-check failed", exc_info=True)
+        compact = text.replace(" ", "")
+        story_command = classify_story_command(text)
+        story_save = bool(
+            isinstance(story_command, dict)
+            and story_command.get("action") == "save"
+        )
+        story_restore = bool(
+            isinstance(story_command, dict)
+            and story_command.get("action") in {"restore", "list", "delete"}
+        )
+        pref_intent = parse_preference_request(text)
+        pref_query = is_preference_query(text)
+        learning_query = is_learning_query(text)
+        review_command = bool(
+            re.search(
+                r"(?:错题复习|复习(?:一下|下)?(?:我的)?(?:错题|错题本)|我的错题复习)",
+                compact,
+            )
+        )
+        learning_clear = bool(re.fullmatch(
+            r"(?:请|请帮我|帮我)?(?:清除|清空|删除|删掉|忘记)(?:我的)?(?:学习记录|错题本?|错题)(?:吧)?",
+            re.sub(r"[，,。！!]", "", compact),
+        ))
+        schedule_intent = parse_schedule_request(text, settings)
+        schedule_brief = wants_daily_brief(text)
+        schedule_query = is_schedule_query(text)
+        more_brief = "还有吗" in compact and bool(self._brief_remaining)
+        if not any(
+            (
+                story_save,
+                story_restore,
+                pref_intent is not None,
+                pref_query,
+                learning_query,
+                learning_clear,
+                schedule_intent is not None,
+                schedule_brief,
+                schedule_query,
+                more_brief,
+            )
+        ):
+            return False
+
+        async def reply_now(message: str, reason: str) -> bool:
+            turn.route_kind = "personal"
+            turn.route_reason = reason
+            turn.context_source = "profile"
+            await self._finish_checked_reply(
+                voice,
+                turn,
+                settings,
+                assessment,
+                transcript,
+                message,
+                silence_ms,
+            )
+            return True
+
+        def need_enabled() -> str | None:
+            if not bool(getattr(settings, "profile_memory_enabled", False)):
+                return "个人档案记忆功能还没有开启，请管理员先在后台开启并绑定档案。"
+            if self._profile_id is None:
+                return (
+                    "当前是访客或尚未绑定授权档案，不能读取或保存个人记录。"
+                    "请让管理员在后台为当前设备会话绑定档案并授权。"
+                )
+            return None
+
+        def need_scope(scope: str, reason: str) -> str:
+            if not self._can_use_personal_scope(settings, scope):
+                return (
+                    "当前档案还没有开放这项权限，或对应功能已在后台关闭；"
+                    "这次没有读取或保存个人记录。"
+                )
+            return ""
+
+        if (story_command or learning_clear or pref_intent or schedule_intent) and indirect_change(text):
+            return await reply_now("没有修改你的记录。", "personal_not_requested")
+
+        if learning_clear or (pref_intent and pref_intent.action == "clear"):
+            scope = "learning" if learning_clear else "preferences"
+            blocked = need_enabled() or need_scope(scope, "profile_denied")
+            if blocked:
+                return await reply_now(blocked, "profile_denied")
+            target = "全部学习记录和错题" if learning_clear else "全部偏好"
+            prompt = f"清除{target}后无法恢复。确定的话，请说“确认清除”。"
+            self._pending_action = create_pending_action(
+                "clear_profile_scope", scope, {"profile_id": self._profile_id},
+                owner_key=self.session_key, expected_version=self._binding_id or 0,
+                prompt=prompt, now=self._context_now(),
+            )
+            return await reply_now(prompt, "profile_clear_confirm")
+
+        # 1. Explicit story save/restore/list/delete across numbered slots.
+        if story_command is not None:
+            blocked = need_enabled()
+            if blocked:
+                return await reply_now(blocked, "profile_blocked")
+            denied = need_scope("story", "story")
+            if denied:
+                return await reply_now(denied, "profile_denied")
+            tools = self.pipeline.tools
+            action = str(story_command.get("action") or "")
+            activity_id = str(story_command.get("activity_id") or "")
+            if action == "save":
+                exporter = getattr(tools, "export_story_snapshot", None) if tools else None
+                snapshot = None
+                if exporter is not None:
+                    try:
+                        snapshot = exporter(self.session_key)
+                    except Exception:
+                        snapshot = None
+                if not isinstance(snapshot, dict):
+                    return await reply_now(
+                        "现在没有进行中的故事可以保存。可以先说“开始太空探险故事”。",
+                        "story_save_empty",
+                    )
+                title = str(snapshot.get("title") or "互动故事")[:40]
+                try:
+                    store.save_activity(
+                        self._profile_id,
+                        activity_id or "story:default",
+                        "story",
+                        {
+                            "schema": 1,
+                            "resource_version": RESOURCE_VERSION,
+                            "slot": slot_label(activity_id or "story:default"),
+                            "auto": False,
+                            "snapshot": snapshot,
+                        },
+                    )
+                except Exception:
+                    logger.warning("story save failed", exc_info=True)
+                    return await reply_now(
+                        "故事存档没有保存成功，请稍后再试。",
+                        "story_save_failed",
+                    )
+                label = slot_label(activity_id or "story:default")
+                return await reply_now(
+                    f"好，已把《{title}》的当前进度保存到当前授权档案的“{label}”。"
+                    "下次绑定同一档案后，可以说“继续上次的故事”或按存档编号恢复。",
+                    "story_saved",
+                )
+            if action == "list":
+                try:
+                    entries = store.list_activities(self._profile_id, kind="story")
+                except Exception:
+                    logger.warning("story list failed", exc_info=True)
+                    return await reply_now(
+                        "故事存档暂时读取失败，请稍后再试。", "story_list_failed"
+                    )
+                if not entries:
+                    return await reply_now(
+                        "这个档案里还没有故事存档。进行故事时可以说“保存故事”或“保存到存档2”。",
+                        "story_list_empty",
+                    )
+                rows = []
+                for entry in entries[:6]:
+                    state = entry.get("state") if isinstance(entry.get("state"), dict) else {}
+                    snap = state.get("snapshot") if isinstance(state.get("snapshot"), dict) else {}
+                    rows.append(
+                        f"{slot_label(str(entry.get('activity_id') or ''))}："
+                        f"《{str(snap.get('title') or '互动故事')[:24]}》"
+                    )
+                return await reply_now(
+                    "当前档案有这些故事存档：" + "；".join(rows) + "。可以按存档编号读取或删除。",
+                    "story_list",
+                )
+            if action == "delete":
+                target_id = activity_id or "story:default"
+                try:
+                    deleted = store.delete_activity(self._profile_id, target_id)
+                except Exception:
+                    logger.warning("story delete failed", exc_info=True)
+                    deleted = False
+                return await reply_now(
+                    (
+                        f"好，已删除“{slot_label(target_id)}”。"
+                        if deleted
+                        else f"没有找到“{slot_label(target_id)}”。"
+                    ),
+                    "story_deleted" if deleted else "story_delete_missing",
+                )
+            entries: list[dict] = []
+            try:
+                if activity_id:
+                    found = store.get_activity(self._profile_id, activity_id)
+                    entries = [found] if isinstance(found, dict) else []
+                else:
+                    entries = store.list_activities(self._profile_id, kind="story")
+            except Exception:
+                logger.warning("story load failed", exc_info=True)
+            saved = entries[0] if entries else None
+            if not isinstance(saved, dict):
+                return await reply_now(
+                    "这个档案里还没有保存的故事存档。进行故事时可以说“保存故事”。",
+                    "story_restore_empty",
+                )
+            state = saved.get("state") if isinstance(saved.get("state"), dict) else {}
+            snapshot = state.get("snapshot") if isinstance(state.get("snapshot"), dict) else {}
+            if not isinstance(snapshot, dict) or not str(snapshot.get("title") or "").strip():
+                return await reply_now(
+                    "这个故事存档缺少作品信息，请换一个存档或重新选择作品。",
+                    "story_restore_invalid",
+                )
+            restore = getattr(tools, "restore_story_snapshot", None) if tools else None
+            if restore is None:
+                return await reply_now(
+                    "故事存档暂时无法恢复，请稍后再试。",
+                    "story_restore_unavailable",
+                )
+            try:
+                restored = restore(self.session_key, snapshot)
+            except Exception:
+                logger.warning("story restore failed", exc_info=True)
+                return await reply_now(
+                    "这个故事存档没有恢复成功，可以重新开始一个故事。",
+                    "story_restore_failed",
+                )
+            title = str(restored.get("title") or "互动故事")[:40]
+            scene = str(restored.get("scene_text") or "").strip()
+            version_note = ""
+            saved_version = str(state.get("resource_version") or "")
+            if saved_version and saved_version != RESOURCE_VERSION:
+                version_note = (
+                    f"注意：这个存档来自内容版本{saved_version}，"
+                    "已保留原作品和剧情事实，没有静默换成同名其他作品。"
+                )
+            label = slot_label(str(saved.get("activity_id") or "story:default"))
+            return await reply_now(
+                f"好，我们接着“{label}”里《{title}》的故事。{scene}"
+                + (f" {version_note}" if version_note else ""),
+                "story_restored",
+            )
+
+        # 2. Preference writes/deletes and explicit readback.
+        if pref_intent is not None:
+            blocked = need_enabled()
+            if blocked:
+                return await reply_now(blocked, "profile_blocked")
+            denied = need_scope("preferences", "profile_denied")
+            if denied:
+                return await reply_now(denied, "profile_denied")
+            if pref_intent.action == "delete_reference":
+                keys = store.list_preferences(self._profile_id)
+                key = self._last_preference_key
+                if key not in keys:
+                    if len(keys) != 1:
+                        return await reply_now("请说清楚要删除哪项偏好，例如“忘掉称呼”。", "preference_ambiguous")
+                    key = next(iter(keys))
+                pref_intent.action, pref_intent.key = "delete", key
+            reply = apply_preference_intent(store, self._profile_id, pref_intent)
+            if pref_intent.action in {"set", "delete", "clear"}:
+                # Old replies may quote the previous preference; clear the
+                # in-memory surface so deleted values cannot return via history.
+                self._clear_profile_context(settings)
+                if pref_intent.action == "set":
+                    self._last_preference_key = pref_intent.key
+                elif pref_intent.action == "delete":
+                    reply += "历史聊天和诊断记录单独保留。"
+            return await reply_now(reply, "preference_updated")
+        if pref_query:
+            blocked = need_enabled()
+            if blocked:
+                return await reply_now(blocked, "profile_blocked")
+            denied = need_scope("preferences", "profile_denied")
+            if denied:
+                return await reply_now(denied, "profile_denied")
+            reply = preference_reply(store, self._profile_id, text) or (
+                "当前档案里还没有保存偏好。"
+            )
+            return await reply_now(reply, "preference_read")
+
+        # 3. Learning records/summaries.
+        if learning_query and not review_command:
+            blocked = need_enabled()
+            if blocked:
+                return await reply_now(blocked, "profile_blocked")
+            denied = need_scope("learning", "profile_denied")
+            if denied:
+                return await reply_now(denied, "profile_denied")
+            try:
+                summary = learning_summary(
+                    store,
+                    self._profile_id,
+                    timezone_name=settings.timezone,
+                )
+                reply = learning_summary_reply(summary)
+            except Exception:
+                logger.warning("learning summary failed", exc_info=True)
+                reply = "学习记录暂时读取失败，请稍后再试。"
+            return await reply_now(reply, "learning_summary")
+
+        # 4. Bounded “还有吗” continuation of the last brief.
+        if more_brief:
+            if self._profile_id is None or not self._can_use_personal_scope(
+                settings, "schedule"
+            ):
+                self._brief_remaining = []
+                return False
+            batch = self._brief_remaining[:3]
+            self._brief_remaining = self._brief_remaining[3:]
+            message = "".join(batch)
+            if self._brief_remaining:
+                message += f"还有{len(self._brief_remaining)}条，可以说“还有吗”。"
+            else:
+                message += "今天的安排就这些。"
+            return await reply_now(message, "brief_more")
+
+        # 5. On-demand daily brief (only for an authorized profile).
+        if schedule_brief:
+            blocked = need_enabled()
+            if blocked:
+                return await reply_now(blocked, "profile_blocked")
+            denied = need_scope("schedule", "profile_denied")
+            if denied:
+                return await reply_now(denied, "profile_denied")
+            target_date, target_label = resolve_brief_target(text, settings)
+            weather_text = await self._personal_weather_text(turn, settings, assessment, transcript, target_date)
+            if not self._turn_is_current(turn):
+                return True
+            parts = brief_parts(
+                store,
+                self._profile_id,
+                settings,
+                weather_text=weather_text,
+                target_date=target_date,
+                target_label=target_label,
+            )
+            leading = parts[:3]
+            self._brief_remaining = parts[3:]
+            message = (
+                brief_header(
+                    settings,
+                    target_date=target_date,
+                    target_label=target_label,
+                )
+                + "".join(leading)
+            )
+            if self._brief_remaining:
+                message += f"还有{len(self._brief_remaining)}条，可以说“还有吗”。"
+            return await reply_now(message, "daily_brief")
+
+        # 6. Schedule/todo/reading writes.
+        if schedule_intent is not None:
+            blocked = need_enabled()
+            if blocked:
+                return await reply_now(blocked, "profile_blocked")
+            denied = need_scope("schedule", "profile_denied")
+            if denied:
+                return await reply_now(denied, "profile_denied")
+            try:
+                reply = apply_schedule_intent(
+                    store,
+                    self._profile_id,
+                    schedule_intent,
+                    raw_text=text,
+                    settings=settings,
+                )
+            except Exception:
+                logger.warning("schedule write failed", exc_info=True)
+                reply = "这次记录没有保存成功，请稍后再试。"
+            return await reply_now(reply, "schedule_write")
+
+        # 7. Schedule/course/countdown/reading queries and simple completion.
+        if schedule_query:
+            blocked = need_enabled()
+            if blocked:
+                return await reply_now(blocked, "profile_blocked")
+            denied = need_scope("schedule", "profile_denied")
+            if denied:
+                return await reply_now(denied, "profile_denied")
+            try:
+                reply = schedule_query_reply(
+                    text, store, self._profile_id, settings
+                )
+            except Exception:
+                logger.warning("schedule query failed", exc_info=True)
+                reply = "个人日程暂时读取失败，请稍后再试。"
+            if reply is not None:
+                return await reply_now(reply, "schedule_query")
+        return False
 
     # 能力协商结果：握手时只保留固件声明支持的服务端能力；下行报文据此决定
     # 是否携带 turn_id、是否下发 turn.state / turn.cancel。
@@ -1397,6 +2533,7 @@ class ConnectionSession:
         if self._ending:
             return
         self._ending = True
+        self._pending_action = None
         self._cancel_control()
         logger.info("end conversation: reason=%s action=%s silent=%s", reason, action, silent)
 
@@ -2082,6 +3219,8 @@ class ConnectionSession:
             # transcript so it can recognise a leaked code or phone number.
             text = redact_text(transcript)
             turn.pending_user_text = text
+            self._sync_profile(settings, turn)
+            turn.profile_id = self._profile_id
             assessment = assess_utterance(
                 transcript,
                 self._recent_user_texts(2),
@@ -2112,10 +3251,17 @@ class ConnectionSession:
 
             # 1. Protected replies (S3 / S2 / canned S1) ALWAYS preempt voice
             #    exit, legacy page switches, device commands and tools.
+            if assessment.level != "S0":
+                self._pending_action = None
             if assessment.canned:
+                # A risk response invalidates any pending confirmation, even
+                # when the protected reply does not switch the user.
+                self._pending_action = None
+                self._dialogue_mode.reset()
                 if assessment.category == CATEGORY_PERSON_SWITCH:
                     # Start a fresh user session BEFORE recording this utterance.
                     # Do not keep the switch sentence in the new user's LLM history.
+                    self._cancel_previous_owner(turn)
                     self._begin_new_user()
                     turn.owner_key = self.session_key
                     turn.pending_user_text = ""
@@ -2133,11 +3279,20 @@ class ConnectionSession:
             if assessment.level == "S0" and assessment.allow_tools:
                 intent = detect_intent(text)
                 interrupted = turn.forced or turn.reason in {"interrupted", "max_duration"} or turn.stall_ms > 0
-                if interrupted and intent in {INTENT_END, INTENT_SHOW_DISPLAY}:
+                if interrupted:
+                    self._pending_action = None
                     turn.route_kind = "control"
                     turn.route_reason = "interrupted_command"
                     await self._reply_control_text(
                         voice, turn, "刚才的话可能没收完整，请重新说一次。", silence_ms
+                    )
+                    return
+                guard_reply = mixed_guard_reply(text)
+                if guard_reply:
+                    self._pending_action = None
+                    turn.route_kind, turn.route_reason = "clarify", "mixed_control_guard"
+                    await self._finish_checked_reply(
+                        voice, turn, settings, assessment, transcript, guard_reply, silence_ms,
                     )
                     return
                 if intent == INTENT_END:
@@ -2157,37 +3312,360 @@ class ConnectionSession:
                     )
                     return
 
+                if indirect_change(text) and re.search(
+                    r"清空|清除|删除|删掉|忘记我的错题|保存故事|保存存档|记一下|记住我|记下来|添加待办|取消待办|完成学习计划", text
+                ):
+                    self._pending_action = None
+                    turn.route_kind, turn.route_reason = "personal", "personal_not_requested"
+                    await self._finish_checked_reply(
+                        voice, turn, settings, assessment, transcript,
+                        "没有修改你的记录。", silence_ms,
+                    )
+                    return
+
                 tools_obj = self.pipeline.tools if settings.tools_enabled else None
                 tool_specs_preview = tools_obj.specs(settings=settings) if tools_obj is not None else []
                 available_preview = {spec["function"]["name"] for spec in tool_specs_preview}
                 routing_ctx = self._active_routing_context(tools_obj)
+                mode_state = self._dialogue_mode
+                if settings.dialogue_modes_enabled:
+                    if mode_state.transitions == 0:
+                        mode_state.max_sentences = int(
+                            getattr(settings, "dialogue_max_sentences", 3) or 3
+                        )
+                        mode_state.correction_timing = getattr(
+                            settings, "dialogue_correction_timing", "immediate"
+                        )
+                    allowed_modes = tuple(
+                        getattr(settings, "dialogue_allowed_modes", ())
+                        or ("auto",)
+                    )
+                    if mode_state.mode not in allowed_modes:
+                        mode_state.mode = "auto"
+                    english_active = isinstance(routing_ctx.get("english"), dict)
+                    english_control_phrase = english_active and any(
+                        cue in text
+                        for cue in (
+                            "先聊完再纠错",
+                            "先别纠正我",
+                            "说完再纠错",
+                            "现在纠正我",
+                            "边聊边纠错",
+                        )
+                    )
+                    mode_turn = (
+                        None
+                        if english_control_phrase
+                        else interpret_mode_turn(
+                            text,
+                            mode_state,
+                            quiz_active=bool(
+                                isinstance(routing_ctx.get("quiz"), dict)
+                                and routing_ctx["quiz"].get("active")
+                            ),
+                            english_active=english_active,
+                        )
+                    )
+                    if mode_turn is not None and mode_turn.action in {"set", "clear"}:
+                        self._pending_action = None
+                        if (
+                            mode_turn.action == "set"
+                            and mode_turn.mode != "auto"
+                            and mode_turn.mode not in allowed_modes
+                        ):
+                            reply = "当前没有开放这种对话方式，我先按平常方式陪你聊。"
+                        else:
+                            for key, value in (mode_turn.changes or {}).items():
+                                if hasattr(mode_state, key):
+                                    setattr(mode_state, key, value)
+                            if mode_turn.max_sentences:
+                                mode_state.max_sentences = int(mode_turn.max_sentences)
+                            if mode_turn.correction_timing:
+                                mode_state.correction_timing = (
+                                    mode_turn.correction_timing
+                                )
+                            mode_state.transitions += 1
+                            reply = mode_turn.ack or "好，我记下这次的交流方式了。"
+                        turn.route_kind = "clarify"
+                        turn.route_reason = "dialogue_mode"
+                        turn.context_source = "dialogue_mode"
+                        await self._finish_checked_reply(
+                            voice,
+                            turn,
+                            settings,
+                            assessment,
+                            transcript,
+                            reply,
+                            silence_ms,
+                        )
+                        return
+                    if mode_turn is not None and mode_turn.action == "advice_request":
+                        turn.dialogue_advice = True
+                else:
+                    mode_state.reset()
+                pending = self._pending_action
+                if pending and pending.tool_name == "clear_profile_scope":
+                    self._pending_action = None
+                    kind = classify_pending_input(text)
+                    if re.fullmatch(r"(?:确定|确认)(?:删除|清空|清除)[。！!]*", text.strip()):
+                        kind = "confirm"
+                    elif kind == "confirm":
+                        # Quiz confirmations such as “开始吧” never authorize deletion.
+                        kind = "deny"
+                    if kind in {"confirm", "deny"}:
+                        turn.route_kind = "personal"
+                        turn.route_reason = "profile_clear_cancelled"
+                        reply = "已取消，没有清除记录。"
+                        scope = pending.intent
+                        if kind == "confirm":
+                            reply = "确认已失效或没有权限，没有清除记录。"
+                            if (pending.valid(owner_key=self.session_key, current_version=self._binding_id or 0,
+                                              now=self._context_now())
+                                    and self._profile_id == pending.arguments.get("profile_id")
+                                    and scope in {"learning", "preferences"}
+                                    and self._can_use_personal_scope(settings, scope)):
+                                store = self._profile_store()
+                                try:
+                                    if scope == "learning":
+                                        count = store.clear_attempts(self._profile_id)
+                                        reply = f"已清除学习记录和错题，共{count}条。"
+                                    else:
+                                        store.clear_preferences(self._profile_id)
+                                        reply = "已清除全部偏好。"
+                                    self._clear_profile_context(settings)
+                                    turn.route_reason = "profile_cleared"
+                                    reply += "历史聊天和诊断记录单独保留。"
+                                except Exception:
+                                    logger.exception("profile clear failed")
+                                    reply = "清除失败，请稍后再试。"
+                        await self._finish_checked_reply(voice, turn, settings, assessment, transcript, reply, silence_ms)
+                        return
+                pending_override: RouteDecision | None = None
+                if self._pending_action is not None:
+                    pending = self._pending_action
+                    pending_kind = classify_pending_input(text)
+                    snapshot = None
+                    peek = getattr(tools_obj, "peek_quiz", None) if tools_obj is not None else None
+                    if peek is not None:
+                        try:
+                            snapshot = peek(self.session_key)
+                        except Exception:
+                            snapshot = None
+                    current_version = (
+                        int(snapshot.get("version") or 0)
+                        if isinstance(snapshot, dict)
+                        else -1
+                    )
+                    action_valid = pending.valid(
+                        owner_key=self.session_key,
+                        current_version=current_version,
+                        now=self._context_now(),
+                    )
+                    if pending_kind == "confirm":
+                        # Consume synchronously before any await; a repeated
+                        # "好" or a late second turn can never run it twice.
+                        self._pending_action = None
+                        if action_valid:
+                            pending_override = RouteDecision(
+                                kind="direct",
+                                reason="pending_confirmed",
+                                tool_name=pending.tool_name,
+                                arguments=dict(pending.arguments),
+                                candidate_tools=(pending.tool_name,),
+                                context_source="pending",
+                            )
+                        else:
+                            turn.route_kind = "clarify"
+                            turn.route_reason = "pending_invalid"
+                            turn.context_source = "pending"
+                            await self._finish_checked_reply(
+                                voice,
+                                turn,
+                                settings,
+                                assessment,
+                                transcript,
+                                "刚才的确认已经失效了，请重新说一次。",
+                                silence_ms,
+                            )
+                            return
+                    elif pending_kind == "deny":
+                        self._pending_action = None
+                        reply = (
+                            "好，那先不改动，继续现在的练习。"
+                            if isinstance(snapshot, dict) and snapshot.get("active")
+                            else "好，那先不开始，刚才的确认已取消。"
+                        )
+                        turn.route_kind = "clarify"
+                        turn.route_reason = "pending_cancelled"
+                        turn.context_source = "pending"
+                        await self._finish_checked_reply(
+                            voice,
+                            turn,
+                            settings,
+                            assessment,
+                            transcript,
+                            reply,
+                            silence_ms,
+                        )
+                        return
+                    elif pending_kind == "correction":
+                        new_topic = parse_quiz_topic_correction(text)
+                        if (
+                            action_valid
+                            and pending.tool_name == "math_quiz"
+                            and new_topic
+                            and isinstance(pending.arguments, dict)
+                        ):
+                            args = dict(pending.arguments)
+                            args["topic"] = new_topic
+                            label = {
+                                "add": "加法",
+                                "sub": "减法",
+                                "mul": "乘法",
+                                "div": "除法",
+                                "mixed": "混合",
+                            }.get(new_topic, new_topic)
+                            prompt = (
+                                f"好，那是重新开始{label}练习，会清掉当前成绩，"
+                                "要现在开始吗？"
+                            )
+                            self._pending_action = create_pending_action(
+                                pending.tool_name,
+                                pending.intent,
+                                args,
+                                owner_key=self.session_key,
+                                expected_version=current_version,
+                                prompt=prompt,
+                                ttl_s=PENDING_ACTION_TTL_S,
+                                now=self._context_now(),
+                            )
+                            turn.route_kind = "clarify"
+                            turn.route_reason = "pending_corrected"
+                            turn.context_source = "pending"
+                            await self._finish_checked_reply(
+                                voice,
+                                turn,
+                                settings,
+                                assessment,
+                                transcript,
+                                prompt,
+                                silence_ms,
+                            )
+                            return
+                        self._pending_action = None
+                        turn.route_kind = "clarify"
+                        turn.route_reason = "pending_invalid"
+                        turn.context_source = "pending"
+                        await self._finish_checked_reply(
+                            voice,
+                            turn,
+                            settings,
+                            assessment,
+                            transcript,
+                            "刚才的确认已经失效了，请重新说一次。",
+                            silence_ms,
+                        )
+                        return
+                    else:
+                        # Any unrelated new task invalidates the old prompt.
+                        self._pending_action = None
+                if pending_override is None:
+                    try:
+                        if await self._handle_enrichment_request(
+                            voice,
+                            turn,
+                            settings,
+                            assessment,
+                            transcript,
+                            text,
+                            silence_ms,
+                        ):
+                            return
+                        if await self._handle_personal_request(
+                            voice,
+                            turn,
+                            settings,
+                            assessment,
+                            transcript,
+                            text,
+                            silence_ms,
+                        ):
+                            return
+                    except Exception:
+                        logger.warning(
+                            "personal request handling failed; continuing normal route",
+                            exc_info=True,
+                        )
+                if self._pending_action is None and pending_override is None:
+                    quiz_ctx = routing_ctx.get("quiz")
+                    if (
+                        isinstance(quiz_ctx, dict)
+                        and quiz_ctx.get("active")
+                        and classify_pending_input(text) == "confirm"
+                    ):
+                        # A bare "好" after the confirmation expired/was
+                        # invalidated must not let the model re-interpret old
+                        # prompt text in history as authority to restart.
+                        reply = "现在没有需要确认的操作，刚才的口算还在继续。"
+                        turn.route_kind = "clarify"
+                        turn.route_reason = "confirm_without_pending"
+                        turn.context_source = "pending"
+                        await self._finish_checked_reply(
+                            voice,
+                            turn,
+                            settings,
+                            assessment,
+                            transcript,
+                            reply,
+                            silence_ms,
+                        )
+                        return
+                    mixed = split_control_content(text)
+                    if mixed is not None:
+                        await self._handle_mixed_turn(
+                            voice,
+                            turn,
+                            settings,
+                            text,
+                            mixed,
+                            silence_ms,
+                            tools=tools_obj,
+                            available=available_preview,
+                            assessment=assessment,
+                            transcript=transcript,
+                        )
+                        return
                 # If a quiz is active or a clear calc/weather task exists, check
                 # it before target-less control phrases like "再加四".
-                route_decision = (
-                    decide_route(
-                        text,
-                        available=available_preview,
-                        now=tools_obj.now(settings) if hasattr(tools_obj, "now") else None,
-                        context=routing_ctx,
+                if pending_override is not None:
+                    route_decision = pending_override
+                else:
+                    route_decision = (
+                        decide_route(
+                            text,
+                            available=available_preview,
+                            now=tools_obj.now(settings) if hasattr(tools_obj, "now") else None,
+                            context=routing_ctx,
+                            query_plan_enabled=settings.query_plan_enabled,
+                        )
+                        if tools_obj is not None and settings.tool_routing
+                        else RouteDecision(kind="chat", reason="tools_off")
                     )
-                    if tools_obj is not None and settings.tool_routing
-                    else RouteDecision(kind="chat", reason="tools_off")
-                )
 
                 control_decision = detect_device_intent(
                     text,
                     last_target=self._last_control_target,
                     last_target_at=self._last_control_at,
-                    now=time.monotonic(),
+                    now=self._context_now(),
                 )
                 # Prioritize explicit quiz/calc/weather context routes over
-                # inherited/bare control guesses.
-                if control_decision.decision != "chat" and not (
-                    route_decision.context_source in {"quiz", "calc", "weather"}
-                    and route_decision.kind in {"direct", "clarify"}
-                ):
+                # inherited/bare control guesses using the shared arbiter.
+                winner_branch, winner_reason = select_turn_decision(
+                    route_decision, control_decision
+                )
+                if winner_branch == "control":
                     turn.route_kind = "control"
-                    turn.route_reason = control_decision.action or control_decision.decision
+                    turn.route_reason = winner_reason
                     await self._handle_control_turn(
                         voice,
                         turn,
@@ -2214,7 +3692,6 @@ class ConnectionSession:
 
             # Recompute route if tools were filtered (e.g. non-S0 already returned empty).
             if tool_specs and settings.tool_routing and tools is not None:
-                available = allowed_tool_names
                 if assessment.level == "S0":
                     # route_decision already computed above for S0.
                     pass
@@ -2227,20 +3704,137 @@ class ConnectionSession:
             turn.route_reason = route_decision.reason
             turn.context_source = route_decision.context_source
 
+            # The catalog shown to the model and the runner allow-list must be
+            # the same set.  A routed candidate list narrows both; creative
+            # stories deliberately receive no tools at all.
+            if (route_decision.candidate_tools or route_decision.query_plan is not None) and tool_specs:
+                candidates = set(route_decision.candidate_tools)
+                tool_specs = [
+                    spec
+                    for spec in tool_specs
+                    if spec["function"]["name"] in candidates
+                ]
+            if route_decision.reason in {"creative_story", "quiz_active_unmatched", "activity_not_requested"}:
+                tool_specs = []
+            allowed_tool_names = {
+                spec["function"]["name"] for spec in tool_specs
+            }
+
             # Handle direct clarification from the router (e.g. ambiguous "一百二",
             # or quiz topic switch confirmation).
-            if route_decision.kind == "clarify" and route_decision.reply:
+            if route_decision.kind in {"clarify", "blocked"} and route_decision.reply:
                 reply = route_decision.reply
-                turn.answer_at = time.monotonic()
-                turn.pending_assistant_text = reply
-                self._commit_turn_state(turn, settings)
-                await self._speak_fallback(voice, reply, silence_ms, turn)
+                self._stage_confirmation(route_decision, tools)
+                await self._finish_checked_reply(
+                    voice,
+                    turn,
+                    settings,
+                    assessment,
+                    transcript,
+                    reply,
+                    silence_ms,
+                )
                 return
 
+            # Any ordinary turn that reaches here replaces the previous
+            # short-lived follow-up summary unless a verified result below
+            # explicitly stages a new one.  Unrelated small talk must not
+            # leave an old weather/calc item available for a later "那……呢".
+            if turn.pending_context_updates is None:
+                turn.pending_context_updates = {
+                    "clear_weather": True,
+                    "clear_calc": True,
+                    "clear_control": True,
+                }
             direct_note: str | None = None
             direct_seen = False
             if (
+                route_decision.query_plan is not None
+                and tools is not None
+                and assessment.allow_tools
+            ):
+                plan = route_decision.query_plan
+                if plan.calls:
+                    if self.supports_turn:
+                        await self._send_state(turn.id, "tool")
+                    await self.ping_activity()
+                plan_results = await self._execute_query_plan(
+                    turn,
+                    tools,
+                    plan,
+                    assessment=assessment,
+                    transcript=transcript,
+                    settings=settings,
+                    allowed_names=allowed_tool_names,
+                )
+                if not self._turn_is_current(turn):
+                    return
+                if isinstance(plan, MultiCityPlan):
+                    city_results = [
+                        {
+                            call.id: plan_results.get(f"{index}:{call.id}")
+                            for call in subplan.calls
+                        }
+                        for index, subplan in enumerate(plan.plans)
+                    ]
+                    evaluation = evaluate_multi_city_plan(
+                        plan,
+                        city_results,
+                        default_city=settings.default_city,
+                    )
+                    updates = {
+                        "clear_weather": True,
+                        "clear_calc": True,
+                        "clear_control": True,
+                    }
+                else:
+                    evaluation = evaluate_query_plan(
+                        plan,
+                        plan_results,
+                        default_city=settings.default_city,
+                    )
+                    updates = self._plan_context_updates(
+                        plan, evaluation, plan_results
+                    )
+                self._record_query_needs(turn, evaluation)
+                if updates:
+                    turn.pending_context_updates = updates
+                failed_calls_only = bool(plan.needs) and all(
+                    item.get("status") in {"error", "timeout"}
+                    for item in evaluation.get("needs") or []
+                )
+                if not plan.public_reply_required and evaluation["status"] == "complete":
+                    direct_seen = True
+                    tool_specs = []
+                    allowed_tool_names = set()
+                    direct_note = self._plan_direct_note(plan, evaluation, plan_results)
+                elif (
+                    not plan.public_reply_required
+                    and evaluation["status"] != "complete"
+                    and failed_calls_only
+                ):
+                    # Preserve the existing model fallback for a single failed
+                    # tool call; the candidate allow-list still applies and the
+                    # failed call is served from the per-turn cache.
+                    direct_seen = True
+                else:
+                    reply = str(evaluation.get("public_reply") or "").strip()
+                    if not reply:
+                        reply = "暂时没有查到可以确认的结果，请稍后再试。"
+                    await self._finish_checked_reply(
+                        voice,
+                        turn,
+                        settings,
+                        assessment,
+                        transcript,
+                        reply,
+                        silence_ms,
+                    )
+                    return
+
+            if (
                 tool_specs
+                and not direct_seen
                 and settings.tool_routing
                 and tools is not None
                 and route_decision.kind == "direct"
@@ -2272,6 +3866,12 @@ class ConnectionSession:
                     )
                 else:
                     valid, valid_reason = _validate_direct_result(name, arguments, direct_result)
+                    if valid and name in {"get_weather", "get_air_quality", "get_life_index", "get_weather_warning"}:
+                        valid, direct_result = self._check_model_tool_result(
+                            name, arguments, direct_result, transcript=transcript, settings=settings,
+                        )
+                        if not valid:
+                            valid_reason = "invalid_result"
                     if not valid:
                         logger.info(
                             "direct tool %s result incomplete (%s); keeping tools for model",
@@ -2288,6 +3888,19 @@ class ConnectionSession:
                         updates = self._context_updates_from_result(name, arguments, direct_result)
                         if updates:
                             turn.pending_context_updates = updates
+                        if name in ACTIVITY_TOOLS:
+                            speech = self._activity_speech(direct_result)
+                            if speech:
+                                await self._finish_checked_reply(
+                                    voice,
+                                    turn,
+                                    settings,
+                                    assessment,
+                                    transcript,
+                                    speech,
+                                    silence_ms,
+                                )
+                                return
                         tool_specs = []
                         direct_note = (
                             f"\n\n【服务端已直接调用工具 {name}，结果如下（JSON）】\n"
@@ -2308,7 +3921,14 @@ class ConnectionSession:
                 )
                 and isinstance(self.pipeline.llm, OpenAICompatibleLLM)
             )
-            model_tools = [] if plain_chat else tool_specs
+            # State changes require the explicit route (and any pending confirmation).
+            # Apply the same restriction to callbacks even during speculative prefetch.
+            model_tools = [] if plain_chat else [
+                spec for spec in tool_specs
+                if spec["function"]["name"] not in ACTIVITY_TOOLS
+                and spec["function"]["name"] != "math_quiz"
+            ]
+            allowed_tool_names = {spec["function"]["name"] for spec in model_tools}
             turn.tools_offered = len(model_tools)
 
             system = self._compose_system(
@@ -2316,10 +3936,26 @@ class ConnectionSession:
                 level=assessment.level,
                 note=safety_system_note(assessment),
             )
+            if settings.dialogue_modes_enabled:
+                mode_note = compose_mode_note(
+                    self._dialogue_mode,
+                    advice_requested=bool(turn.dialogue_advice),
+                )
+                if mode_note:
+                    system = f"{system}\n\n{mode_note}"
+            personal_note = self._profile_prompt_note(settings, text)
+            if personal_note:
+                system += personal_note
             if direct_note:
                 system += direct_note
             elif model_tools:
-                system = f"{system}\n{tools.system_hint(settings=settings)}"
+                try:
+                    hint = tools.system_hint(
+                        settings=settings, names=allowed_tool_names
+                    )
+                except TypeError:
+                    hint = tools.system_hint(settings=settings)
+                system = f"{system}\n{hint}"
             messages = [
                 {"role": "system", "content": system},
                 *base_history,
@@ -2335,6 +3971,8 @@ class ConnectionSession:
                 and self.supports_text_delta
                 and assessment.allow_stream
                 and not model_tools
+                and turn.pending_quiz_commit is None
+                and turn.pending_activity_commit is None
                 and isinstance(self.pipeline.llm, OpenAICompatibleLLM)
                 and hasattr(tts_session, "stream")
             )
@@ -2353,6 +3991,10 @@ class ConnectionSession:
                     turn.early_blocked = "safety_stream_blocked"
                 elif model_tools:
                     turn.early_blocked = "tools_offered"
+                elif turn.pending_quiz_commit is not None:
+                    turn.early_blocked = "state_commit_required"
+                elif turn.pending_activity_commit is not None:
+                    turn.early_blocked = "activity_commit_required"
                 else:
                     turn.early_blocked = "llm_or_tts"
             streamed = False
@@ -2363,6 +4005,7 @@ class ConnectionSession:
                     )
                 except Exception:
                     logger.exception("LLM failed")
+                    self._discard_staged_state(turn)
                     reply = "抱歉，我刚才走神了，可以再说一遍吗？"
                     reasoning = None
                     result = None
@@ -2402,12 +4045,25 @@ class ConnectionSession:
                                 except (TypeError, ValueError):
                                     parsed_args = {}
                                 if isinstance(parsed_args, dict):
-                                    updates = self._context_updates_from_result(name, parsed_args, result_json)
-                                    if updates:
-                                        turn.pending_context_updates = {
-                                            **(turn.pending_context_updates or {}),
-                                            **updates,
-                                        }
+                                    valid_result, result_json = self._check_model_tool_result(
+                                        name,
+                                        parsed_args,
+                                        result_json,
+                                        transcript=transcript,
+                                        settings=settings,
+                                    )
+                                    if valid_result:
+                                        updates = self._context_updates_from_result(
+                                            name, parsed_args, result_json
+                                        )
+                                        if updates:
+                                            turn.pending_context_updates = {
+                                                **(turn.pending_context_updates or {}),
+                                                **updates,
+                                            }
+                                    else:
+                                        ok = False
+                                        turn.last_tool_status = "invalid_result"
                             return prepare_tool_result(result_json)
 
                         def prefetch_prefix(prefix: str) -> None:
@@ -2459,6 +4115,7 @@ class ConnectionSession:
                     return
                 except Exception:
                     logger.exception("LLM failed")
+                    self._discard_staged_state(turn)
                     reply = "抱歉，我刚才走神了，可以再说一遍吗？"
                     reasoning = None
 
@@ -2466,6 +4123,7 @@ class ConnectionSession:
                 return
             if truncated:
                 turn.truncated = True
+                self._discard_staged_state(turn)
                 logger.warning("non-stream LLM answer truncated: turn=%d", turn.id)
                 await self._fail_turn(
                     turn,
@@ -2490,6 +4148,7 @@ class ConnectionSession:
                     audit.reason,
                     streamed,
                 )
+                self._discard_staged_state(turn)
                 reply = audit.replacement
             if not self._turn_is_current(turn) and not streamed:
                 return
@@ -2538,7 +4197,14 @@ class ConnectionSession:
                 return
 
             # Commit staged quiz/context/history strictly before TTS/terminal.
-            self._commit_turn_state(turn, settings)
+            # A real version conflict must replace the uncommitted reply with
+            # the current question instead of announcing a score that lost.
+            if self._commit_turn_state(turn, settings) is False:
+                self._discard_staged_state(turn)
+                reply = self._quiz_conflict_reply(turn)
+                turn.pending_assistant_text = reply
+                turn.pending_reasoning = ""
+                self._commit_turn_state(turn, settings)
             turn.tts_task = asyncio.create_task(
                 self._send_voice(reply, voice, turn.answer_at, silence_ms, turn)
             )
@@ -2598,6 +4264,340 @@ class ConnectionSession:
         channel = self.control_channel
         if channel is not None:
             channel.cancel(turn_id)
+
+    async def _execute_query_plan(
+        self,
+        turn: TurnState,
+        tools,
+        plan: QueryPlan | MultiCityPlan,
+        *,
+        assessment,
+        transcript: str,
+        settings: Settings,
+        allowed_names: set[str],
+    ) -> dict[str, dict]:
+        """Run independent read-only calls with a shared budget and at most 3 in flight."""
+        results: dict[str, dict] = {}
+        if isinstance(plan, MultiCityPlan):
+            call_entries = [
+                (f"{index}:{call.id}", call)
+                for index, subplan in enumerate(plan.plans)
+                for call in subplan.calls
+            ]
+        else:
+            call_entries = [(call.id, call) for call in plan.calls]
+        if not call_entries:
+            return results
+        started = time.monotonic()
+        if not turn.query_started_at:
+            turn.query_started_at = started
+        semaphore = asyncio.Semaphore(3)
+
+        async def run_call(result_key: str, call) -> dict:
+            async with semaphore:
+                if not self._turn_is_current(turn):
+                    return {
+                        "result_key": result_key,
+                        "call_id": call.id,
+                        "tool_name": call.name,
+                        "ok": False,
+                        "status": "cancelled",
+                        "raw": "",
+                    }
+                raw, ok, status = await self._run_turn_tool(
+                    turn,
+                    tools,
+                    call.name,
+                    dict(call.arguments),
+                    assessment=assessment,
+                    transcript=transcript,
+                    settings=settings,
+                    allowed_names=allowed_names,
+                )
+                return {
+                    "result_key": result_key,
+                    "call_id": call.id,
+                    "tool_name": call.name,
+                    "ok": ok,
+                    "status": status,
+                    "raw": raw,
+                }
+
+        tasks = [
+            asyncio.create_task(run_call(result_key, call))
+            for result_key, call in call_entries
+        ]
+        turn.tool_tasks.update(tasks)
+        try:
+            values = await asyncio.gather(*tasks)
+        except asyncio.CancelledError:
+            for task in tasks:
+                if not task.done():
+                    task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+            raise
+        finally:
+            for task in tasks:
+                turn.tool_tasks.discard(task)
+            turn.query_elapsed_ms = max(
+                int(turn.query_elapsed_ms),
+                round((time.monotonic() - started) * 1000),
+            )
+            turn.query_dedup_hits = max(turn.query_dedup_hits, turn.dedup_hits)
+        for value in values:
+            results[str(value["result_key"])] = value
+        return results
+
+    @staticmethod
+    def _plan_context_updates(
+        plan: QueryPlan | MultiCityPlan,
+        evaluation: dict,
+        results: dict[str, dict],
+    ) -> dict:
+        """Only verified/interest summaries enter follow-up context; never raw results."""
+        updates: dict = {}
+        weather_needs = [name for name in plan.needs if name in WEATHER_ALL_NEEDS]
+        if weather_needs:
+            context = evaluation.get("weather_context")
+            # Preserve the user's requested city/date/needs, even after a bad
+            # forecast. Never retain a provider's unverified city or weather facts.
+            if context:
+                updates["weather"] = {
+                    "city": plan.city or context.get("city", ""),
+                    "days": context.get("days", 1),
+                    "date": plan.target_date or "",
+                    "needs": weather_needs,
+                    "validated": bool(context.get("validated") and evaluation.get("covered")),
+                }
+            else:
+                updates["clear_weather"] = True
+            updates["clear_control"] = True
+        if "calculation" not in plan.needs:
+            if weather_needs:
+                updates["clear_calc"] = True
+            return updates
+        calc_result = results.get("calc") or {}
+        raw = calc_result.get("raw")
+        if calc_result.get("ok") and isinstance(raw, str):
+            try:
+                payload = json.loads(raw)
+            except (TypeError, ValueError):
+                payload = None
+            if isinstance(payload, dict):
+                value = payload.get("result")
+                if (
+                    isinstance(value, (int, float))
+                    and not isinstance(value, bool)
+                    and math.isfinite(float(value))
+                ):
+                    updates["calc"] = {
+                        "value": value,
+                        "unit": str(payload.get("to_unit") or ""),
+                    }
+        if not weather_needs:
+            updates["clear_weather"] = True
+            updates["clear_control"] = True
+        return updates
+
+    @staticmethod
+    def _plan_direct_note(
+        plan: QueryPlan,
+        evaluation: dict,
+        results: dict[str, dict],
+    ) -> str:
+        """Serialize only one validated call's result for the existing wording path."""
+        if len(plan.calls) != 1:
+            return ""
+        call = plan.calls[0]
+        result = results.get(call.id) or {}
+        raw = str(result.get("raw") or "{}")
+        checked = str(evaluation.get("public_reply") or "").strip()
+        return (
+            f"\n\n【服务端已直接调用工具 {call.name}，结果如下（JSON）】\n"
+            f"{prepare_tool_result(raw)}\n"
+            f"【服务端按城市、日期和字段核验后的结论】{checked}\n"
+            "请只依据核验通过的结果用口语回答用户，不要朗读网址、工具名或 JSON 字段，"
+            "不要编造结果中没有的信息；缺少的字段或超出日期范围时明确说明。"
+        )
+
+    def _check_model_tool_result(
+        self,
+        name: str,
+        arguments: dict,
+        result_json: str,
+        *,
+        transcript: str,
+        settings: Settings,
+    ) -> tuple[bool, str]:
+        """Apply the same city/date/field validation to model-initiated reads.
+
+        Invalid content is replaced by a generic error before it can reach the
+        model, so wrong-city or wrong-day values are never presented as facts.
+        """
+        if name not in {"get_weather", "get_air_quality", "get_life_index", "get_weather_warning"}:
+            valid, _reason = _validate_direct_result(name, arguments, result_json)
+            return valid, result_json
+        try:
+            payload = json.loads(result_json)
+        except (TypeError, ValueError):
+            return False, json.dumps(
+                {"ok": False, "error": "查询结果格式无效", "code": "invalid_result"},
+                ensure_ascii=False,
+            )
+        if not isinstance(payload, dict) or payload.get("error") is not None or payload.get("ok") is False:
+            return False, result_json
+        tools = self.pipeline.tools
+        now_fn = getattr(tools, "now", None) if tools is not None else None
+        try:
+            now = now_fn(settings) if now_fn is not None else dt.datetime.now(
+                ZoneInfo(settings.timezone)
+            )
+        except Exception:
+            now = dt.datetime.now(ZoneInfo(settings.timezone))
+        city = str(arguments.get("city") or "").strip() or None
+        requested_offset = weather_day_offset(transcript)
+        requested_cities = _find_cities(transcript)
+        expected = city or settings.default_city
+        invalid = (False, json.dumps({
+            "ok": False, "error": "城市、日期或数据字段不匹配，暂时查不到。",
+            "code": "invalid_result", "retryable": False,
+        }, ensure_ascii=False))
+        if (
+            requested_offset < 0
+            or (requested_cities and not any(place_matches(c, expected) for c in requested_cities))
+            or not place_matches(expected, payload.get("city"))
+        ):
+            return invalid
+        if name in {"get_life_index", "get_weather_warning"}:
+            if requested_offset:
+                return invalid
+            if name == "get_weather_warning":
+                rows = payload.get("warnings")
+                if not isinstance(rows, list) or any(
+                    not isinstance(row, dict) or not (row.get("title") or row.get("text"))
+                    for row in rows
+                ):
+                    return invalid
+            else:
+                rows = payload.get("indices")
+                types = arguments.get("types") or []
+                if not isinstance(rows, list) or not rows or not isinstance(types, list):
+                    return invalid
+                if any(
+                    not isinstance(row, dict)
+                    or type(row.get("type")) is not int
+                    or str(row.get("date") or "")[:10] != now.date().isoformat()
+                    or not str(row.get("text") or "").strip()
+                    for row in rows
+                ) or not all(any(row["type"] == code for row in rows) for code in types):
+                    return invalid
+            return True, result_json
+        if name == "get_weather":
+            detected_needs = tuple(
+                n for n in _weather_needs_in_text(normalize(transcript))
+                if n != "air_quality"
+            )
+            plan = build_query_plan(
+                today=now.date(),
+                city=city,
+                day_offset=requested_offset,
+                needs=detected_needs or ("weather",),
+                available={"get_weather"},
+            )
+        else:
+            if requested_offset > 0:
+                return False, json.dumps(
+                    {
+                        "ok": False,
+                        "error": "空气质量接口只能查询当前实况，不能当作未来日期的数据。",
+                        "code": "invalid_result",
+                        "retryable": False,
+                    },
+                    ensure_ascii=False,
+                )
+            plan = build_query_plan(
+                today=now.date(),
+                city=city,
+                day_offset=0,
+                needs=("air_quality",),
+                available={"get_air_quality"},
+            )
+        if not plan.calls:
+            return invalid
+        call = plan.calls[0]
+        evaluation = evaluate_query_plan(
+            plan,
+            {
+                call.id: {
+                    "call_id": call.id,
+                    "ok": True,
+                    "status": "ok",
+                    "raw": result_json,
+                }
+            },
+            default_city=settings.default_city,
+        )
+        if evaluation["status"] != "complete":
+            return False, json.dumps(
+                {
+                    "ok": False,
+                    "error": "查询结果未通过城市、日期或字段核验，不能引用其中的数值，请说明暂时查不到。",
+                    "code": "invalid_result",
+                    "retryable": False,
+                },
+                ensure_ascii=False,
+            )
+        return True, result_json
+
+    @staticmethod
+    def _start_tool_call(
+        turn: TurnState,
+        name: str,
+        parsed_args: dict,
+        *,
+        status: str = "running",
+        started_at: float | None = None,
+    ) -> dict:
+        """Append one opaque logical call record without putting arguments in its id."""
+        turn.tool_call_seq += 1
+        encoded = json.dumps(
+            parsed_args,
+            ensure_ascii=False,
+            sort_keys=True,
+            separators=(",", ":"),
+            default=str,
+        )
+        record = {
+            "call_id": f"call-{turn.tool_call_seq}",
+            "tool_name": name,
+            "status": status,
+            "duration_ms": None,
+            "started_at": time.monotonic() if started_at is None else started_at,
+            "ended_at": None,
+            # Only a digest and the key names are diagnostic metadata. Query
+            # values, long search strings and user text stay out of the table.
+            "arguments_digest": hashlib.sha256(encoded.encode("utf-8")).hexdigest()[:16],
+            "argument_keys": sorted(str(key) for key in parsed_args),
+            "error_code": "",
+        }
+        turn.tool_calls.append(record)
+        return record
+
+    @staticmethod
+    def _finish_tool_call(
+        record: dict,
+        status: str,
+        *,
+        error_code: str = "",
+        ended_at: float | None = None,
+    ) -> None:
+        started = float(record.get("started_at") or 0.0)
+        ended = time.monotonic() if ended_at is None else ended_at
+        record["status"] = status
+        record["ended_at"] = ended
+        record["duration_ms"] = max(0, round((ended - started) * 1000)) if started else 0
+        if error_code:
+            record["error_code"] = str(error_code)[:48]
 
     async def _run_turn_tool(
         self,
@@ -2670,16 +4670,10 @@ class ConnectionSession:
         )
         if not allowed:
             logger.info("tool %s blocked: %s", name, why)
+            blocked = self._start_tool_call(turn, name, parsed_args, status="denied")
+            self._finish_tool_call(blocked, "denied", error_code=why)
             turn.last_tool_name = name
             turn.last_tool_status = "blocked"
-            turn.tool_calls.append(
-                {
-                    "call_id": f"blocked:{name}:{len(turn.tool_calls)}",
-                    "tool_name": name,
-                    "status": "denied",
-                    "duration_ms": 0,
-                }
-            )
             return reset_tool_decision(name, parsed_args, why), False, "blocked"
 
         canonical = _canonical_tool_args(name, parsed_args, settings)
@@ -2702,7 +4696,12 @@ class ConnectionSession:
         # Single mutation guard for math_quiz.
         quiz_action = str(parsed_args.get("action") or "").strip().lower()
         is_quiz_mutation = name == "math_quiz" and quiz_action in {
-            "", "start", "new", "开始", "answer", "回答", "check", "next", "skip", "换一题", "stop", "end", "结束"
+            "", "start", "new", "开始", "answer", "回答", "check", "next", "skip",
+            "换一题", "pause", "暂停", "resume", "继续", "stop", "end", "结束",
+            "set_policy", "no_answer", "先别给答案", "不要给答案", "不公布答案",
+            "reveal_answer", "show_answer", "公布答案", "告诉我答案", "给答案",
+            "add_count", "add", "再加题", "增加题量",
+            "review_wrong", "review", "错题复习", "复习错题",
         }
         if is_quiz_mutation and turn.quiz_mutated:
             if key == turn.quiz_mutation_key and turn.quiz_mutation_result:
@@ -2713,11 +4712,38 @@ class ConnectionSession:
                 ensure_ascii=False,
             )
             return err, False, "duplicate_mutation"
+        is_activity_mutation = bool(
+            name in ACTIVITY_TOOLS
+            and getattr(tools, "is_activity_mutation", None) is not None
+            and tools.is_activity_mutation(name, parsed_args)
+        )
+        if is_activity_mutation and turn.activity_mutated:
+            if (
+                key == turn.activity_mutation_key
+                and turn.activity_mutation_result
+            ):
+                turn.dedup_hits += 1
+                return turn.activity_mutation_result, True, "ok"
+            err = json.dumps(
+                {
+                    "ok": False,
+                    "error": "本回合已更新过该活动状态",
+                    "code": "duplicate_mutation",
+                    "retryable": False,
+                    "tool": name,
+                },
+                ensure_ascii=False,
+            )
+            return err, False, "duplicate_mutation"
 
         remaining = (
             turn.tool_deadline_at - time.monotonic()
             if turn.tool_deadline_at
             else TOOL_BUDGET_S
+        )
+        call_started = time.monotonic()
+        call_record = self._start_tool_call(
+            turn, name, parsed_args, started_at=call_started
         )
         if remaining <= 0.05:
             err = json.dumps(
@@ -2726,22 +4752,79 @@ class ConnectionSession:
             )
             turn.last_tool_name = name
             turn.last_tool_status = "timeout"
-            turn.tool_calls.append(
-                {
-                    "call_id": key,
-                    "tool_name": name,
-                    "status": "timeout",
-                    "duration_ms": 0,
-                }
-            )
+            self._finish_tool_call(call_record, "timeout", error_code="timeout")
             turn.tool_cache[key] = (err, False, "timeout")
             return err, False, "timeout"
 
         async def _invoke() -> tuple[str, bool, str]:
             started = time.monotonic()
             turn.tools_called += 1
+            stage_activity = (
+                getattr(tools, "stage_activity", None)
+                if is_activity_mutation
+                else None
+            )
+            if stage_activity is not None:
+                before_activity = None
+                peeker = getattr(tools, "peek_activity", None)
+                if peeker is not None:
+                    try:
+                        before_activity = peeker(name, self.session_key)
+                    except Exception:
+                        before_activity = None
+                try:
+                    data, expected_ver, next_state = stage_activity(
+                        name, parsed_args, self.session_key
+                    )
+                except ValueError as exc:
+                    result_json = json.dumps(
+                        {
+                            "ok": False,
+                            "error": str(exc),
+                            "code": "invalid_args",
+                            "retryable": False,
+                            "tool": name,
+                        },
+                        ensure_ascii=False,
+                    )
+                    return result_json, False, "invalid_args"
+                result_json = json.dumps(
+                    data, ensure_ascii=False, separators=(",", ":")
+                )
+                turn.pending_activity_commit = (
+                    name,
+                    self.session_key,
+                    expected_ver,
+                    next_state,
+                )
+                if data.get("started") is not False and quiz_action in {
+                    "", "start", "new", "开始", "开始背", "开始猜", "resume",
+                }:
+                    turn.activity_started = name
+                turn.activity_mutated = True
+                turn.activity_mutation_key = key
+                turn.activity_mutation_result = result_json
+                practice = practice_record_from_result(
+                    name, parsed_args, data, before_activity
+                )
+                if practice is not None:
+                    turn.pending_practice.append(practice)
+                turn.tool_ms += round((time.monotonic() - started) * 1000)
+                return result_json, True, "ok"
             stage_quiz = getattr(tools, "stage_quiz", None) if is_quiz_mutation else None
             if stage_quiz is not None:
+                if quiz_action in {
+                    "review_wrong", "review", "错题复习", "复习错题",
+                    "我的错题", "复习我的错题",
+                } and self._can_use_personal_scope(settings, "learning"):
+                    self._seed_profile_review_queue()
+                before_quiz = None
+                peeker = getattr(tools, "peek_quiz", None)
+                if peeker is not None:
+                    try:
+                        before_quiz = peeker(self.session_key)
+                    except Exception:
+                        before_quiz = None
                 try:
                     data, expected_ver, next_state = stage_quiz(parsed_args, self.session_key)
                 except ValueError as exc:
@@ -2753,8 +4836,15 @@ class ConnectionSession:
                 result_json = json.dumps(data, ensure_ascii=False, separators=(",", ":"))
                 turn.pending_quiz_commit = (self.session_key, expected_ver, next_state)
                 turn.quiz_mutated = True
+                if quiz_action in {"", "start", "new", "resume", "review_wrong"} and data.get("question"):
+                    turn.activity_started = name
                 turn.quiz_mutation_key = key
                 turn.quiz_mutation_result = result_json
+                practice = practice_record_from_result(
+                    name, parsed_args, data, before_quiz
+                )
+                if practice is not None:
+                    turn.pending_practice.append(practice)
                 turn.tool_ms += round((time.monotonic() - started) * 1000)
                 return result_json, True, "ok"
 
@@ -2785,31 +4875,38 @@ class ConnectionSession:
                 turn.quiz_mutated = True
                 turn.quiz_mutation_key = key
                 turn.quiz_mutation_result = result_json
+            if is_activity_mutation:
+                turn.activity_mutated = True
+                turn.activity_mutation_key = key
+                turn.activity_mutation_result = result_json
             return result_json, True, "ok"
 
-        call_started = time.monotonic()
         task = asyncio.create_task(_invoke())
         turn.tool_task = task
+        turn.tool_tasks.add(task)
         turn.tool_inflight[key] = task
         try:
             result_json, ok, status = await task
         except asyncio.CancelledError:
+            if not task.done():
+                task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+            self._finish_tool_call(call_record, "cancelled", error_code="cancelled")
+            turn.last_tool_name = name
+            turn.last_tool_status = "cancelled"
             raise
         finally:
+            turn.tool_tasks.discard(task)
             turn.tool_inflight.pop(key, None)
             if turn.tool_task is task:
                 turn.tool_task = None
 
-        call_ms = max(0, round((time.monotonic() - call_started) * 1000))
         turn.last_tool_name = name
         turn.last_tool_status = status
-        turn.tool_calls.append(
-            {
-                "call_id": key,
-                "tool_name": name,
-                "status": "success" if ok else status,
-                "duration_ms": call_ms,
-            }
+        self._finish_tool_call(
+            call_record,
+            "success" if ok else status,
+            error_code="" if ok else status,
         )
         turn.tool_cache[key] = (result_json, ok, status)
         return result_json, ok, status
@@ -2838,7 +4935,11 @@ class ConnectionSession:
                 }
         elif name == "calculate":
             value = payload.get("result")
-            if isinstance(value, (int, float)) and not isinstance(value, bool):
+            if (
+                isinstance(value, (int, float))
+                and not isinstance(value, bool)
+                and math.isfinite(float(value))
+            ):
                 return {
                     "clear_control": True,
                     "clear_weather": True,
@@ -2848,6 +4949,8 @@ class ConnectionSession:
                     },
                 }
         elif name == "math_quiz":
+            return {"clear_control": True, "clear_weather": True, "clear_calc": True}
+        elif name in ACTIVITY_TOOLS:
             return {"clear_control": True, "clear_weather": True, "clear_calc": True}
         return {}
 
@@ -2923,7 +5026,7 @@ class ConnectionSession:
         except Exception:
             logger.warning("weather page fetch failed for %s", city, exc_info=True)
             return None
-        if not isinstance(raw, dict):
+        if not isinstance(raw, dict) or not place_matches(city, raw.get("city")):
             return None
         current = raw.get("current") if isinstance(raw.get("current"), dict) else {}
         temp = current.get("temperature_c")
@@ -3022,28 +5125,25 @@ class ConnectionSession:
             return
         await self._speak_fallback(voice, text, silence_ms, turn)
 
-    async def _handle_control_turn(
+    async def _execute_control_decision(
         self,
-        voice: VoiceStream,
         turn: TurnState,
         settings: Settings,
         user_text: str,
         decision: IntentDecision,
-        silence_ms: int,
-    ) -> None:
-        """Route one deterministic control decision without invoking the model."""
+    ) -> ControlOutcome:
+        """Validate policy/capabilities and execute at most one device action."""
         if turn.cancelled or self._ending:
-            return
+            return ControlOutcome(kind="cancelled")
         if (
             decision.decision == "execute"
             and (turn.forced or turn.reason in {"interrupted", "max_duration"} or turn.stall_ms > 0)
         ):
-            # Never apply a possibly truncated command, including local
-            # speech preferences and actions that would close the device UI.
-            reply = "刚才的话可能没收完整，请重新说一次完整的指令。"
-            self._record_control_history(user_text, reply, settings)
-            await self._reply_control_text(voice, turn, reply, silence_ms)
-            return
+            return ControlOutcome(
+                kind="clarify",
+                reply="刚才的话可能没收完整，请重新说一次完整的指令。",
+                action=decision.action or "",
+            )
         if decision.decision in {"clarify", "unsupported", "deny"}:
             reply = decision.reply or "没太听清，请再说一遍。"
             logger.info(
@@ -3052,40 +5152,49 @@ class ConnectionSession:
                 decision.action or "-",
                 reply,
             )
-            self._record_control_history(user_text, reply, settings)
-            await self._reply_control_text(voice, turn, reply, silence_ms)
-            return
-
+            return ControlOutcome(
+                kind=decision.decision,
+                reply=reply,
+                action=decision.action or "",
+            )
         if decision.server_only:
             ok, reply = await self._apply_server_speech_action(decision, settings)
             if ok and decision.target:
                 self._last_control_target = decision.target
-                self._last_control_at = time.monotonic()
+                self._last_control_at = self._context_now()
             logger.info(
                 "server speech preference: action=%s ok=%s reply=%s",
                 decision.action,
                 ok,
                 reply,
             )
-            self._record_control_history(user_text, reply, settings)
-            await self._reply_control_text(voice, turn, reply, silence_ms)
-            return
-
+            return ControlOutcome(
+                kind="server",
+                ok=ok,
+                confirmed=ok,
+                reply=reply,
+                next_state="listen",
+                action=decision.action or "",
+            )
         if not self.supports_control or self.control_channel is None:
-            reply = self._unsupported_control_reply(decision)
-            logger.info("device control unsupported for legacy device: %s", decision.action)
-            self._record_control_history(user_text, reply, settings)
-            await self._reply_control_text(voice, turn, reply, silence_ms)
-            return
+            logger.info(
+                "device control unsupported for legacy device: %s", decision.action
+            )
+            return ControlOutcome(
+                kind="unsupported",
+                reply=self._unsupported_control_reply(decision),
+                action=decision.action or "",
+            )
 
         if decision.action == "show_page" and isinstance(decision.params, dict):
             page = decision.params.get("page")
             if page == "weather" and "weather_page" in self.control_features:
                 if not settings.tools_enabled or "get_weather" in set(settings.disabled_tools):
-                    reply = "当前已关闭天气查询功能，暂时无法打开天气页。"
-                    self._record_control_history(user_text, reply, settings)
-                    await self._reply_control_text(voice, turn, reply, silence_ms)
-                    return
+                    return ControlOutcome(
+                        kind="clarify",
+                        reply="当前已关闭天气查询功能，暂时无法打开天气页。",
+                        action=decision.action,
+                    )
                 city = str(
                     decision.params.get("city")
                     or self.settings.default_city
@@ -3093,10 +5202,11 @@ class ConnectionSession:
                 ).strip()
                 data = await self._weather_page_data(city)
                 if data is None:
-                    reply = "暂时拿不到天气数据，请稍后再试。"
-                    self._record_control_history(user_text, reply, settings)
-                    await self._reply_control_text(voice, turn, reply, silence_ms)
-                    return
+                    return ControlOutcome(
+                        kind="clarify",
+                        reply="暂时拿不到天气数据，请稍后再试。",
+                        action=decision.action,
+                    )
                 decision.params = data
             elif page == "calendar" and "calendar_page" in self.control_features:
                 lunar = self._lunar_today()
@@ -3112,9 +5222,11 @@ class ConnectionSession:
                 decision.action,
                 failure.code,
             )
-            self._record_control_history(user_text, failure.reply, settings)
-            await self._reply_control_text(voice, turn, failure.reply, silence_ms)
-            return
+            return ControlOutcome(
+                kind="clarify",
+                reply=failure.reply,
+                action=decision.action or "",
+            )
         assert plan is not None
         # While a non-normal scene is active, ordinary audio/display adjustments
         # only change that scene's temporary value.
@@ -3139,11 +5251,11 @@ class ConnectionSession:
                 turn.device_ack_status = "failed"
         except asyncio.CancelledError:
             turn.device_ack_status = "unconfirmed"
-            return
+            return ControlOutcome(kind="cancelled")
         self.control_revision = self.control_channel.revision
         self.control_muted = self.control_channel.muted
         if turn.cancelled:
-            return
+            return ControlOutcome(kind="cancelled")
         if result.get("success"):
             if plan.action in {
                 "set_volume",
@@ -3155,7 +5267,7 @@ class ConnectionSession:
                 "set_led",
             } and decision.target:
                 self._last_control_target = decision.target
-                self._last_control_at = time.monotonic()
+                self._last_control_at = self._context_now()
                 self._clear_topic_contexts()
             if plan.action == "set_scene":
                 self._current_scene = str(plan.params.get("name", "normal"))
@@ -3175,8 +5287,6 @@ class ConnectionSession:
             and reply
             and self.control_muted
         ):
-            # Respect device mute: display the battery percentage as a notice
-            # and complete the turn without synthesizing audio.
             notice = self._truncate_notice(reply)
             reply = ""
         public = reply or notice or ("已执行。" if result.get("success") else "")
@@ -3188,33 +5298,386 @@ class ConnectionSession:
             result.get("persistence"),
             reply or notice or "-",
         )
+        result["_public"] = public
+        return ControlOutcome(
+            kind="execute",
+            ok=bool(result.get("success")),
+            confirmed=bool(result.get("success")),
+            reply=reply,
+            notice=notice,
+            next_state=next_state,
+            request_id=result.get("request_id"),
+            result=result,
+            action=plan.action,
+        )
+
+    async def _handle_control_turn(
+        self,
+        voice: VoiceStream,
+        turn: TurnState,
+        settings: Settings,
+        user_text: str,
+        decision: IntentDecision,
+        silence_ms: int,
+    ) -> None:
+        """Route one deterministic control decision without invoking the model."""
+        outcome = await self._execute_control_decision(
+            turn, settings, user_text, decision
+        )
+        if outcome.kind == "cancelled":
+            return
+        if outcome.kind != "execute":
+            reply = outcome.reply or "没太听清，请再说一遍。"
+            if reply:
+                self._record_control_history(user_text, reply, settings)
+            await self._reply_control_text(
+                voice,
+                turn,
+                reply,
+                silence_ms,
+                request_id=outcome.request_id,
+            )
+            return
+        public = str((outcome.result or {}).get("_public") or "")
+        if not public:
+            public = outcome.reply or outcome.notice or (
+                "已执行。" if outcome.ok else ""
+            )
         if public:
             self._record_control_history(user_text, public, settings)
-        request_id = result.get("request_id")
-        if next_state == "home":
+        request_id = outcome.request_id
+        if outcome.next_state == "home":
             await self._complete_control_turn(
                 turn,
-                notice=notice,
+                notice=outcome.notice,
                 next_state="home",
                 request_id=request_id,
             )
             return
-        if reply and not (self.control_muted and not result.get("success")):
-            await self._speak_fallback(voice, reply, silence_ms, turn)
+        if outcome.reply and not (self.control_muted and not outcome.ok):
+            await self._speak_fallback(voice, outcome.reply, silence_ms, turn)
             return
-        if reply:
+        if outcome.reply:
             await self._complete_control_turn(
                 turn,
-                notice=self._truncate_notice(reply),
+                notice=self._truncate_notice(outcome.reply),
                 next_state="listen",
                 request_id=request_id,
             )
             return
         await self._complete_control_turn(
             turn,
-            notice=notice,
+            notice=outcome.notice,
             next_state="listen",
             request_id=request_id,
+        )
+
+    def _stage_confirmation(self, route_decision: RouteDecision, tools) -> None:
+        reply = route_decision.reply
+        if route_decision.pending_tool and route_decision.pending_arguments is not None:
+            snapshot = None
+            peek = getattr(tools, "peek_quiz", None) if tools is not None else None
+            if peek is not None:
+                try:
+                    snapshot = peek(self.session_key)
+                except Exception:
+                    snapshot = None
+            expected_version = (
+                int(snapshot.get("version") or 0)
+                if isinstance(snapshot, dict)
+                else 0
+            )
+            self._pending_action = create_pending_action(
+                route_decision.pending_tool,
+                route_decision.reason,
+                dict(route_decision.pending_arguments),
+                owner_key=self.session_key,
+                expected_version=expected_version,
+                prompt=reply,
+                ttl_s=PENDING_ACTION_TTL_S,
+                now=self._context_now(),
+            )
+        else:
+            self._pending_action = None
+
+    @staticmethod
+    def _record_query_needs(turn: TurnState, evaluation: dict) -> None:
+        turn.query_incomplete = list(evaluation.get("missing") or [])
+        turn.plan_needs = [
+            {
+                "name": item.get("name", ""),
+                "status": item.get("status", ""),
+                "answer_source": item.get("answer_source", ""),
+                **(
+                    {"city": item["city"]}
+                    if item.get("city")
+                    else {}
+                ),
+            }
+            for item in evaluation.get("needs") or []
+        ]
+
+    @staticmethod
+    def _content_tool_reply(name: str, result_json: str) -> str:
+        """Turn one verified local content/tool result into a short spoken answer."""
+        try:
+            payload = json.loads(result_json)
+        except (TypeError, ValueError):
+            return "后面的内容暂时没查到。"
+        if not isinstance(payload, dict) or payload.get("error") is not None or payload.get("ok") is False:
+            return "后面的内容暂时没查到。"
+        if name in ACTIVITY_TOOLS:
+            return str(payload.get("speech") or "").strip()
+        if name == "math_quiz":
+            question = payload.get("next_question") or payload.get("question") or {}
+            prompt = question.get("question") if isinstance(question, dict) else question
+            if payload.get("paused"):
+                prompt = ""
+            return "".join(str(part) for part in (
+                payload.get("message"), payload.get("hint"), prompt
+            ) if part)
+        if name == "get_culture_content":
+            kind = str(payload.get("kind") or "")
+            if kind == "poem":
+                title = str(payload.get("title") or "").strip()
+                author = str(payload.get("author") or "").strip()
+                lines = payload.get("lines")
+                body = "".join(str(line) for line in lines) if isinstance(lines, list) else str(payload.get("content") or "")
+                if not body:
+                    return "后面的古诗内容暂时没查到。"
+                head = f"《{title}》" if title else ""
+                if author:
+                    head += f"，{author}"
+                return f"{head}：{body}" if head else body
+            if kind == "idiom":
+                title = str(payload.get("idiom") or payload.get("title") or "").strip()
+                story = str(payload.get("story") or payload.get("content") or "").strip()
+                meaning = str(payload.get("meaning") or "").strip()
+                parts = [f"《{title}》的故事" if title else "成语故事", story]
+                if meaning:
+                    parts.append(f"意思是{meaning}")
+                return "。".join(part for part in parts if part)
+            title = str(payload.get("title") or "").strip()
+            story = str(payload.get("story") or payload.get("content") or "").strip()
+            if not story:
+                return "后面的故事暂时没查到。"
+            return f"{title}：{story}" if title else story
+        if name == "calculate":
+            value = payload.get("result")
+            if isinstance(value, (int, float)) and not isinstance(value, bool):
+                expression = str(payload.get("expression") or "").strip()
+                unit = str(payload.get("to_unit") or "")
+                label = expression or "结果"
+                return f"{label}等于{value}{unit}" if unit else f"{label}等于{value}"
+            return "后面的算式暂时没算出来。"
+        if name == "get_current_datetime":
+            now_time = str(payload.get("time") or "").strip()
+            date_text = str(payload.get("date") or "").strip()
+            weekday = str(payload.get("weekday") or "").strip()
+            if now_time:
+                extra = "，".join(item for item in (date_text, weekday) if item)
+                return f"现在是{now_time}" + (f"，{extra}" if extra else "")
+            return "后面的时间暂时没查到。"
+        if name == "get_weather":
+            return ""
+        return ""
+
+    async def _handle_mixed_turn(
+        self,
+        voice: VoiceStream,
+        turn: TurnState,
+        settings: Settings,
+        user_text: str,
+        mixed: MixedRequest,
+        silence_ms: int,
+        *,
+        tools,
+        available: set[str],
+        assessment,
+        transcript: str,
+    ) -> None:
+        """Execute one explicit control action and one independent content request."""
+        turn.route_kind = "mixed"
+        turn.route_reason = "control_plus_content"
+        turn.context_source = "mixed"
+        outcome = await self._execute_control_decision(
+            turn, settings, user_text, mixed.control_decision
+        )
+        if outcome.kind == "cancelled" or not self._turn_is_current(turn):
+            return
+        control_ok = outcome.kind in {"execute", "server"} and outcome.ok
+        control_public = str(
+            outcome.reply
+            or outcome.notice
+            or ("已执行。" if control_ok else "这个设备操作没有成功。")
+        ).strip()
+        if not control_public:
+            control_public = "已执行。" if control_ok else "这个设备操作没有成功。"
+        if not control_public.endswith(("。", "！", "？", ".", "!", "?")):
+            control_public += "。"
+        if not control_ok and mixed.requires_control_success:
+            # "调小了再讲" depends on a confirmed receipt; do not start content.
+            await self._finish_checked_reply(
+                voice,
+                turn,
+                settings,
+                assessment,
+                transcript,
+                control_public,
+                silence_ms,
+            )
+            return
+
+        content_text = mixed.content_text
+        content_reply = ""
+        route = (
+            decide_route(
+                content_text,
+                available=available,
+                now=tools.now(settings) if tools is not None and hasattr(tools, "now") else None,
+                context=self._active_routing_context(tools),
+                query_plan_enabled=settings.query_plan_enabled,
+            )
+            if tools is not None and settings.tool_routing and available
+            else RouteDecision(kind="chat", reason="tools_off")
+        )
+        if route.query_plan is not None and tools is not None:
+            plan_allowed = set(available)
+            results = await self._execute_query_plan(
+                turn,
+                tools,
+                route.query_plan,
+                assessment=assessment,
+                transcript=content_text,
+                settings=settings,
+                allowed_names=plan_allowed,
+            )
+            if not self._turn_is_current(turn):
+                return
+            if isinstance(route.query_plan, MultiCityPlan):
+                evaluation = evaluate_multi_city_plan(
+                    route.query_plan,
+                    [
+                        {
+                            call.id: results.get(f"{index}:{call.id}")
+                            for call in subplan.calls
+                        }
+                        for index, subplan in enumerate(route.query_plan.plans)
+                    ],
+                    default_city=settings.default_city,
+                )
+                updates = {
+                    "clear_weather": True,
+                    "clear_calc": True,
+                    "clear_control": True,
+                }
+            else:
+                evaluation = evaluate_query_plan(
+                    route.query_plan,
+                    results,
+                    default_city=settings.default_city,
+                )
+                updates = self._plan_context_updates(
+                    route.query_plan, evaluation, results
+                )
+            self._record_query_needs(turn, evaluation)
+            if updates:
+                turn.pending_context_updates = {
+                    **(turn.pending_context_updates or {}),
+                    **updates,
+                }
+            content_reply = str(evaluation.get("public_reply") or "").strip()
+            if not content_reply:
+                content_reply = "后面的内容暂时没查到。"
+        elif route.kind == "direct" and route.tool_name and tools is not None:
+            name = route.tool_name
+            raw, ok, _status = await self._run_turn_tool(
+                turn,
+                tools,
+                name,
+                dict(route.arguments or {}),
+                assessment=assessment,
+                transcript=content_text,
+                settings=settings,
+                allowed_names={name} & set(available),
+            )
+            if not self._turn_is_current(turn):
+                return
+            if ok:
+                valid, _valid_reason = _validate_direct_result(
+                    name, dict(route.arguments or {}), raw
+                )
+                content_reply = (
+                    self._content_tool_reply(name, raw)
+                    if valid
+                    else ""
+                )
+                if name in ACTIVITY_TOOLS or name == "math_quiz":
+                    if not content_reply:
+                        self._discard_staged_state(turn)
+                if valid and name == "calculate":
+                    try:
+                        payload = json.loads(raw)
+                    except (TypeError, ValueError):
+                        payload = None
+                    if isinstance(payload, dict) and isinstance(
+                        payload.get("result"), (int, float)
+                    ) and not isinstance(payload.get("result"), bool):
+                        turn.pending_context_updates = {
+                            "calc": {
+                                "value": payload["result"],
+                                "unit": str(payload.get("to_unit") or ""),
+                            },
+                            "clear_weather": True,
+                            "clear_control": True,
+                        }
+                if not content_reply and valid and name in {"get_weather"}:
+                    content_reply = "后面的天气内容已经查到了。"
+            if not content_reply:
+                content_reply = "后面的内容暂时没查到。"
+        elif route.kind in {"clarify", "blocked"}:
+            self._stage_confirmation(route, tools)
+            content_reply = route.reply or "后面的请求暂时不能执行。"
+        else:
+            # Creative stories / free chat use the configured model, with a
+            # strict instruction not to emit or claim any device control.
+            system = self._compose_system(
+                settings,
+                level=assessment.level,
+                note=safety_system_note(assessment),
+            )
+            personal_note = self._profile_prompt_note(settings, content_text)
+            if personal_note:
+                system += personal_note
+            system += (
+                "\n\n【组合请求说明】前面的设备操作已由服务端单独处理。"
+                "你只回应后面的内容请求，不要输出或声称任何设备动作，"
+                "也不要重复播报调节回执。"
+            )
+            try:
+                content_reply = await self.pipeline.llm.chat(
+                    [
+                        {"role": "system", "content": system},
+                        {"role": "user", "content": content_text},
+                    ],
+                    settings=settings,
+                )
+            except asyncio.CancelledError:
+                return
+            except Exception:
+                logger.exception("mixed content generation failed")
+            content_reply = str(content_reply or "").strip()
+            if not content_reply:
+                content_reply = "后面的内容暂时没生成出来。"
+        combined = control_public + content_reply
+        await self._finish_checked_reply(
+            voice,
+            turn,
+            settings,
+            assessment,
+            transcript,
+            combined,
+            silence_ms,
         )
 
     async def _apply_server_speech_action(
@@ -3673,14 +6136,39 @@ class ConnectionSession:
             for item in (
                 span("asr_tail", base, turn.asr_at),
                 span("routing", turn.asr_at, turn.llm_at),
-                span("tool", turn.llm_at, turn.llm_at + turn.tool_ms / 1000.0)
-                if turn.llm_at and turn.tool_ms > 0
-                else None,
                 span("llm", turn.llm_at, turn.answer_at),
                 span("tts_first_frame", voice.tts_request_at or turn.tts_request_at or turn.answer_at, first_frame),
             ):
                 if item is not None:
                     spans.append(item)
+            if turn.query_started_at and turn.query_elapsed_ms:
+                qspan = span(
+                    "query_phase",
+                    turn.query_started_at,
+                    turn.query_started_at + turn.query_elapsed_ms / 1000.0,
+                )
+                if qspan is not None:
+                    spans.append(qspan)
+            diagnostic_calls: list[dict] = []
+            for call in turn.tool_calls:
+                item = {
+                    key: value
+                    for key, value in call.items()
+                    if key not in {"started_at", "ended_at"}
+                }
+                started = float(call.get("started_at") or 0.0)
+                ended = float(call.get("ended_at") or started)
+                if base and started:
+                    item["start_ms"] = max(0, round((started - base) * 1000))
+                    item["end_ms"] = max(item["start_ms"], round((ended - base) * 1000))
+                    scoped = span(
+                        f"tool:{str(call.get('call_id') or '')[:24]}",
+                        started,
+                        ended,
+                    )
+                    if scoped is not None:
+                        spans.append(scoped)
+                diagnostic_calls.append(item)
 
             if turn.device_commands_sent > 0:
                 route = "device"
@@ -3724,7 +6212,11 @@ class ConnectionSession:
                     "reply_summary": (turn.pending_assistant_text or "")[:200],
                     "first_audio_ms": first_audio_ms,
                     "spans": spans,
-                    "tool_calls": list(turn.tool_calls),
+                    "tool_calls": diagnostic_calls,
+                    "query_needs": list(turn.plan_needs),
+                    "query_incomplete": list(turn.query_incomplete),
+                    "query_elapsed_ms": int(turn.query_elapsed_ms),
+                    "query_dedup_hits": int(turn.query_dedup_hits),
                     "device_commands_sent": turn.device_commands_sent,
                     "device_ack_status": turn.device_ack_status,
                     "error_kind": turn.error_kind or "",
@@ -3813,6 +6305,40 @@ class ConnectionSession:
             if self._tts_task is turn.tts_task:
                 self._tts_task = None
 
+    async def _finish_checked_reply(
+        self,
+        voice: VoiceStream,
+        turn: TurnState,
+        settings: Settings,
+        assessment,
+        transcript: str,
+        text: str,
+        silence_ms: int,
+    ) -> None:
+        """Audit, commit and speak one deterministic reply for the current turn."""
+        if not self._turn_is_current(turn):
+            return
+        checked = audit_reply(
+            text,
+            user_text=transcript,
+            assessment=assessment,
+            stage_id=settings.stage_id,
+        )
+        if not checked.ok:
+            self._pending_action = None
+            self._discard_staged_state(turn)
+            text = checked.replacement
+        turn.answer_at = time.monotonic()
+        turn.pending_assistant_text = text
+        committed = self._commit_turn_state(turn, settings)
+        if committed is False:
+            text = self._quiz_conflict_reply(turn)
+            turn.pending_assistant_text = text
+            self._commit_turn_state(turn, settings)
+        if not self._turn_is_current(turn) and not turn.terminal_sent:
+            return
+        await self._speak_fallback(voice, text, silence_ms, turn)
+
     async def speak(
         self, text: str, add_to_history: bool = True, turn: TurnState | None = None
     ) -> None:
@@ -3856,7 +6382,10 @@ class ConnectionSession:
         for turn in list(self._turns.values()):
             if turn.reply_stream is not None:
                 turn.cancelled = True
-                for task in (turn.tool_task, turn.llm_task):
+                tool_tasks = [*turn.tool_tasks]
+                if turn.tool_task is not None:
+                    tool_tasks.append(turn.tool_task)
+                for task in {*tool_tasks, turn.llm_task}:
                     if task is not None and not task.done():
                         task.cancel()
                 await turn.reply_stream.abort(user_cancel=True)
@@ -3895,10 +6424,19 @@ class ConnectionSession:
         logger.info(
             "turn.cancel: session=%s turn=%d", self.session_key[:8], turn.id
         )
+        self._cancel_owned_turn(turn)
+
+    def _cancel_owned_turn(self, turn: TurnState) -> None:
+        """Invalidate synchronously, before an admin change can return."""
+        if turn.id in self._cancelling_turns or turn.terminal_sent:
+            return
         self._cancelling_turns.add(turn.id)
         turn.cancelled = True
         self._cancel_control(turn.id)
-        for task in (turn.tool_task, turn.llm_task, turn.tts_task):
+        tool_tasks = [*turn.tool_tasks]
+        if turn.tool_task is not None:
+            tool_tasks.append(turn.tool_task)
+        for task in {*tool_tasks, turn.llm_task, turn.tts_task}:
             if task is not None and not task.done():
                 task.cancel()
         self._schedule_background(self._finish_cancel(turn))
@@ -3967,7 +6505,10 @@ class ConnectionSession:
 
         tasks: set[asyncio.Task] = set()
         for turn in list(self._turns.values()):
-            for task in (turn.tts_task, turn.process_task):
+            tool_tasks = [*turn.tool_tasks]
+            if turn.tool_task is not None:
+                tool_tasks.append(turn.tool_task)
+            for task in (turn.tts_task, turn.process_task, *tool_tasks):
                 if task is not None:
                     if not task.done():
                         task.cancel()

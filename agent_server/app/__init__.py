@@ -1,2 +1,3 @@
 """Self-hosted WebSocket voice agent package."""
-__version__ = "2.2.0"
+
+from .core.version import SERVICE_VERSION as __version__

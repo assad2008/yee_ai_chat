@@ -30,6 +30,7 @@ import httpx
 
 from .qweather_auth import QWeatherJwtAuth
 from ..core.settings import Settings
+from ..core.version import SERVICE_VERSION
 
 logger = logging.getLogger(__name__)
 
@@ -176,7 +177,7 @@ class WeatherService:
         self._settings = settings
         self._client = client or httpx.AsyncClient(
             timeout=settings.tool_timeout,
-            headers={"User-Agent": "Yee-Agent/2.2.0"},
+            headers={"User-Agent": f"Yee-Agent/{SERVICE_VERSION}"},
         )
         self._owns_client = client is None
         # 主缓存只存完整天气结果，TTL 300 秒；辅助缓存放城市解析、空气质量等数据。
@@ -514,13 +515,17 @@ class WeatherService:
         # 只保留请求的天数，标签依次为今天、明天、后天。
         daily_items = (daily_data.get("daily") or [])[:days]
 
+        wind_dir = str(now.get("windDir") or "").strip()
+        wind_scale = str(now.get("windScale") or "").strip()
+        wind_text = (
+            f"{wind_dir}{wind_scale}级" if wind_scale else ""
+        )
         current = {
             "weather": str(now.get("text") or "未知天气"),
             "temperature_c": _round_int(now.get("temp")),
             "feels_like_c": _round_int(now.get("feelsLike")),
             "humidity_pct": _round_int(now.get("humidity")),
-            # windScale 已是“3”这类等级文本，这里只补上“级”字。
-            "wind": f"{now.get('windDir') or ''}{now.get('windScale') or ''}级",
+            "wind": wind_text,
             "wind_kmh": _round_int(now.get("windSpeed")),
             "precipitation_mm": _round_float(now.get("precip"), 1, 0.0),
         }

@@ -5,9 +5,18 @@ const SPAN_META = {
   asr_tail: { label: '识别收尾', color: '#008678' },
   routing: { label: '路由', color: '#7397ee' },
   tool: { label: '工具调用', color: '#efb952' },
+  query_phase: { label: '查询阶段', color: '#e18b45' },
   llm: { label: '模型生成', color: '#5b8def' },
   tts_first_frame: { label: '合成首帧', color: '#54cbaa' },
 };
+
+function spanMeta(name) {
+  if (SPAN_META[name]) return SPAN_META[name];
+  if (String(name).startsWith('tool:')) {
+    return { label: `工具 ${String(name).slice(5)}`, color: '#efb952' };
+  }
+  return { label: name, color: '#6a7889' };
+}
 
 const OUTCOME_META = {
   success: { label: '处理成功', kind: 'ok' },
@@ -91,7 +100,7 @@ function buildTimeline(spans, firstAudioMs) {
     const gantt = document.createElement('div');
     gantt.className = 'gantt-list';
     for (const s of valid) {
-      const meta = SPAN_META[s.name] || { label: s.name, color: '#6a7889' };
+      const meta = spanMeta(s.name);
       const start = Number(s.start_ms);
       const end = Number(s.end_ms);
       const row = document.createElement('div');
@@ -125,7 +134,7 @@ function buildTimeline(spans, firstAudioMs) {
 
     for (const s of valid) {
       const dur = Math.max(0, Number(s.end_ms) - Number(s.start_ms));
-      const meta = SPAN_META[s.name] || { label: s.name, color: '#6a7889' };
+      const meta = spanMeta(s.name);
       if (dur > 0) {
         const seg = document.createElement('i');
         seg.style.flex = String(dur);
@@ -221,6 +230,13 @@ export function renderTurnDetail(container, turn, tz) {
         ms.textContent = `${call.duration_ms} ms`;
         row.appendChild(ms);
       }
+      if (Array.isArray(call.argument_keys) && call.argument_keys.length) {
+        const args = document.createElement('small');
+        args.className = 'hint mono';
+        args.title = call.arguments_digest ? `参数指纹 ${call.arguments_digest}` : '';
+        args.textContent = `参数键：${call.argument_keys.join(', ')}`;
+        row.appendChild(args);
+      }
       toolNode.appendChild(row);
     }
   } else if (turn.tool_name) {
@@ -248,6 +264,31 @@ export function renderTurnDetail(container, turn, tz) {
         : '0 条',
     ],
   ];
+  const needs = Array.isArray(turn.query_needs) ? turn.query_needs : [];
+  if (needs.length) {
+    const names = { weather: '天气', rain: '降水', clothing: '穿衣', air_quality: '空气质量', calculation: '计算' };
+    const states = {
+      plan_disabled: '组合查询已关闭', ok: '已完成', timeout: '超时', error: '查询失败', invalid_location: '城市不符',
+      invalid_date: '日期不符', missing_fields: '数据不全', unsupported_range: '超出预报范围',
+      unsupported_capability: '工具不可用', unsupported_future: '仅支持当前实况',
+    };
+    const sources = {
+      forecast_for_target_date: '逐日预报', life_index_today: '今日生活指数',
+      suggestion_from_temperature_wind_and_rain: '综合气温、风雨推算',
+      current_air: '空气实况', calculate_result: '计算器', unavailable_future: '仅提供实况',
+      unavailable_capability: '能力不可用', out_of_range: '超出范围',
+    };
+    const details = document.createElement('div');
+    for (const need of needs) {
+      const row = document.createElement('div');
+      row.textContent = [need.city, names[need.name] || need.name, states[need.status] || need.status,
+        need.answer_source !== need.status && (sources[need.answer_source] || need.answer_source)].filter(Boolean).join(' · ');
+      details.appendChild(row);
+    }
+    rows.push(['逐项结果', details], ['组合查询', '' + turn.query_elapsed_ms + ' ms · 去重 ' + turn.query_dedup_hits + ' 次']);
+  } else if (turn.query_incomplete?.length) {
+    rows.push(['未完成查询', turn.query_incomplete.join('、')]);
+  }
   fillKv(kv, rows);
   container.appendChild(kv);
 
